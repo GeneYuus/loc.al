@@ -2,12 +2,13 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Check, Plus, RefreshCw, Shuffle, X } from "lucide-react";
+import { Check, CheckCircle2, Plus, RefreshCw, X } from "lucide-react";
 import { ArenaConnectModal } from "@/components/ArenaConnectModal";
 import { useAuth } from "@/components/AuthProvider";
 import { BlockLightbox } from "@/components/BlockLightbox";
 import { generateDiscoverySeed } from "@/lib/feed-ranker";
 import { toMediaUrl } from "@/lib/media-url";
+import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   ChannelSummary,
   DiscoveryFeedItem,
@@ -16,40 +17,82 @@ import type {
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+export type ExploreViewFilter = "all" | "channels" | "blocks";
+export type ExploreSortMode = "recent" | "random";
+
 export interface DiscoveryFeedPanelProps {
   channels: ChannelSummary[];
+  initialView?: ExploreViewFilter;
   onVaultUpdated?: () => void;
   onChannelCreated?: (channel: ChannelSummary) => void;
 }
 
-function formatAge(iso: string): string {
+const VISIBILITY_BORDER: Record<ChannelVisibility, string> = {
+  open: "border-arena-open-border",
+  closed: "border-arena-border-strong",
+  private: "border-arena-private-border",
+};
+
+const VISIBILITY_TITLE: Record<ChannelVisibility, string> = {
+  open: "text-arena-open-fg",
+  closed: "text-arena-fg",
+  private: "text-arena-private-fg",
+};
+
+function formatRelativeVerbose(iso: string): string {
   const ms = new Date(iso).getTime();
   if (Number.isNaN(ms)) return "";
   const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  if (diffSec < 60) return "now";
+  if (diffSec < 60) return "less than a minute ago";
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m`;
+  if (diffMin < 60) {
+    return diffMin === 1 ? "1 minute ago" : `${diffMin} minutes ago`;
+  }
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h`;
+  if (diffHr < 24) {
+    return diffHr === 1 ? "about 1 hour ago" : `about ${diffHr} hours ago`;
+  }
   const diffDay = Math.floor(diffHr / 24);
-  if (diffDay < 30) return `${diffDay}d`;
+  if (diffDay < 30) {
+    return diffDay === 1 ? "1 day ago" : `${diffDay} days ago`;
+  }
   const diffMonth = Math.floor(diffDay / 30);
-  if (diffMonth < 12) return `${diffMonth}mo`;
-  return `${Math.floor(diffMonth / 12)}y`;
+  if (diffMonth < 12) {
+    return diffMonth === 1 ? "about 1 month ago" : `${diffMonth} months ago`;
+  }
+  const diffYear = Math.floor(diffMonth / 12);
+  return diffYear === 1 ? "about 1 year ago" : `over ${diffYear} years ago`;
 }
 
-function sourceShortLabel(source: DiscoveryFeedItem["source"]): string {
-  switch (source) {
-    case "local_vault":
-      return "Archive";
-    case "arena_view_cache":
-      return "Are.na";
-    case "miniflux_rss":
-      return "RSS";
-    case "local_folder":
-      return "Folder";
+function deterministicShuffle<T>(list: T[], seed: number): T[] {
+  const copy = [...list];
+  let s = (seed >>> 0) || 1;
+  const nextRand = () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(nextRand() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
   }
+  return copy;
 }
+
+type ExploreGridEntry =
+  | {
+      kind: "channel";
+      key: string;
+      timestampMs: number;
+      channel: ChannelSummary;
+    }
+  | {
+      kind: "block";
+      key: string;
+      timestampMs: number;
+      item: DiscoveryFeedItem;
+    };
 
 interface PromotePopoverProps {
   item: DiscoveryFeedItem;
@@ -155,7 +198,7 @@ function DiscoveryPromotePopover({
     <div
       role="dialog"
       aria-label="Connect item to channel"
-      className="absolute inset-x-2 bottom-2 z-30 border border-arena-border-strong bg-arena-bg p-3 shadow-sm"
+      className="absolute inset-x-2 bottom-2 z-30 rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg p-3 shadow-[var(--arena-shadow-1)]"
       onClick={(e) => e.stopPropagation()}
     >
       <div className="mb-2 flex items-center justify-between gap-2">
@@ -178,7 +221,7 @@ function DiscoveryPromotePopover({
         onChange={(e) => setQuery(e.target.value)}
         placeholder="Filter channels..."
         aria-label="Filter channels"
-        className="mb-2 w-full border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
+        className="mb-2 w-full rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
       />
 
       <div className="max-h-36 divide-y divide-arena-border overflow-y-auto">
@@ -214,12 +257,12 @@ function DiscoveryPromotePopover({
           onChange={(e) => setNewTitle(e.target.value)}
           placeholder="New channel..."
           aria-label="New channel name"
-          className="min-w-0 flex-1 border border-arena-border bg-arena-bg px-2 py-1 text-[11px] text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
+          className="min-w-0 flex-1 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2 py-1 text-[11px] text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
         />
         <button
           type="submit"
           disabled={!newTitle.trim() || creating || busyChannelId !== null}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-1 border border-arena-fg bg-arena-fg px-2 py-1 text-[11px] font-medium text-arena-bg disabled:opacity-40"
+          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-2 py-1 text-[11px] font-medium text-arena-bg disabled:opacity-40"
         >
           <Plus className="h-3 w-3" aria-hidden="true" />
           <span>{creating ? "..." : "Add"}</span>
@@ -235,13 +278,27 @@ function DiscoveryPromotePopover({
   );
 }
 
+const VIEW_OPTIONS: ReadonlyArray<{ id: ExploreViewFilter; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "channels", label: "Channels" },
+  { id: "blocks", label: "Blocks" },
+];
+
+const SORT_OPTIONS: ReadonlyArray<{ id: ExploreSortMode; label: string }> = [
+  { id: "recent", label: "Recently updated" },
+  { id: "random", label: "Random" },
+];
+
 export function DiscoveryFeedPanel({
   channels,
+  initialView = "all",
   onVaultUpdated,
   onChannelCreated,
 }: DiscoveryFeedPanelProps) {
   const { authenticated, arenaConnection, promptSignIn } = useAuth();
 
+  const [viewFilter, setViewFilter] = useState<ExploreViewFilter>(initialView);
+  const [sortMode, setSortMode] = useState<ExploreSortMode>("recent");
   const [seed, setSeed] = useState<number>(() => generateDiscoverySeed());
   const [reloadTick, setReloadTick] = useState(0);
   const [loadedRequestKey, setLoadedRequestKey] = useState<string | null>(null);
@@ -249,7 +306,6 @@ export function DiscoveryFeedPanel({
   const [items, setItems] = useState<DiscoveryFeedItem[]>([]);
   const [nextCursor, setNextCursor] = useState<number | null>(null);
   const [hasMore, setHasMore] = useState(false);
-  const [totalPool, setTotalPool] = useState(0);
 
   const [loadingMore, setLoadingMore] = useState(false);
   const [arenaLoading, setArenaLoading] = useState(false);
@@ -286,18 +342,17 @@ export function DiscoveryFeedPanel({
         };
         if (cancelled) return;
         if (!res.ok) {
-          setError(data.error ?? "Unable to load Discovery.");
+          setError(data.error ?? "Unable to load Explore.");
           return;
         }
         setError(null);
         setItems(data.items ?? []);
         setNextCursor(data.nextCursor ?? null);
         setHasMore(Boolean(data.hasMore));
-        setTotalPool(data.totalPoolCount ?? 0);
       })
       .catch(() => {
         if (!cancelled) {
-          setError("Unable to reach Discovery feed.");
+          setError("Unable to reach Explore feed.");
         }
       })
       .finally(() => {
@@ -312,7 +367,15 @@ export function DiscoveryFeedPanel({
   }, [seed, reloadTick]);
 
   const loadNextPage = useCallback(async () => {
-    if (loading || loadingMore || !hasMore || nextCursor === null) return;
+    if (
+      viewFilter === "channels" ||
+      loading ||
+      loadingMore ||
+      !hasMore ||
+      nextCursor === null
+    ) {
+      return;
+    }
     setLoadingMore(true);
     try {
       const params = new URLSearchParams({
@@ -343,13 +406,12 @@ export function DiscoveryFeedPanel({
       });
       setNextCursor(data.nextCursor ?? null);
       setHasMore(Boolean(data.hasMore));
-      setTotalPool(data.totalPoolCount ?? 0);
     } catch {
       setError("Network error while loading next page.");
     } finally {
       setLoadingMore(false);
     }
-  }, [hasMore, loading, loadingMore, nextCursor, seed]);
+  }, [hasMore, loading, loadingMore, nextCursor, seed, viewFilter]);
 
   const handleLoadMoreFromArena = useCallback(async () => {
     if (!authenticated) {
@@ -400,7 +462,15 @@ export function DiscoveryFeedPanel({
 
   useEffect(() => {
     const node = sentinelRef.current;
-    if (!node || !hasMore || loading || loadingMore) return;
+    if (
+      !node ||
+      viewFilter === "channels" ||
+      !hasMore ||
+      loading ||
+      loadingMore
+    ) {
+      return;
+    }
 
     const observer = new IntersectionObserver(
       (entries) => {
@@ -413,81 +483,294 @@ export function DiscoveryFeedPanel({
 
     observer.observe(node);
     return () => observer.disconnect();
-  }, [hasMore, loading, loadingMore, loadNextPage]);
+  }, [hasMore, loading, loadingMore, loadNextPage, viewFilter]);
 
-  const handleShuffle = () => {
+  const handleSelectSort = (nextSort: ExploreSortMode) => {
     setOpenPromoteId(null);
     setNotice(null);
     setActiveLightboxIndex(null);
-    setSeed(generateDiscoverySeed());
+    setSortMode(nextSort);
+    if (nextSort === "random") {
+      setSeed(generateDiscoverySeed());
+    }
   };
+
+  const handleSelectView = (nextView: ExploreViewFilter) => {
+    setOpenPromoteId(null);
+    setActiveLightboxIndex(null);
+    setViewFilter(nextView);
+  };
+
+  // Combine channels & blocks according to View and Sort filters
+  const exploreEntries = useMemo<ExploreGridEntry[]>(() => {
+    const combined: ExploreGridEntry[] = [];
+
+    if (viewFilter === "all" || viewFilter === "channels") {
+      for (const channel of channels) {
+        const ts = new Date(channel.updatedAt || channel.createdAt).getTime();
+        combined.push({
+          kind: "channel",
+          key: `ch:${channel.id}`,
+          timestampMs: Number.isNaN(ts) ? 0 : ts,
+          channel,
+        });
+      }
+    }
+
+    if (viewFilter === "all" || viewFilter === "blocks") {
+      for (const item of items) {
+        const ts = new Date(item.publishedAt).getTime();
+        combined.push({
+          kind: "block",
+          key: `bl:${item.id}`,
+          timestampMs: Number.isNaN(ts) ? 0 : ts,
+          item,
+        });
+      }
+    }
+
+    if (sortMode === "random") {
+      return deterministicShuffle(combined, seed);
+    }
+
+    return [...combined].sort((a, b) => b.timestampMs - a.timestampMs);
+  }, [channels, items, seed, sortMode, viewFilter]);
+
+  // Flat list of block items in visual grid order for Lightbox prev/next stepping
+  const visibleBlockItems = useMemo<DiscoveryFeedItem[]>(
+    () =>
+      exploreEntries
+        .filter(
+          (entry): entry is Extract<ExploreGridEntry, { kind: "block" }> =>
+            entry.kind === "block"
+        )
+        .map((entry) => entry.item),
+    [exploreEntries]
+  );
+
+  const blockIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    visibleBlockItems.forEach((item, index) => {
+      map.set(item.id, index);
+    });
+    return map;
+  }, [visibleBlockItems]);
 
   const activeItem =
     activeLightboxIndex !== null &&
     activeLightboxIndex >= 0 &&
-    activeLightboxIndex < items.length
-      ? items[activeLightboxIndex]
+    activeLightboxIndex < visibleBlockItems.length
+      ? visibleBlockItems[activeLightboxIndex]
       : null;
 
   const activeLocalBlockId = activeItem
     ? activeItem.localBlockId ?? promotedMap[activeItem.id]?.localBlockId ?? null
     : null;
 
+  const isGridLoading = loading && viewFilter !== "channels" && channels.length === 0;
+
   return (
-    <div className="space-y-6 pt-5">
-      {/* Quiet Archival Utility Hairline */}
-      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-arena-border pb-3 text-xs text-arena-fg-muted">
-        <span className="arena-mono-axis tabular-nums">
-          {loading ? "Loading..." : `${totalPool} ${totalPool === 1 ? "item" : "items"}`}
-        </span>
+    <div className="space-y-8 pt-6 min-[521px]:space-y-10 min-[521px]:pt-7">
+      {/* Responsive Are.na Filter Bar: Desktop vertical rails (>= 521px) vs. Mobile stacked check-circle buttons (<= 520px) */}
+      <section aria-label="Explore filters">
+        {/* Desktop Vertical Filter Columns (>= 521px) */}
+        <div className="hidden min-[521px]:flex min-[521px]:items-start min-[521px]:justify-between min-[521px]:gap-6">
+          <div className="grid grid-cols-[minmax(160px,220px)_minmax(160px,220px)] gap-6">
+            {/* View Filter Column */}
+            <div>
+              <p className="border-b border-arena-border pb-1.5 text-xs text-arena-fg-muted">
+                View
+              </p>
+              <div
+                role="radiogroup"
+                aria-label="Filter Explore view"
+                className="mt-2.5 flex flex-col gap-1 border-l-2 border-arena-border pl-3"
+              >
+                {VIEW_OPTIONS.map((option) => {
+                  const active = viewFilter === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => handleSelectView(option.id)}
+                      className={cn(
+                        "relative flex w-full cursor-pointer items-center text-left text-xs leading-6 transition-colors",
+                        active
+                          ? "font-semibold text-arena-fg"
+                          : "text-arena-fg-muted hover:text-arena-fg"
+                      )}
+                    >
+                      {active && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute -left-[15.5px] h-1.5 w-1.5 rounded-full bg-arena-fg-muted"
+                        />
+                      )}
+                      <span>{option.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
-        <div className="flex flex-wrap items-center gap-4">
-          <button
-            type="button"
-            onClick={handleShuffle}
-            className="inline-flex cursor-pointer items-center gap-1.5 text-arena-fg-secondary transition-colors hover:text-arena-fg"
-          >
-            <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Shuffle</span>
-          </button>
+            {/* Sort Filter Column */}
+            <div>
+              <p className="border-b border-arena-border pb-1.5 text-xs text-arena-fg-muted">
+                Sort
+              </p>
+              <div
+                role="radiogroup"
+                aria-label="Sort Explore items"
+                className="mt-2.5 flex flex-col gap-1 border-l-2 border-arena-border pl-3"
+              >
+                {SORT_OPTIONS.map((option) => {
+                  const active = sortMode === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => handleSelectSort(option.id)}
+                      className={cn(
+                        "relative flex w-full cursor-pointer items-center text-left text-xs leading-6 transition-colors",
+                        active
+                          ? "font-semibold text-arena-fg"
+                          : "text-arena-fg-muted hover:text-arena-fg"
+                      )}
+                    >
+                      {active && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute -left-[15.5px] h-1.5 w-1.5 rounded-full bg-arena-fg-muted"
+                        />
+                      )}
+                      <span>{option.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
 
-          {arenaConnected ? (
-            arenaHasMore && (
+          {/* Quiet Right-Aligned Secondary Controls */}
+          <div className="flex shrink-0 flex-wrap items-center gap-4 pt-0.5 text-xs text-arena-fg-muted">
+            {arenaConnected ? (
+              arenaHasMore && (
+                <button
+                  type="button"
+                  disabled={arenaLoading}
+                  onClick={() => void handleLoadMoreFromArena()}
+                  className="inline-flex cursor-pointer items-center gap-1.5 text-arena-fg-secondary transition-colors hover:text-arena-fg disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={cn("h-3 w-3", arenaLoading && "animate-spin")}
+                    aria-hidden="true"
+                  />
+                  <span>{arenaLoading ? "Loading Are.na..." : "Load more"}</span>
+                </button>
+              )
+            ) : (
               <button
                 type="button"
-                disabled={arenaLoading}
-                onClick={() => void handleLoadMoreFromArena()}
-                className="inline-flex cursor-pointer items-center gap-1.5 text-arena-fg-secondary transition-colors hover:text-arena-fg disabled:opacity-50"
+                onClick={() => setConnectModalOpen(true)}
+                className="cursor-pointer text-arena-fg-secondary transition-colors hover:text-arena-fg hover:underline underline-offset-4"
               >
-                <RefreshCw
-                  className={cn("h-3.5 w-3.5", arenaLoading && "animate-spin")}
-                  aria-hidden="true"
-                />
-                <span>{arenaLoading ? "Loading Are.na..." : "Load more"}</span>
+                Connect Are.na
               </button>
-            )
-          ) : (
-            <button
-              type="button"
-              onClick={() => setConnectModalOpen(true)}
-              className="cursor-pointer font-medium text-arena-fg underline underline-offset-4 transition-opacity hover:opacity-75"
+            )}
+            <Link
+              href="/settings/sync#discovery-cache"
+              className="text-arena-fg-muted transition-colors hover:text-arena-fg"
             >
-              Connect Are.na
-            </button>
-          )}
-
-          <Link
-            href="/settings/sync#discovery-cache"
-            className="text-arena-fg-muted transition-colors hover:text-arena-fg"
-          >
-            Settings
-          </Link>
+              Settings
+            </Link>
+          </div>
         </div>
-      </div>
 
-      {notice && (
-        <p className="text-xs text-arena-open-fg">{notice}</p>
-      )}
+        {/* Mobile Stacked Hairline & Surface Filter Buttons (<= 520px) */}
+        <div className="space-y-5 min-[521px]:hidden">
+          <div>
+            <p className="border-b border-arena-border pb-1.5 text-xs text-arena-fg-muted">
+              View
+            </p>
+            <div
+              role="radiogroup"
+              aria-label="Filter Explore view"
+              className="mt-2.5 flex flex-wrap gap-2"
+            >
+              {VIEW_OPTIONS.map((option) => {
+                const active = viewFilter === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => handleSelectView(option.id)}
+                    className={cn(
+                      "inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border px-3.5 py-2 text-xs font-medium transition-colors",
+                      active
+                        ? "border-arena-border bg-arena-surface text-arena-fg"
+                        : "border-transparent bg-arena-surface/75 text-arena-fg-secondary hover:border-arena-border hover:text-arena-fg"
+                    )}
+                  >
+                    {active && (
+                      <CheckCircle2
+                        className="h-3.5 w-3.5 shrink-0 text-arena-fg-muted"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>{option.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <p className="border-b border-arena-border pb-1.5 text-xs text-arena-fg-muted">
+              Sort
+            </p>
+            <div
+              role="radiogroup"
+              aria-label="Sort Explore items"
+              className="mt-2.5 flex flex-wrap gap-2"
+            >
+              {SORT_OPTIONS.map((option) => {
+                const active = sortMode === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => handleSelectSort(option.id)}
+                    className={cn(
+                      "inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border px-3.5 py-2 text-xs font-medium transition-colors",
+                      active
+                        ? "border-arena-border bg-arena-surface text-arena-fg"
+                        : "border-transparent bg-arena-surface/75 text-arena-fg-secondary hover:border-arena-border hover:text-arena-fg"
+                    )}
+                  >
+                    {active && (
+                      <CheckCircle2
+                        className="h-3.5 w-3.5 shrink-0 text-arena-fg-muted"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>{option.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {notice && <p className="text-xs text-arena-open-fg">{notice}</p>}
 
       {error && (
         <p role="alert" className="text-xs text-arena-private-fg">
@@ -495,20 +778,26 @@ export function DiscoveryFeedPanel({
         </p>
       )}
 
-      {loading ? (
-        <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 sm:gap-6 md:grid-cols-4 lg:grid-cols-5">
-          {Array.from({ length: 10 }).map((_, idx) => (
+      {/* Mixed Are.na Museum Square Grid */}
+      {isGridLoading ? (
+        <div className="grid grid-cols-2 gap-x-3.5 gap-y-6 min-[521px]:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 min-[521px]:gap-x-6 min-[521px]:gap-y-10">
+          {Array.from({ length: 8 }).map((_, idx) => (
             <div
               key={idx}
               className="aspect-square animate-pulse bg-arena-surface"
             />
           ))}
         </div>
-      ) : items.length === 0 ? (
-        <div className="py-20 text-center">
-          <p className="text-sm text-arena-fg">Nothing in Discovery yet.</p>
+      ) : exploreEntries.length === 0 ? (
+        <div className="py-16 text-center">
+          <p className="text-sm text-arena-fg">
+            {viewFilter === "channels"
+              ? "No channels in Explore yet."
+              : "Nothing in Explore yet."}
+          </p>
           <p className="mt-1 text-xs text-arena-fg-muted">
-            Add blocks locally or connect your Are.na token to browse live feeds.
+            Add channels and blocks locally or connect your Are.na token to
+            browse live feeds.
           </p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-4 text-xs">
             {arenaConnected ? (
@@ -516,7 +805,7 @@ export function DiscoveryFeedPanel({
                 type="button"
                 disabled={arenaLoading}
                 onClick={() => void handleLoadMoreFromArena()}
-                className="cursor-pointer border border-arena-fg bg-arena-fg px-4 py-2 font-medium text-arena-bg"
+                className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 font-medium text-arena-bg"
               >
                 {arenaLoading ? "Loading..." : "Load Are.na Feed"}
               </button>
@@ -524,7 +813,7 @@ export function DiscoveryFeedPanel({
               <button
                 type="button"
                 onClick={() => setConnectModalOpen(true)}
-                className="cursor-pointer border border-arena-fg bg-arena-fg px-4 py-2 font-medium text-arena-bg"
+                className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 font-medium text-arena-bg"
               >
                 Connect Are.na
               </button>
@@ -533,8 +822,55 @@ export function DiscoveryFeedPanel({
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 sm:gap-6 md:grid-cols-4 lg:grid-cols-5">
-            {items.map((item, idx) => {
+          <div className="grid grid-cols-2 gap-x-3.5 gap-y-6 min-[521px]:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 min-[521px]:gap-x-6 min-[521px]:gap-y-10">
+            {exploreEntries.map((entry) => {
+              if (entry.kind === "channel") {
+                const { channel } = entry;
+                const authorLabel =
+                  channel.ownerFullName || channel.ownerUsername;
+                const relTime = formatRelativeVerbose(
+                  channel.updatedAt || channel.createdAt
+                );
+
+                return (
+                  <article
+                    key={entry.key}
+                    className="group flex min-w-0 flex-col"
+                  >
+                    <Link
+                      href={`/${encodeURIComponent(channel.ownerUsername)}/${encodeURIComponent(channel.slug)}`}
+                      className={cn(
+                        "flex aspect-square w-full flex-col items-center justify-center rounded-[var(--arena-radius-1)] border bg-arena-bg p-4 text-center transition-colors hover:bg-arena-surface/40",
+                        VISIBILITY_BORDER[channel.visibility]
+                      )}
+                    >
+                      <h2
+                        className={cn(
+                          "arena-wrap-anywhere line-clamp-3 text-base font-normal leading-snug tracking-tight min-[521px]:text-lg",
+                          VISIBILITY_TITLE[channel.visibility]
+                        )}
+                      >
+                        {channel.title}
+                      </h2>
+                      <p className="mt-2 max-w-full truncate text-xs font-semibold text-arena-fg">
+                        by {authorLabel}
+                      </p>
+                      <p className="mt-0.5 text-xs text-arena-fg-muted">
+                        {channel.blockCount}{" "}
+                        {channel.blockCount === 1 ? "block" : "blocks"}
+                      </p>
+                      {relTime && (
+                        <p className="mt-0.5 max-w-full truncate text-xs text-arena-fg-muted">
+                          {relTime}
+                        </p>
+                      )}
+                    </Link>
+                  </article>
+                );
+              }
+
+              const { item } = entry;
+              const blockIdx = blockIndexById.get(item.id) ?? 0;
               const promoted = promotedMap[item.id];
               const effectiveLocalBlockId =
                 item.localBlockId ?? promoted?.localBlockId ?? null;
@@ -544,32 +880,26 @@ export function DiscoveryFeedPanel({
                 : item.remoteThumbUrl;
               const excerpt = item.descriptionMd || item.contentMd;
               const isPromoteOpen = openPromoteId === item.id;
-              const age = formatAge(item.publishedAt);
-              const metaParts = [
-                item.authorName || (item.authorSlug ? `@${item.authorSlug}` : null),
-                !isLocalVault ? sourceShortLabel(item.source) : null,
-                age || null,
-              ].filter(Boolean);
 
               return (
                 <article
-                  key={item.id}
+                  key={entry.key}
                   className="group relative flex min-w-0 flex-col"
                 >
-                  {/* 1:1 Archival Square Tile — borderless for images, crisp 1px frame for text/notes */}
+                  {/* Borderless 1:1 square artwork stage with natural uncropped aspect ratio */}
                   <div
                     className={cn(
-                      "relative aspect-square w-full overflow-hidden transition-colors",
+                      "relative aspect-square w-full transition-colors",
                       previewSrc
-                        ? "bg-arena-surface/40"
-                        : "border border-arena-border bg-arena-bg group-hover:border-arena-border-strong"
+                        ? "flex items-center justify-center bg-transparent"
+                        : "overflow-hidden rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg group-hover:border-arena-border-strong"
                     )}
                   >
                     <button
                       type="button"
                       onClick={() => {
                         setOpenPromoteId(null);
-                        setActiveLightboxIndex(idx);
+                        setActiveLightboxIndex(blockIdx);
                       }}
                       aria-label={item.title || `Inspect ${item.type}`}
                       className="flex h-full w-full cursor-pointer items-center justify-center text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-arena-focus"
@@ -581,11 +911,11 @@ export function DiscoveryFeedPanel({
                           alt={item.title || "Block preview"}
                           loading="lazy"
                           referrerPolicy="no-referrer"
-                          className="h-full w-full object-cover transition-opacity duration-200 group-hover:opacity-95"
+                          className="max-h-full max-w-full object-contain transition-opacity duration-200 group-hover:opacity-90"
                         />
                       ) : (
                         <div className="flex h-full w-full flex-col justify-between p-4">
-                          <p className="line-clamp-6 text-xs leading-relaxed text-arena-fg">
+                          <p className="arena-wrap-anywhere line-clamp-6 text-xs leading-relaxed text-arena-fg">
                             {excerpt || item.title || "Untitled"}
                           </p>
                           <span className="truncate text-[10px] text-arena-fg-subtle">
@@ -597,7 +927,7 @@ export function DiscoveryFeedPanel({
 
                     {/* Quiet hover-only Connect action for ephemeral items */}
                     {!isLocalVault && item.discoveryItemId && !isPromoteOpen && (
-                      <div className="pointer-events-none absolute inset-x-2.5 bottom-2.5 flex justify-end opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+                      <div className="pointer-events-none absolute inset-x-2 bottom-2 flex justify-end opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
                         <button
                           type="button"
                           onClick={(e) => {
@@ -608,7 +938,7 @@ export function DiscoveryFeedPanel({
                             }
                             setOpenPromoteId(item.id);
                           }}
-                          className="pointer-events-auto cursor-pointer border border-arena-fg bg-arena-fg px-2.5 py-1 text-[11px] font-medium text-arena-bg transition-opacity hover:opacity-90"
+                          className="pointer-events-auto cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-2.5 py-1 text-[11px] font-medium text-arena-bg transition-opacity hover:opacity-90"
                         >
                           Connect &rarr;
                         </button>
@@ -616,8 +946,8 @@ export function DiscoveryFeedPanel({
                     )}
 
                     {promoted?.channelTitle && !isPromoteOpen && (
-                      <div className="pointer-events-none absolute right-2.5 bottom-2.5 opacity-0 transition-opacity group-hover:opacity-100">
-                        <span className="inline-flex items-center gap-1 border border-arena-border bg-arena-bg/95 px-2 py-0.5 text-[10px] text-arena-open-fg">
+                      <div className="pointer-events-none absolute right-2 bottom-2 opacity-0 transition-opacity group-hover:opacity-100">
+                        <span className="inline-flex items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg/95 px-2 py-0.5 text-[10px] text-arena-open-fg">
                           <Check className="h-2.5 w-2.5" aria-hidden="true" />
                           <span className="max-w-[100px] truncate">
                             {promoted.channelTitle}
@@ -648,64 +978,61 @@ export function DiscoveryFeedPanel({
                     )}
                   </div>
 
-                  {/* Quiet single-tier archival caption */}
-                  <div className="mt-2 space-y-0.5">
-                    <p className="truncate text-xs text-arena-fg">
-                      {item.title ||
-                        (item.type === "Text" ? "Text note" : "Untitled")}
-                    </p>
-                    {metaParts.length > 0 && (
-                      <p className="truncate text-[11px] text-arena-fg-subtle">
-                        {metaParts.join(" · ")}
-                      </p>
-                    )}
-                  </div>
+                  {/* Centered single-line muted caption matching Are.na Explore */}
+                  <p className="mt-2.5 truncate px-1 text-center text-xs text-arena-fg-muted">
+                    {item.title ||
+                      (item.type === "Text" ? "Text note" : "Untitled")}
+                  </p>
                 </article>
               );
             })}
           </div>
 
           {/* Minimal Scroll Sentinel */}
-          <div
-            ref={sentinelRef}
-            className="flex flex-wrap items-center justify-center gap-5 border-t border-arena-border pt-6 pb-4 text-xs text-arena-fg-muted"
-          >
-            {loadingMore ? (
-              <span>Loading more...</span>
-            ) : hasMore && nextCursor ? (
-              <button
-                type="button"
-                onClick={() => void loadNextPage()}
-                className="cursor-pointer text-arena-fg hover:underline"
-              >
-                Load more
-              </button>
-            ) : (
-              <>
+          {viewFilter !== "channels" && (
+            <div
+              ref={sentinelRef}
+              className="flex flex-wrap items-center justify-center gap-5 border-t border-arena-border pt-6 pb-4 text-xs text-arena-fg-muted"
+            >
+              {loadingMore ? (
+                <span>Loading more...</span>
+              ) : hasMore && nextCursor ? (
                 <button
                   type="button"
-                  onClick={handleShuffle}
-                  className="cursor-pointer text-arena-fg-secondary hover:text-arena-fg hover:underline"
+                  onClick={() => void loadNextPage()}
+                  className="cursor-pointer text-arena-fg hover:underline"
                 >
-                  Shuffle again
+                  Load more
                 </button>
-                {arenaConnected && arenaHasMore && (
+              ) : (
+                <>
                   <button
                     type="button"
-                    disabled={arenaLoading}
-                    onClick={() => void handleLoadMoreFromArena()}
-                    className="cursor-pointer font-medium text-arena-fg hover:underline disabled:opacity-50"
+                    onClick={() => handleSelectSort("random")}
+                    className="cursor-pointer text-arena-fg-secondary hover:text-arena-fg hover:underline"
                   >
-                    {arenaLoading ? "Loading Are.na..." : "Load next Are.na page"}
+                    Shuffle again
                   </button>
-                )}
-              </>
-            )}
-          </div>
+                  {arenaConnected && arenaHasMore && (
+                    <button
+                      type="button"
+                      disabled={arenaLoading}
+                      onClick={() => void handleLoadMoreFromArena()}
+                      className="cursor-pointer font-medium text-arena-fg hover:underline disabled:opacity-50"
+                    >
+                      {arenaLoading
+                        ? "Loading Are.na..."
+                        : "Load next Are.na page"}
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
         </>
       )}
 
-      {/* Full-Viewport Edge-to-Edge Are.na Block Lightbox for ALL Discovery Tiles */}
+      {/* Frosted Inset Desktop / Full-Bleed Mobile Are.na Block Lightbox */}
       {activeItem && (
         <BlockLightbox
           blockId={activeLocalBlockId}
@@ -714,14 +1041,18 @@ export function DiscoveryFeedPanel({
           onClose={() => setActiveLightboxIndex(null)}
           onPrev={
             activeLightboxIndex !== null && activeLightboxIndex > 0
-              ? () => setActiveLightboxIndex((i) => (i !== null && i > 0 ? i - 1 : i))
+              ? () =>
+                  setActiveLightboxIndex((i) =>
+                    i !== null && i > 0 ? i - 1 : i
+                  )
               : undefined
           }
           onNext={
-            activeLightboxIndex !== null && activeLightboxIndex < items.length - 1
+            activeLightboxIndex !== null &&
+            activeLightboxIndex < visibleBlockItems.length - 1
               ? () =>
                   setActiveLightboxIndex((i) =>
-                    i !== null && i < items.length - 1 ? i + 1 : i
+                    i !== null && i < visibleBlockItems.length - 1 ? i + 1 : i
                   )
               : undefined
           }

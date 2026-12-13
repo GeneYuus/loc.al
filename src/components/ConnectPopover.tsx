@@ -325,7 +325,7 @@ export function ConnectPopover({
       onKeyDown={handleKeyDown}
       onClick={(e) => e.stopPropagation()}
       className={cn(
-        "z-50 w-72 max-w-[calc(100vw-2rem)] border border-arena-border-strong bg-arena-bg shadow-sm",
+        "z-50 w-72 max-w-full box-border border border-arena-border-strong bg-arena-bg shadow-sm",
         className
       )}
     >

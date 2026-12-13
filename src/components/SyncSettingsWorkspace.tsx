@@ -1726,14 +1726,14 @@ export function SyncSettingsWorkspace() {
           role="dialog"
           aria-modal="true"
           aria-label="Dry-run auto-prune preview"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-arena-fg/50 p-4 backdrop-blur-xs"
+          className="arena-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget && !pruneRunning) {
               setDryRunOpen(false);
             }
           }}
         >
-          <div className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-[3px] border border-arena-border-strong bg-arena-bg">
+          <div className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg shadow-[var(--arena-shadow-1)]">
             <div className="flex items-center justify-between gap-4 border-b border-arena-border px-5 py-3.5">
               <div>
                 <h2 className="text-sm font-medium text-arena-fg">

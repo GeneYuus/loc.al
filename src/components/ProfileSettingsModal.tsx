@@ -111,12 +111,12 @@ export function ProfileSettingsModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="profile-settings-heading"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-arena-fg/35 p-4"
+      className="arena-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto border border-arena-border-strong bg-arena-bg text-arena-fg">
+      <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg text-arena-fg shadow-[var(--arena-shadow-1)]">
         <div className="flex items-center justify-between border-b border-arena-border px-5 py-4">
           <div className="flex items-center gap-2">
             <User className="h-4 w-4 text-arena-fg-muted" aria-hidden="true" />

@@ -155,12 +155,12 @@ export function ArenaConnectModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="arena-connect-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-arena-fg/35 p-4"
+      className="arena-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !isBusy) onClose();
       }}
     >
-      <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto border border-arena-border-strong bg-arena-bg text-arena-fg">
+      <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg text-arena-fg shadow-[var(--arena-shadow-1)]">
         <div className="flex items-center justify-between gap-4 border-b border-arena-border px-5 py-4">
           <h2
             id="arena-connect-modal-title"

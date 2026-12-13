@@ -30,7 +30,7 @@ export function GuestAuthPromptModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-arena-fg/35 p-4"
+      className="arena-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="guest-auth-prompt-title"
@@ -38,7 +38,7 @@ export function GuestAuthPromptModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto border border-arena-border-strong bg-arena-bg p-6 text-arena-fg">
+      <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg p-6 text-arena-fg shadow-[var(--arena-shadow-1)]">
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2

@@ -330,4 +330,11 @@
     font-variation-settings: "MONO" 1;
     font-variant-numeric: tabular-nums;
   }
+
+  /* Frosted Are.na modal overlay backdrop using @aredotna/tokens */
+  .arena-modal-backdrop {
+    background-color: var(--arena-bg-light);
+    backdrop-filter: var(--arena-blur-1);
+    -webkit-backdrop-filter: var(--arena-blur-1);
+  }
 }

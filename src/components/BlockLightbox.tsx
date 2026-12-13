@@ -1,6 +1,13 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import Link from "next/link";
 import {
   ArrowRight,
@@ -10,6 +17,9 @@ import {
   Download,
   ExternalLink,
   FileText,
+  Link2,
+  MoreHorizontal,
+  Pencil,
   Plus,
   RotateCcw,
   Shield,
@@ -82,6 +92,122 @@ function formatCompactDate(iso: string): string {
   });
 }
 
+function formatRelativeAge(iso: string): string {
+  const ms = new Date(iso).getTime();
+  if (Number.isNaN(ms)) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 60) return "less than a minute ago";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} ${diffMin === 1 ? "minute" : "minutes"} ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} ${diffHr === 1 ? "hour" : "hours"} ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return `${diffDay} ${diffDay === 1 ? "day" : "days"} ago`;
+  const diffMonth = Math.floor(diffDay / 30);
+  if (diffMonth < 12) return `${diffMonth} ${diffMonth === 1 ? "month" : "months"} ago`;
+  const diffYear = Math.floor(diffMonth / 12);
+  return `over ${diffYear} ${diffYear === 1 ? "year" : "years"} ago`;
+}
+
+function formatMonthYear(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleDateString(undefined, {
+    month: "long",
+    year: "numeric",
+  });
+}
+
+function formatSourceDisplay(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return parsed.hostname.replace(/^www\./, "");
+  } catch {
+    return "Source";
+  }
+}
+
+const SIDEBAR_WIDTH_STORAGE_KEY = "loc-al-block-sidebar-width";
+const DEFAULT_SIDEBAR_WIDTH = 350;
+const MIN_SIDEBAR_WIDTH = 280;
+const MAX_SIDEBAR_WIDTH = 560;
+
+function clampSidebarWidth(width: number): number {
+  return Math.min(
+    MAX_SIDEBAR_WIDTH,
+    Math.max(MIN_SIDEBAR_WIDTH, Math.round(width))
+  );
+}
+
+function subscribeToWideViewport(callback: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const mql = window.matchMedia("(min-width: 521px)");
+  mql.addEventListener("change", callback);
+  return () => mql.removeEventListener("change", callback);
+}
+
+function getWideViewportSnapshot(): boolean {
+  return window.matchMedia("(min-width: 521px)").matches;
+}
+
+function getWideViewportServerSnapshot(): boolean {
+  return false;
+}
+
+const sidebarWidthListeners = new Set<() => void>();
+let cachedSidebarWidth: number | null = null;
+
+function readStoredSidebarWidth(): number {
+  if (cachedSidebarWidth !== null) return cachedSidebarWidth;
+  if (typeof window === "undefined") return DEFAULT_SIDEBAR_WIDTH;
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
+    if (raw !== null) {
+      const parsed = Number.parseInt(raw, 10);
+      if (Number.isFinite(parsed)) {
+        cachedSidebarWidth = clampSidebarWidth(parsed);
+        return cachedSidebarWidth;
+      }
+    }
+  } catch {
+    // Ignore storage access restrictions
+  }
+  cachedSidebarWidth = DEFAULT_SIDEBAR_WIDTH;
+  return DEFAULT_SIDEBAR_WIDTH;
+}
+
+function writeSidebarWidth(width: number, persist: boolean): void {
+  const clamped = clampSidebarWidth(width);
+  cachedSidebarWidth = clamped;
+  if (persist && typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(clamped));
+    } catch {
+      // Ignore storage quota or access errors
+    }
+  }
+  sidebarWidthListeners.forEach((listener) => listener());
+}
+
+function subscribeSidebarWidth(listener: () => void): () => void {
+  sidebarWidthListeners.add(listener);
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === SIDEBAR_WIDTH_STORAGE_KEY) {
+      cachedSidebarWidth = null;
+      listener();
+    }
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("storage", onStorage);
+  }
+  return () => {
+    sidebarWidthListeners.delete(listener);
+    if (typeof window !== "undefined") {
+      window.removeEventListener("storage", onStorage);
+    }
+  };
+}
+
 export interface BlockLightboxProps {
   /** Local vault block UUID (omit when inspecting an ephemeral Discovery item). */
   blockId?: string | null;
@@ -127,6 +253,11 @@ export function BlockLightbox({
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const [connectOpen, setConnectOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<"connections" | "comments">(
+    "connections"
+  );
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
   const [commentBody, setCommentBody] = useState("");
   const [postingComment, setPostingComment] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -150,6 +281,97 @@ export function BlockLightbox({
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [shieldBusy, setShieldBusy] = useState(false);
 
+  const layoutRef = useRef<HTMLDivElement>(null);
+  const isWide = useSyncExternalStore(
+    subscribeToWideViewport,
+    getWideViewportSnapshot,
+    getWideViewportServerSnapshot
+  );
+  const sidebarWidth = useSyncExternalStore(
+    subscribeSidebarWidth,
+    readStoredSidebarWidth,
+    () => DEFAULT_SIDEBAR_WIDTH
+  );
+  const [isResizing, setIsResizing] = useState(false);
+  const draggingPointerIdRef = useRef<number | null>(null);
+
+  const computeDraggedWidth = useCallback((clientX: number) => {
+    const rightEdge =
+      layoutRef.current?.getBoundingClientRect().right ?? window.innerWidth;
+    return clampSidebarWidth(rightEdge - clientX);
+  }, []);
+
+  const handleDividerPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!isWide || e.button !== 0) return;
+      e.preventDefault();
+      draggingPointerIdRef.current = e.pointerId;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setIsResizing(true);
+      document.body.style.userSelect = "none";
+      document.body.style.cursor = "ew-resize";
+      writeSidebarWidth(computeDraggedWidth(e.clientX), false);
+    },
+    [computeDraggedWidth, isWide]
+  );
+
+  const handleDividerPointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (draggingPointerIdRef.current !== e.pointerId) return;
+      e.preventDefault();
+      writeSidebarWidth(computeDraggedWidth(e.clientX), false);
+    },
+    [computeDraggedWidth]
+  );
+
+  const handleDividerPointerUp = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (draggingPointerIdRef.current !== e.pointerId) return;
+      draggingPointerIdRef.current = null;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      setIsResizing(false);
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      writeSidebarWidth(computeDraggedWidth(e.clientX), true);
+    },
+    [computeDraggedWidth]
+  );
+
+  const handleDividerKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (!isWide) return;
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        writeSidebarWidth(sidebarWidth + 16, true);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        writeSidebarWidth(sidebarWidth - 16, true);
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        writeSidebarWidth(MIN_SIDEBAR_WIDTH, true);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        writeSidebarWidth(MAX_SIDEBAR_WIDTH, true);
+      } else if (e.key === "0") {
+        e.preventDefault();
+        writeSidebarWidth(DEFAULT_SIDEBAR_WIDTH, true);
+      }
+    },
+    [isWide, sidebarWidth]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (draggingPointerIdRef.current !== null) {
+        draggingPointerIdRef.current = null;
+        document.body.style.userSelect = "";
+        document.body.style.cursor = "";
+      }
+    };
+  }, []);
+
   const loadBlock = useCallback(() => {
     setReloadTick((t) => t + 1);
   }, []);
@@ -169,13 +391,31 @@ export function BlockLightbox({
   if (prevItemKey !== activeItemKey) {
     setPrevItemKey(activeItemKey);
     setConnectOpen(false);
+    setMoreMenuOpen(false);
+    setActiveTab("connections");
     setConfirmDelete(false);
     setEditingMeta(false);
+    setPushOpen(false);
     setDiscConnectMsg(null);
     setDiscConnectErr(null);
     setDiscSelectedIds([]);
     setDiscQuery("");
   }
+
+  // Close overflow menu on outside click
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (
+        moreMenuRef.current &&
+        !moreMenuRef.current.contains(event.target as Node)
+      ) {
+        setMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutsideClick);
+    return () => document.removeEventListener("mousedown", handleOutsideClick);
+  }, [moreMenuOpen]);
 
   useEffect(() => {
     if (isEphemeralDiscovery) return;
@@ -289,7 +529,9 @@ export function BlockLightbox({
         target?.tagName === "TEXTAREA" ||
         target?.isContentEditable;
       if (e.key === "Escape") {
-        if (connectOpen) {
+        if (moreMenuOpen) {
+          setMoreMenuOpen(false);
+        } else if (connectOpen) {
           setConnectOpen(false);
         } else {
           onClose?.();
@@ -302,7 +544,7 @@ export function BlockLightbox({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mode, connectOpen, onClose, onNext, onPrev]);
+  }, [mode, moreMenuOpen, connectOpen, onClose, onNext, onPrev]);
 
   const handleSaveMeta = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -674,16 +916,75 @@ export function BlockLightbox({
     );
   }, [discChannels, discQuery]);
 
+  const isAutoHeightStageType =
+    displayType === "Text" ||
+    displayType === "Media" ||
+    displayType === "Attachment";
+
+  const statusItems: Array<{ label: string; tone?: "open" | "default" }> = [];
+  if (block?.syncState === "archived_local_only") {
+    statusItems.push({ label: "Archived locally" });
+  }
+  if (block?.protectFromPrune) {
+    statusItems.push({ label: "Shielded" });
+  }
+  if (metaSavedNotice) {
+    statusItems.push({ label: "Saved", tone: "open" });
+  }
+
+  const dimensionsLabel =
+    block?.width && block?.height ? `${block.width} × ${block.height}` : null;
+
+  const latestConnectionMonth =
+    block && block.connections.length > 0
+      ? formatMonthYear(block.connections[0].connectedAt)
+      : "";
+
   const innerLayout = (
     <div
+      ref={layoutRef}
       className={cn(
-        "flex w-full flex-col bg-arena-bg md:flex-row",
+        "relative w-full max-w-full min-w-0 overflow-x-hidden bg-arena-bg max-[520px]:block min-[521px]:flex min-[521px]:flex-row",
         mode === "modal"
-          ? "h-[100dvh] w-[100dvw] overflow-y-auto md:overflow-hidden"
-          : "min-h-[calc(100vh-57px)]"
+          ? "h-full max-[520px]:overflow-y-auto min-[521px]:overflow-hidden"
+          : "min-h-[calc(100dvh-57px)]"
       )}
     >
-      {/* Left / Center Stage: Borderless Are.na Gallery Canvas */}
+      {/* Mobile Top-Left Navigation Strip (<= 520px): Exact Are.na order ×  <  > */}
+      {mode === "modal" && (
+        <div className="flex w-full max-w-full min-w-0 box-border items-center gap-6 bg-arena-bg px-4 py-3.5 min-[521px]:hidden">
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="cursor-pointer p-1 text-arena-fg-muted transition-colors hover:text-arena-fg"
+            >
+              <X className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={!onPrev}
+            onClick={() => onPrev?.()}
+            aria-label="Previous block"
+            className="cursor-pointer p-1 text-arena-fg-muted transition-colors hover:text-arena-fg disabled:cursor-default disabled:opacity-30"
+          >
+            <ChevronLeft className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            disabled={!onNext}
+            onClick={() => onNext?.()}
+            aria-label="Next block"
+            className="cursor-pointer p-1 text-arena-fg-muted transition-colors hover:text-arena-fg disabled:cursor-default disabled:opacity-30"
+          >
+            <ChevronRight className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {/* Left / Top Stage: Borderless Are.na Gallery Canvas */}
       <div
         onTouchStart={(e) => {
           const touch = e.touches[0];
@@ -704,67 +1005,49 @@ export function BlockLightbox({
             else if (dx < 0 && onNext) onNext();
           }
         }}
-        className="relative flex min-h-[46dvh] flex-1 min-w-0 flex-col items-center justify-center bg-arena-surface/40 px-8 py-8 md:h-full md:min-h-0 md:overflow-y-auto md:px-14 md:py-10"
+        className={cn(
+          "relative flex w-full max-w-full min-w-0 box-border flex-col items-center justify-center overflow-x-hidden bg-arena-bg min-[521px]:h-full min-[521px]:min-h-0 min-[521px]:max-h-none min-[521px]:flex-[2] min-[521px]:overflow-y-auto min-[521px]:px-10 min-[521px]:py-8",
+          isAutoHeightStageType
+            ? "max-[520px]:h-auto max-[520px]:min-h-0 max-[520px]:px-4 max-[520px]:py-4"
+            : "max-[520px]:h-[50dvh] max-[520px]:min-h-[260px] max-[520px]:max-h-[520px] max-[520px]:px-0 max-[520px]:py-2"
+        )}
       >
-        {/* Quiet Are.na Edge Navigation Arrows */}
-        {mode === "modal" && onPrev && (
-          <button
-            type="button"
-            onClick={onPrev}
-            aria-label="Previous block"
-            className="absolute top-1/2 left-2 z-10 -translate-y-1/2 cursor-pointer p-2 text-arena-fg-muted transition-colors hover:text-arena-fg md:left-3"
-          >
-            <ChevronLeft className="h-6 w-6 stroke-[1.5]" aria-hidden="true" />
-          </button>
-        )}
-
-        {mode === "modal" && onNext && (
-          <button
-            type="button"
-            onClick={onNext}
-            aria-label="Next block"
-            className="absolute top-1/2 right-2 z-10 -translate-y-1/2 cursor-pointer p-2 text-arena-fg-muted transition-colors hover:text-arena-fg md:right-3"
-          >
-            <ChevronRight className="h-6 w-6 stroke-[1.5]" aria-hidden="true" />
-          </button>
-        )}
-
         {loading ? (
           <p className="text-xs text-arena-fg-muted">Loading...</p>
         ) : !isEphemeralDiscovery && (error || !block) ? (
-          <p className="text-sm text-arena-private-fg">
+          <p className="px-4 text-sm text-arena-private-fg">
             {error ?? "Block not found."}
           </p>
         ) : (
-          <div className="flex w-full max-w-4xl flex-col items-center justify-center gap-4">
-            {/* IMAGE — completely borderless like Are.na */}
+          <div className="flex w-full min-w-0 max-w-4xl flex-col items-center justify-center gap-3 min-[521px]:gap-4">
+            {/* IMAGE — completely borderless like Are.na (edge-to-edge on mobile) */}
             {displayType === "Image" && previewImageUrl && (
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={previewImageUrl}
                 alt={block?.altText || displayTitle || "Image block"}
                 referrerPolicy="no-referrer"
-                className="max-h-[76dvh] w-auto max-w-full object-contain md:max-h-[calc(100dvh-6rem)]"
+                className="max-[520px]:max-h-[calc(50dvh-2.5rem)] w-auto max-w-full object-contain min-[521px]:max-h-[calc(100dvh-7.5rem)]"
               />
             )}
 
             {/* TEXT — archival reading sheet */}
             {displayType === "Text" && (
-              <div className="w-full max-w-[58ch] border border-arena-border bg-arena-bg px-7 py-8 sm:px-10 sm:py-10">
+              <div className="w-full min-w-0 max-w-[58ch] box-border rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-6 py-7 min-[521px]:px-10 min-[521px]:py-10">
                 <MarkdownProse content={displayContent || ""} />
               </div>
             )}
 
             {/* LINK */}
             {displayType === "Link" && (
-              <div className="flex w-full max-w-2xl flex-col items-center gap-5">
+              <div className="flex w-full max-w-2xl flex-col items-center gap-4 px-4 min-[521px]:px-0">
                 {previewImageUrl && (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
                     src={previewImageUrl}
                     alt={block?.altText || displayTitle || "Link preview"}
                     referrerPolicy="no-referrer"
-                    className="max-h-[58dvh] w-auto max-w-full object-contain"
+                    className="max-[520px]:max-h-[38dvh] w-auto max-w-full object-contain min-[521px]:max-h-[58dvh]"
                   />
                 )}
                 {displayContent && (
@@ -884,7 +1167,7 @@ export function BlockLightbox({
                 href={`/${block.linkedChannel.ownerUsername}/${block.linkedChannel.slug}`}
                 onClick={() => onClose?.()}
                 className={cn(
-                  "flex aspect-square w-full max-w-xs flex-col justify-between border p-8 transition-opacity hover:opacity-85",
+                  "mx-4 flex aspect-square w-full max-w-xs flex-col justify-between rounded-[var(--arena-radius-1)] border p-8 transition-opacity hover:opacity-85",
                   block.linkedChannel.visibility === "open" && "arena-channel-open",
                   block.linkedChannel.visibility === "closed" && "arena-channel-closed",
                   block.linkedChannel.visibility === "private" && "arena-channel-private"
@@ -915,11 +1198,11 @@ export function BlockLightbox({
               <p className="text-xs text-arena-fg-muted">Image unavailable</p>
             )}
 
-            {/* Quiet file spec line */}
-            {block && (block.width || block.fileSizeBytes) && (
-              <p className="arena-mono-axis text-[11px] text-arena-fg-subtle">
+            {/* Quiet file spec line (hidden on mobile when dimensions live in <dl>) */}
+            {block && (block.mimeType || block.fileSizeBytes) && (
+              <p className="arena-mono-axis arena-wrap-anywhere hidden max-w-full px-4 text-center text-[11px] text-arena-fg-subtle min-[521px]:block">
                 {[
-                  block.width && block.height ? `${block.width} × ${block.height}` : null,
+                  dimensionsLabel,
                   block.mimeType,
                   block.fileSizeBytes
                     ? `${(block.fileSizeBytes / 1024).toFixed(1)} KB`
@@ -933,116 +1216,201 @@ export function BlockLightbox({
         )}
       </div>
 
-      {/* Right Inspector Rail — Exact Are.na fixed-width sidebar from md: (768px+) */}
-      <aside className="flex w-full shrink-0 flex-col border-t border-arena-border bg-arena-bg md:h-full md:w-[320px] md:overflow-y-auto md:border-t-0 md:border-l lg:w-[360px]">
-        {/* Top Minimal Header Bar */}
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-arena-border px-5 py-3">
-          <span className="text-xs text-arena-fg-muted">
-            {isEphemeralDiscovery ? `${displayType} · Discovery` : displayType}
+      {/* Draggable 1px Hairline Resize Divider (Desktop >= 521px only) */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize block details sidebar"
+        aria-valuemin={MIN_SIDEBAR_WIDTH}
+        aria-valuemax={MAX_SIDEBAR_WIDTH}
+        aria-valuenow={sidebarWidth}
+        tabIndex={0}
+        onPointerDown={handleDividerPointerDown}
+        onPointerMove={handleDividerPointerMove}
+        onPointerUp={handleDividerPointerUp}
+        onPointerCancel={handleDividerPointerUp}
+        onDoubleClick={() => writeSidebarWidth(DEFAULT_SIDEBAR_WIDTH, true)}
+        onKeyDown={handleDividerKeyDown}
+        className={cn(
+          "relative hidden w-px shrink-0 cursor-ew-resize select-none transition-colors before:absolute before:inset-y-0 before:-left-[7px] before:w-[15px] before:content-[''] hover:bg-arena-focus focus-visible:bg-arena-focus min-[521px]:block",
+          isResizing ? "bg-arena-focus" : "bg-arena-border"
+        )}
+      />
+
+      {/* Right / Bottom Inspector Rail — Exact Are.na 520px responsive split & resizable width */}
+      <aside
+        style={
+          isWide
+            ? { width: `min(${sidebarWidth}px, calc(100% - 160px))` }
+            : undefined
+        }
+        className="flex w-full max-w-full min-w-0 box-border shrink-0 flex-col overflow-x-hidden bg-arena-bg min-[521px]:h-full min-[521px]:overflow-y-auto"
+      >
+        {/* Desktop Top-Right Utility Bar (>= 521px): Exact Are.na <  >  × */}
+        <div className="hidden w-full max-w-full min-w-0 box-border shrink-0 items-center justify-between gap-2 px-5 pt-3.5 pb-1 min-[521px]:flex">
+          <span className="min-w-0 truncate text-[11px] text-arena-fg-subtle">
+            {isEphemeralDiscovery ? `${displayType} · Explore` : ""}
           </span>
-          {mode === "modal" && onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close"
-              className="cursor-pointer p-1 text-arena-fg-muted transition-colors hover:text-arena-fg"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
+          {mode === "modal" && (
+            <div className="flex shrink-0 items-center gap-3.5">
+              <button
+                type="button"
+                disabled={!onPrev}
+                onClick={() => onPrev?.()}
+                aria-label="Previous block"
+                className="cursor-pointer p-1 text-arena-fg-muted transition-colors hover:text-arena-fg disabled:cursor-default disabled:opacity-30"
+              >
+                <ChevronLeft className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                disabled={!onNext}
+                onClick={() => onNext?.()}
+                aria-label="Next block"
+                className="cursor-pointer p-1 text-arena-fg-muted transition-colors hover:text-arena-fg disabled:cursor-default disabled:opacity-30"
+              >
+                <ChevronRight className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
+              </button>
+              {onClose && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Close"
+                  className="cursor-pointer p-1 text-arena-fg-muted transition-colors hover:text-arena-fg"
+                >
+                  <X className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
+                </button>
+              )}
+            </div>
           )}
         </div>
 
         {(block || isEphemeralDiscovery) && (
-          <div className="flex flex-1 flex-col">
-            {/* Section 1: Title, Description & Unboxed Metadata */}
-            <div className="space-y-3 px-5 py-5">
+          <div className="flex w-full max-w-full min-w-0 flex-1 flex-col">
+            {/* Section 1: Title, Description & Structured Metadata Table */}
+            <div className="w-full max-w-full min-w-0 box-border space-y-2.5 px-4 pt-4 pb-3 min-[521px]:px-5 min-[521px]:pt-2.5">
               {!editingMeta || isEphemeralDiscovery ? (
                 <>
-                  <div className="flex items-start justify-between gap-3">
-                    <h2 className="arena-wrap-anywhere min-w-0 flex-1 text-[15px] leading-snug font-medium text-arena-fg">
-                      {displayTitle || `Untitled ${displayType}`}
-                    </h2>
-                    {!isEphemeralDiscovery && block && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!authenticated) {
-                            promptSignIn("edit block metadata");
-                            return;
-                          }
-                          setEditingMeta(true);
-                        }}
-                        className="shrink-0 cursor-pointer text-xs text-arena-fg-muted hover:text-arena-fg hover:underline"
-                      >
-                        Edit
-                      </button>
-                    )}
-                  </div>
+                  <h2 className="arena-wrap-anywhere min-w-0 text-[1.15rem] leading-[1.35] font-bold text-arena-fg">
+                    {displayTitle || `Untitled ${displayType}`}
+                  </h2>
 
-                  {displayDescription && (
-                    <MarkdownProse content={displayDescription} compact />
+                  {displayDescription ? (
+                    <div className="arena-wrap-anywhere min-w-0 text-[0.9rem] leading-[1.45] text-arena-fg-secondary">
+                      <MarkdownProse content={displayDescription} compact />
+                    </div>
+                  ) : (
+                    <p className="text-[0.875rem] leading-[1.4] text-arena-fg-subtle">
+                      No description
+                    </p>
                   )}
 
                   {block?.altText && (
-                    <p className="arena-wrap-anywhere text-xs text-arena-fg-muted">
+                    <p className="arena-wrap-anywhere text-[0.85rem] leading-[1.4] text-arena-fg-muted">
                       {block.altText}
                     </p>
                   )}
 
-                  {/* Unboxed quiet middot metadata line */}
-                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-arena-fg-muted">
-                    <span>{displayAuthor}</span>
+                  {/* Structured Are.na <dl> Metadata Rows */}
+                  <dl className="w-full min-w-0 pt-2">
                     {displayDate && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>{formatCompactDate(displayDate)}</span>
-                      </>
+                      <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                        <dt className="shrink-0">Added</dt>
+                        <dd
+                          title={formatCompactDate(displayDate)}
+                          className="min-w-0 truncate text-right text-arena-fg-secondary"
+                        >
+                          {formatRelativeAge(displayDate)}
+                        </dd>
+                      </div>
                     )}
+
+                    {block?.updatedAt && (
+                      <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                        <dt className="shrink-0">Modified</dt>
+                        <dd
+                          title={formatCompactDate(block.updatedAt)}
+                          className="min-w-0 truncate text-right text-arena-fg-secondary"
+                        >
+                          {formatRelativeAge(block.updatedAt)}
+                        </dd>
+                      </div>
+                    )}
+
+                    <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                      <dt className="shrink-0">By</dt>
+                      <dd className="min-w-0 truncate text-right font-semibold text-arena-fg">
+                        {displayAuthor}
+                      </dd>
+                    </div>
+
                     {safeSourceUrl && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <a
-                          href={safeSourceUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-arena-fg-secondary hover:text-arena-fg hover:underline"
-                        >
-                          Source ↗
-                        </a>
-                      </>
+                      <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                        <dt className="shrink-0">Source</dt>
+                        <dd className="min-w-0 truncate text-right font-semibold text-arena-fg">
+                          <a
+                            href={safeSourceUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="hover:underline"
+                          >
+                            {formatSourceDisplay(safeSourceUrl)}
+                          </a>
+                        </dd>
+                      </div>
                     )}
+
+                    {dimensionsLabel && (
+                      <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                        <dt className="shrink-0">Dimensions</dt>
+                        <dd className="arena-mono-axis min-w-0 truncate text-right text-arena-fg-secondary">
+                          {dimensionsLabel}
+                        </dd>
+                      </div>
+                    )}
+
                     {arenaProvenanceUrl && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <a
-                          href={arenaProvenanceUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-arena-fg-secondary hover:text-arena-fg hover:underline"
-                        >
-                          Are.na ↗
-                        </a>
-                      </>
+                      <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                        <dt className="shrink-0">Are.na</dt>
+                        <dd className="min-w-0 truncate text-right text-arena-fg-secondary">
+                          <a
+                            href={arenaProvenanceUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="hover:text-arena-fg hover:underline"
+                          >
+                            View original ↗
+                          </a>
+                        </dd>
+                      </div>
                     )}
-                    {block?.syncState === "archived_local_only" && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="text-arena-fg-secondary">Archived locally</span>
-                      </>
+
+                    {statusItems.length > 0 && (
+                      <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                        <dt className="shrink-0">Status</dt>
+                        <dd className="min-w-0 truncate text-right text-arena-fg-secondary">
+                          {statusItems.map((item, index) => (
+                            <React.Fragment key={item.label}>
+                              {index > 0 && (
+                                <span aria-hidden="true" className="mx-1 text-arena-fg-subtle">
+                                  ·
+                                </span>
+                              )}
+                              <span
+                                className={
+                                  item.tone === "open"
+                                    ? "text-arena-open-fg"
+                                    : undefined
+                                }
+                              >
+                                {item.label}
+                              </span>
+                            </React.Fragment>
+                          ))}
+                        </dd>
+                      </div>
                     )}
-                    {block?.protectFromPrune && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="text-arena-fg-secondary">Shielded</span>
-                      </>
-                    )}
-                    {metaSavedNotice && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="text-arena-open-fg">Saved</span>
-                      </>
-                    )}
-                  </div>
+                  </dl>
 
                   {block?.syncState === "archived_local_only" && (
                     <div className="flex flex-wrap items-center gap-3 pt-1 text-xs">
@@ -1084,7 +1452,7 @@ export function BlockLightbox({
                       type="text"
                       value={title}
                       onChange={(e) => setTitle(e.target.value)}
-                      className="w-full border border-arena-border bg-arena-bg px-2.5 py-1.5 text-sm text-arena-fg focus:border-arena-focus focus:outline-none"
+                      className="w-full min-w-0 box-border rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-sm text-arena-fg focus:border-arena-focus focus:outline-none"
                     />
                   </div>
 
@@ -1100,7 +1468,7 @@ export function BlockLightbox({
                       rows={3}
                       value={descriptionMd}
                       onChange={(e) => setDescriptionMd(e.target.value)}
-                      className="w-full border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg focus:border-arena-focus focus:outline-none"
+                      className="w-full min-w-0 box-border rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg focus:border-arena-focus focus:outline-none"
                     />
                   </div>
 
@@ -1117,7 +1485,7 @@ export function BlockLightbox({
                         rows={5}
                         value={contentMd}
                         onChange={(e) => setContentMd(e.target.value)}
-                        className="arena-mono-axis w-full border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg focus:border-arena-focus focus:outline-none"
+                        className="arena-mono-axis w-full min-w-0 box-border rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg focus:border-arena-focus focus:outline-none"
                       />
                     </div>
                   )}
@@ -1134,7 +1502,7 @@ export function BlockLightbox({
                       type="text"
                       value={altText}
                       onChange={(e) => setAltText(e.target.value)}
-                      className="w-full border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg focus:border-arena-focus focus:outline-none"
+                      className="w-full min-w-0 box-border rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg focus:border-arena-focus focus:outline-none"
                     />
                   </div>
 
@@ -1151,7 +1519,7 @@ export function BlockLightbox({
                       value={sourceUrl}
                       onChange={(e) => setSourceUrl(e.target.value)}
                       placeholder="https://..."
-                      className="w-full border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg focus:border-arena-focus focus:outline-none"
+                      className="w-full min-w-0 box-border rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg focus:border-arena-focus focus:outline-none"
                     />
                   </div>
 
@@ -1166,7 +1534,7 @@ export function BlockLightbox({
                     <button
                       type="submit"
                       disabled={savingMeta}
-                      className="cursor-pointer border border-arena-fg bg-arena-fg px-3 py-1 text-xs font-medium text-arena-bg disabled:opacity-50"
+                      className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3 py-1 text-xs font-medium text-arena-bg disabled:opacity-50"
                     >
                       {savingMeta ? "Saving..." : "Save"}
                     </button>
@@ -1175,16 +1543,132 @@ export function BlockLightbox({
               )}
             </div>
 
-            {/* Section 2: Iconic Full-Width Are.na Connect → Button */}
-            <div className="relative border-t border-arena-border px-5 py-3.5">
-              <button
-                type="button"
-                onClick={() => setConnectOpen((prev) => !prev)}
-                className="flex w-full cursor-pointer items-center justify-between border border-arena-border-strong bg-arena-bg px-3.5 py-2 text-xs font-medium text-arena-fg transition-colors hover:bg-arena-surface"
-              >
-                <span>{isEphemeralDiscovery ? "Connect to channel" : "Connect"}</span>
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
+            {/* Section 2: Bordered Are.na Action Box ([ Connect → ] + [ ··· ]) */}
+            <div className="relative w-full max-w-full min-w-0 box-border px-4 py-2.5 min-[521px]:px-5">
+              <div className="flex w-full min-w-0 box-border items-center gap-3 rounded-[var(--arena-radius-1)] border border-arena-border px-3 py-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setConnectOpen((prev) => !prev);
+                  }}
+                  className="inline-flex h-[34px] cursor-pointer items-center gap-2 rounded-[var(--arena-radius-1)] border border-transparent bg-arena-surface px-4 text-[0.875rem] font-bold text-arena-fg transition-colors hover:border-arena-border-strong max-[520px]:h-[40px]"
+                >
+                  <span>{isEphemeralDiscovery ? "Connect" : "Connect"}</span>
+                  <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                </button>
+
+                {!isEphemeralDiscovery && block && (
+                  <div ref={moreMenuRef} className="relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConnectOpen(false);
+                        setMoreMenuOpen((prev) => !prev);
+                      }}
+                      aria-label="Block actions"
+                      aria-expanded={moreMenuOpen}
+                      aria-haspopup="menu"
+                      className="inline-flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] text-arena-fg-muted transition-colors hover:bg-arena-surface hover:text-arena-fg max-[520px]:h-[40px] max-[520px]:w-[40px]"
+                    >
+                      <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                    </button>
+
+                    {moreMenuOpen && (
+                      <div
+                        role="menu"
+                        aria-label="Block actions"
+                        className="absolute top-full left-0 z-40 mt-1.5 w-48 max-w-[calc(100%-0.5rem)] min-w-[176px] rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg py-1 shadow-[var(--arena-shadow-1)]"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            if (!authenticated) {
+                              promptSignIn("edit block metadata");
+                              return;
+                            }
+                            setEditingMeta(true);
+                          }}
+                          className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-2 text-left text-xs text-arena-fg transition-colors hover:bg-arena-surface"
+                        >
+                          <Pencil className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
+                          <span>Edit details</span>
+                        </button>
+
+                        <Link
+                          role="menuitem"
+                          href={`/block/${block.id}`}
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            onClose?.();
+                          }}
+                          className="flex w-full items-center gap-2.5 px-3 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
+                        >
+                          <Link2 className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
+                          <span>Permalink</span>
+                        </Link>
+
+                        {block.type !== "Channel" && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={shieldBusy}
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              void handleToggleShield(!block.protectFromPrune);
+                            }}
+                            className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-2 text-left text-xs text-arena-fg transition-colors hover:bg-arena-surface disabled:opacity-50"
+                          >
+                            <Shield className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
+                            <span>
+                              {block.protectFromPrune
+                                ? "Remove prune shield"
+                                : "Shield from auto-prune"}
+                            </span>
+                          </button>
+                        )}
+
+                        {bridgeWriteEnabled && block.type !== "Channel" && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              setPushOpen((prev) => !prev);
+                              setPushError(null);
+                            }}
+                            className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-2 text-left text-xs text-arena-fg transition-colors hover:bg-arena-surface"
+                          >
+                            <Upload className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
+                            <span>Push to Are.na</span>
+                          </button>
+                        )}
+
+                        <div className="my-1 border-t border-arena-border" />
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            if (!authenticated) {
+                              promptSignIn("delete this block");
+                              return;
+                            }
+                            setConfirmDelete(true);
+                          }}
+                          className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-2 text-left text-xs text-arena-private-fg transition-colors hover:bg-arena-surface"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Delete block</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
 
               {discConnectMsg && (
                 <p className="mt-2 text-xs text-arena-open-fg">{discConnectMsg}</p>
@@ -1193,9 +1677,72 @@ export function BlockLightbox({
                 <p className="mt-2 text-xs text-arena-private-fg">{discConnectErr}</p>
               )}
 
+              {/* Inline Delete Confirmation (triggered from ··· menu) */}
+              {!isEphemeralDiscovery && block && confirmDelete && (
+                <div className="mt-2.5 flex items-center justify-between gap-2 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-3 py-2 text-xs">
+                  <span className="text-arena-private-fg">Delete permanently?</span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(false)}
+                      className="cursor-pointer text-arena-fg-muted hover:text-arena-fg"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteBlock()}
+                      className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-private-fg bg-arena-private-fg px-2.5 py-0.5 text-xs font-medium text-arena-bg"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Inline Push-to-Are.na drawer (triggered from ··· menu) */}
+              {!isEphemeralDiscovery && block && pushOpen && (
+                <div className="mt-2.5 rounded-[var(--arena-radius-1)] border border-arena-border p-3">
+                  <form onSubmit={handlePushToArena} className="space-y-2">
+                    <input
+                      type="text"
+                      value={pushTargetChannel}
+                      onChange={(e) => setPushTargetChannel(e.target.value)}
+                      placeholder="Are.na channel URL, slug, or ID..."
+                      aria-label="Target Are.na channel"
+                      className="w-full min-w-0 box-border rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
+                    />
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPushOpen(false)}
+                        className="cursor-pointer text-xs text-arena-fg-muted hover:text-arena-fg"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={pushSubmitting || !pushTargetChannel.trim()}
+                        className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3 py-1 text-xs font-medium text-arena-bg disabled:opacity-50"
+                      >
+                        {pushSubmitting ? "Queuing..." : "Push"}
+                      </button>
+                    </div>
+                  </form>
+                  {pushError && (
+                    <p className="mt-2 text-xs text-arena-private-fg">{pushError}</p>
+                  )}
+                  {pushJob && (
+                    <p className="mt-2 text-xs text-arena-fg-muted">
+                      Push job #{pushJob.jobId}: {pushJob.state}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {/* Local Block ConnectPopover anchored cleanly inside rail width */}
               {!isEphemeralDiscovery && block && connectOpen && (
-                <div className="mt-2">
+                <div className="mt-2 w-full max-w-full min-w-0">
                   <ConnectPopover
                     blockId={block.id}
                     blockTitle={block.title}
@@ -1212,7 +1759,7 @@ export function BlockLightbox({
 
               {/* Ephemeral Discovery Inline Channel Picker */}
               {isEphemeralDiscovery && connectOpen && (
-                <div className="mt-2 border border-arena-border bg-arena-bg">
+                <div className="mt-2 w-full max-w-full min-w-0 box-border rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg">
                   <div className="border-b border-arena-border px-2.5 py-2">
                     <input
                       type="text"
@@ -1300,273 +1847,206 @@ export function BlockLightbox({
               )}
             </div>
 
-            {/* Section 3: Unboxed Connections Backlinks (Local Blocks) */}
+            {/* Section 3: Exact Are.na Two-Tab Bar (Connections [N] | Comments) */}
             {!isEphemeralDiscovery && block && (
-              <div className="border-t border-arena-border px-5 py-4">
-                <div className="mb-2.5 flex items-center justify-between">
-                  <h3 className="text-xs font-medium text-arena-fg-secondary">
-                    Connections
-                  </h3>
-                  <span className="arena-mono-axis text-xs text-arena-fg-subtle">
-                    {block.connections.length}
-                  </span>
+              <div className="mt-2 flex w-full max-w-full min-w-0 flex-1 flex-col">
+                <div
+                  role="tablist"
+                  aria-label="Block connections and comments"
+                  className="grid w-full max-w-full min-w-0 grid-cols-2 border-b border-arena-border px-4 min-[521px]:px-5"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === "connections"}
+                    onClick={() => setActiveTab("connections")}
+                    className={cn(
+                      "-mb-px flex cursor-pointer items-center justify-center gap-1.5 border-b-2 py-2.5 text-xs transition-colors",
+                      activeTab === "connections"
+                        ? "border-arena-fg font-semibold text-arena-fg"
+                        : "border-transparent text-arena-fg-muted hover:text-arena-fg"
+                    )}
+                  >
+                    <span>Connections</span>
+                    <span className="arena-mono-axis rounded-[2px] bg-arena-surface px-1.5 py-0.5 text-[10px] font-medium text-arena-fg-secondary">
+                      {block.connections.length}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === "comments"}
+                    onClick={() => setActiveTab("comments")}
+                    className={cn(
+                      "-mb-px flex cursor-pointer items-center justify-center gap-1.5 border-b-2 py-2.5 text-xs transition-colors",
+                      activeTab === "comments"
+                        ? "border-arena-fg font-semibold text-arena-fg"
+                        : "border-transparent text-arena-fg-muted hover:text-arena-fg"
+                    )}
+                  >
+                    <span>Comments</span>
+                    {block.comments.length > 0 && (
+                      <span className="arena-mono-axis rounded-[2px] bg-arena-surface px-1.5 py-0.5 text-[10px] font-medium text-arena-fg-secondary">
+                        {block.comments.length}
+                      </span>
+                    )}
+                  </button>
                 </div>
 
-                {block.connections.length === 0 ? (
-                  <p className="text-xs text-arena-fg-muted">No connections yet.</p>
-                ) : (
-                  <ul className="divide-y divide-arena-border/60">
-                    {block.connections.map((conn) => (
-                      <li
-                        key={conn.connectionId}
-                        className="group flex items-center justify-between gap-2 py-2 text-xs"
-                      >
-                        <Link
-                          href={`/${conn.ownerUsername}/${conn.slug}`}
-                          onClick={() => onClose?.()}
-                          className="flex min-w-0 flex-1 items-center gap-2 hover:underline"
-                        >
-                          <span className={VISIBILITY_TEXT[conn.visibility]}>
-                            <ArenaIcon
-                              name={VISIBILITY_ICON[conn.visibility]}
-                              size={12}
-                            />
+                {/* Tab Panel Content with Mobile Safe-Area Clearance */}
+                <div className="w-full max-w-full min-w-0 box-border px-4 pt-4 pb-[max(3.5rem,env(safe-area-inset-bottom))] min-[521px]:px-5 min-[521px]:pb-5">
+                  {activeTab === "connections" ? (
+                    <div className="space-y-4">
+                      <div className="flex items-baseline justify-between gap-2 text-xs">
+                        <h3 className="font-semibold text-arena-fg">
+                          All connections
+                        </h3>
+                        {latestConnectionMonth && (
+                          <span className="text-arena-fg-muted">
+                            {latestConnectionMonth}
                           </span>
-                          <span
-                            className={cn(
-                              "truncate font-medium",
-                              VISIBILITY_TEXT[conn.visibility]
-                            )}
-                          >
-                            {conn.title}
-                          </span>
-                          <span className="arena-mono-axis shrink-0 text-[11px] text-arena-fg-subtle">
-                            {conn.blockCount}
-                          </span>
-                        </Link>
-                        <button
-                          type="button"
-                          onClick={() => void handleDisconnectBacklink(conn.channelId)}
-                          title="Disconnect"
-                          aria-label={`Disconnect from ${conn.title}`}
-                          className="cursor-pointer text-arena-fg-subtle opacity-0 transition-opacity group-hover:opacity-100 hover:text-arena-private-fg"
-                        >
-                          <X className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
+                        )}
+                      </div>
 
-            {/* Section 4: Also on Are.na (unboxed) */}
-            {!isEphemeralDiscovery &&
-              block?.remoteChannels &&
-              block.remoteChannels.length > 0 && (
-                <div className="border-t border-arena-border px-5 py-4">
-                  <h3 className="mb-2 text-xs font-medium text-arena-fg-secondary">
-                    Also on Are.na
-                  </h3>
-                  <ul className="divide-y divide-arena-border/60">
-                    {block.remoteChannels.map((remote) => (
-                      <li key={remote.id} className="py-1.5">
-                        <a
-                          href={remote.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="flex items-center justify-between gap-2 text-xs text-arena-fg-secondary hover:text-arena-fg hover:underline"
-                        >
-                          <span className="truncate">{remote.title}</span>
-                          <ExternalLink className="h-3 w-3 shrink-0 text-arena-fg-subtle" aria-hidden="true" />
-                        </a>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+                      {block.connections.length === 0 ? (
+                        <p className="text-xs text-arena-fg-muted">
+                          No connections yet.
+                        </p>
+                      ) : (
+                        <ul className="space-y-2.5">
+                          {block.connections.map((conn) => (
+                            <li
+                              key={conn.connectionId}
+                              className={cn(
+                                "group flex h-[42px] min-w-0 items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border px-3 text-xs transition-opacity max-[520px]:h-[50px]",
+                                conn.visibility === "open" && "arena-channel-open",
+                                conn.visibility === "closed" && "arena-channel-closed",
+                                conn.visibility === "private" && "arena-channel-private"
+                              )}
+                            >
+                              <Link
+                                href={`/${conn.ownerUsername}/${conn.slug}`}
+                                onClick={() => onClose?.()}
+                                className="flex min-w-0 flex-1 items-center justify-between gap-3 hover:underline"
+                              >
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <span className="truncate font-medium">
+                                    {conn.title}
+                                  </span>
+                                  <span className="arena-mono-axis shrink-0 text-[11px] opacity-70">
+                                    {conn.blockCount}
+                                  </span>
+                                </span>
+                                <span className="max-w-[40%] shrink-0 truncate text-xs opacity-90">
+                                  {conn.ownerUsername}
+                                </span>
+                              </Link>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleDisconnectBacklink(conn.channelId)
+                                }
+                                title="Disconnect"
+                                aria-label={`Disconnect from ${conn.title}`}
+                                className="shrink-0 cursor-pointer p-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 max-[520px]:opacity-70 hover:opacity-100"
+                              >
+                                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
 
-            {/* Section 5: Comments (Local Blocks) */}
-            {!isEphemeralDiscovery && block && (
-              <div className="border-t border-arena-border px-5 py-4">
-                <div className="mb-2.5 flex items-center justify-between">
-                  <h3 className="text-xs font-medium text-arena-fg-secondary">
-                    Comments
-                  </h3>
-                  <span className="arena-mono-axis text-xs text-arena-fg-subtle">
-                    {block.comments.length}
-                  </span>
-                </div>
-
-                {block.comments.length > 0 && (
-                  <ul className="mb-3 space-y-3">
-                    {block.comments.map((comment) => (
-                      <li
-                        key={comment.id}
-                        className="group space-y-1 border-b border-arena-border/60 pb-2.5 last:border-b-0 last:pb-0"
-                      >
-                        <div className="flex items-center justify-between gap-2 text-[11px] text-arena-fg-muted">
-                          <span>
-                            {comment.authorFullName || comment.authorUsername} ·{" "}
-                            {formatCompactDate(comment.createdAt)}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteComment(comment.id)}
-                            aria-label="Delete comment"
-                            className="cursor-pointer opacity-0 transition-opacity group-hover:opacity-100 hover:text-arena-private-fg"
-                          >
-                            <Trash2 className="h-3 w-3" aria-hidden="true" />
-                          </button>
+                      {block.remoteChannels && block.remoteChannels.length > 0 && (
+                        <div className="border-t border-arena-border pt-3.5">
+                          <h4 className="mb-2 text-xs font-medium text-arena-fg-secondary">
+                            Also on Are.na
+                          </h4>
+                          <ul className="divide-y divide-arena-border/60">
+                            {block.remoteChannels.map((remote) => (
+                              <li key={remote.id} className="py-1.5">
+                                <a
+                                  href={remote.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="flex min-w-0 items-center justify-between gap-2 text-xs text-arena-fg-secondary hover:text-arena-fg hover:underline"
+                                >
+                                  <span className="truncate">{remote.title}</span>
+                                  <ExternalLink
+                                    className="h-3 w-3 shrink-0 text-arena-fg-subtle"
+                                    aria-hidden="true"
+                                  />
+                                </a>
+                              </li>
+                            ))}
+                          </ul>
                         </div>
-                        <MarkdownProse content={comment.bodyMd} compact />
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      {block.comments.length > 0 ? (
+                        <ul className="space-y-3">
+                          {block.comments.map((comment) => (
+                            <li
+                              key={comment.id}
+                              className="group space-y-1 border-b border-arena-border/60 pb-2.5 last:border-b-0 last:pb-0"
+                            >
+                              <div className="flex min-w-0 items-center justify-between gap-2 text-[11px] text-arena-fg-muted">
+                                <span className="min-w-0 truncate">
+                                  {comment.authorFullName || comment.authorUsername} ·{" "}
+                                  {formatCompactDate(comment.createdAt)}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteComment(comment.id)}
+                                  aria-label="Delete comment"
+                                  className="shrink-0 cursor-pointer opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 hover:text-arena-private-fg"
+                                >
+                                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                </button>
+                              </div>
+                              <MarkdownProse content={comment.bodyMd} compact />
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="text-xs text-arena-fg-muted">
+                          No comments yet.
+                        </p>
+                      )}
 
-                <form onSubmit={handlePostComment} className="space-y-2">
-                  <textarea
-                    rows={2}
-                    value={commentBody}
-                    onChange={(e) => setCommentBody(e.target.value)}
-                    placeholder="Add a comment..."
-                    aria-label="Add comment"
-                    className="w-full resize-none border border-arena-border bg-arena-bg px-2.5 py-2 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
-                  />
-                  {commentBody.trim().length > 0 && (
-                    <div className="flex justify-end">
-                      <button
-                        type="submit"
-                        disabled={postingComment}
-                        className="cursor-pointer border border-arena-fg bg-arena-fg px-3 py-1 text-xs font-medium text-arena-bg disabled:opacity-50"
-                      >
-                        {postingComment ? "Posting..." : "Post"}
-                      </button>
+                      <form onSubmit={handlePostComment} className="space-y-2">
+                        <textarea
+                          rows={2}
+                          value={commentBody}
+                          onChange={(e) => setCommentBody(e.target.value)}
+                          placeholder="Add a comment..."
+                          aria-label="Add comment"
+                          className="w-full min-w-0 box-border resize-none rounded-[var(--arena-radius-1)] border border-transparent bg-arena-surface px-3 py-2 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:bg-arena-bg focus:outline-none"
+                        />
+                        {commentBody.trim().length > 0 && (
+                          <div className="flex justify-end">
+                            <button
+                              type="submit"
+                              disabled={postingComment}
+                              className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3 py-1 text-xs font-medium text-arena-bg disabled:opacity-50"
+                            >
+                              {postingComment ? "Posting..." : "Post"}
+                            </button>
+                          </div>
+                        )}
+                      </form>
                     </div>
                   )}
-                </form>
+                </div>
               </div>
             )}
 
-            {/* Quiet Push-to-Are.na drawer (only when toggled from footer) */}
-            {!isEphemeralDiscovery && block && pushOpen && (
-              <div className="border-t border-arena-border px-5 py-4">
-                <form onSubmit={handlePushToArena} className="space-y-2">
-                  <input
-                    type="text"
-                    value={pushTargetChannel}
-                    onChange={(e) => setPushTargetChannel(e.target.value)}
-                    placeholder="Are.na channel URL, slug, or ID..."
-                    aria-label="Target Are.na channel"
-                    className="w-full border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
-                  />
-                  <div className="flex items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setPushOpen(false)}
-                      className="cursor-pointer text-xs text-arena-fg-muted hover:text-arena-fg"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={pushSubmitting || !pushTargetChannel.trim()}
-                      className="cursor-pointer border border-arena-fg bg-arena-fg px-3 py-1 text-xs font-medium text-arena-bg disabled:opacity-50"
-                    >
-                      {pushSubmitting ? "Queuing..." : "Push"}
-                    </button>
-                  </div>
-                </form>
-                {pushError && (
-                  <p className="mt-2 text-xs text-arena-private-fg">{pushError}</p>
-                )}
-                {pushJob && (
-                  <p className="mt-2 text-xs text-arena-fg-muted">
-                    Push job #{pushJob.jobId}: {pushJob.state}
-                  </p>
-                )}
-              </div>
-            )}
-
-            {/* Quiet Single-Line Footer Utility Row */}
-            {!isEphemeralDiscovery && block && (
-              <div className="mt-auto border-t border-arena-border px-5 py-3">
-                {!confirmDelete ? (
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-arena-fg-muted">
-                    <Link
-                      href={`/block/${block.id}`}
-                      onClick={() => onClose?.()}
-                      className="hover:text-arena-fg hover:underline"
-                    >
-                      Permalink
-                    </Link>
-
-                    {block.type !== "Channel" && (
-                      <button
-                        type="button"
-                        disabled={shieldBusy}
-                        onClick={() => void handleToggleShield(!block.protectFromPrune)}
-                        className={cn(
-                          "inline-flex cursor-pointer items-center gap-1 hover:text-arena-fg",
-                          block.protectFromPrune && "text-arena-fg"
-                        )}
-                      >
-                        <Shield className="h-3 w-3" aria-hidden="true" />
-                        <span>{block.protectFromPrune ? "Shielded" : "Shield"}</span>
-                      </button>
-                    )}
-
-                    {bridgeWriteEnabled && block.type !== "Channel" && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPushOpen((prev) => !prev);
-                          setPushError(null);
-                        }}
-                        className="inline-flex cursor-pointer items-center gap-1 hover:text-arena-fg"
-                      >
-                        <Upload className="h-3 w-3" aria-hidden="true" />
-                        <span>Push</span>
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!authenticated) {
-                          promptSignIn("delete this block");
-                          return;
-                        }
-                        setConfirmDelete(true);
-                      }}
-                      className="ml-auto cursor-pointer hover:text-arena-private-fg"
-                    >
-                      Delete
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="text-arena-private-fg">Delete permanently?</span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDelete(false)}
-                        className="cursor-pointer text-arena-fg-muted hover:text-arena-fg"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteBlock()}
-                        className="cursor-pointer border border-arena-private-fg bg-arena-private-fg px-2.5 py-0.5 text-xs font-medium text-arena-bg"
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
+            {/* Mobile safe-area spacing for ephemeral Discovery items */}
+            {isEphemeralDiscovery && (
+              <div className="pb-[max(3.5rem,env(safe-area-inset-bottom))] min-[521px]:pb-5" />
             )}
           </div>
         )}
@@ -1583,9 +2063,16 @@ export function BlockLightbox({
       role="dialog"
       aria-modal="true"
       aria-label="Block inspector"
-      className="fixed inset-0 z-50 h-[100dvh] w-[100dvw] bg-arena-bg"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose?.();
+        }
+      }}
+      className="arena-modal-backdrop fixed inset-0 z-50 h-full w-full max-w-full overflow-hidden p-0 min-[521px]:p-4 sm:p-5 lg:p-6"
     >
-      {innerLayout}
+      <div className="h-full w-full max-w-full min-w-0 overflow-hidden bg-arena-bg min-[521px]:rounded-[var(--arena-radius-1)] min-[521px]:border min-[521px]:border-arena-border min-[521px]:shadow-[var(--arena-shadow-1)]">
+        {innerLayout}
+      </div>
     </div>
   );
 }

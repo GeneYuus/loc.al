@@ -7,7 +7,6 @@ import {
   ArrowRight,
   Bell,
   Check,
-  ChevronDown,
   ExternalLink,
   KeyRound,
   LogOut,
@@ -120,9 +119,11 @@ export function TopBar({
   const [activityLoaded, setActivityLoaded] = useState(false);
   const activityRef = useRef<HTMLDivElement>(null);
 
-  // Profile dropdown state
+  // Profile dropdown state (desktop header & mobile bottom dock sheet)
   const [profileOpen, setProfileOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const profileRef = useRef<HTMLDivElement>(null);
+  const mobileMenuRef = useRef<HTMLDivElement>(null);
 
   const isControlled = onSearchChange !== undefined;
   const activeQuery = isControlled ? (searchQuery ?? "") : localQuery;
@@ -253,12 +254,16 @@ export function TopBar({
       if (profileRef.current && !profileRef.current.contains(target)) {
         setProfileOpen(false);
       }
+      if (mobileMenuRef.current && !mobileMenuRef.current.contains(target)) {
+        setMobileMenuOpen(false);
+      }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setSearchFocused(false);
         setActivityOpen(false);
         setProfileOpen(false);
+        setMobileMenuOpen(false);
       }
     };
     document.addEventListener("mousedown", handlePointerDown);
@@ -291,6 +296,16 @@ export function TopBar({
     } else {
       router.push(`/${channel.ownerUsername}/${channel.slug}`);
     }
+  };
+
+  const handleOpenNewChannel = () => {
+    setMobileMenuOpen(false);
+    setProfileOpen(false);
+    if (!authenticated) {
+      promptSignIn("create a new channel");
+      return;
+    }
+    setNewChannelOpen(true);
   };
 
   const handleMarkAllRead = async () => {
@@ -335,212 +350,407 @@ export function TopBar({
 
   const ownerUsername = authUser?.username ?? "local";
   const ownerDisplay = authUser?.fullName || `@${ownerUsername}`;
+  const avatarSrc = authUser?.avatarPath ? toMediaUrl(authUser.avatarPath) : null;
+  const initials = (authUser?.fullName || authUser?.username || "L")
+    .trim()
+    .slice(0, 2)
+    .toUpperCase();
   const themeLabel =
     ARENA_THEME_METADATA.find((item) => item.id === themePreference)?.label ??
     theme;
 
+  const renderProfileMenuItems = (onNavigate: () => void) => (
+    <>
+      {authenticated && authUser ? (
+        <div className="border-b border-arena-border px-3.5 py-2.5">
+          <p className="truncate text-xs font-medium text-arena-fg">
+            {ownerDisplay}
+          </p>
+          <p className="arena-mono-axis truncate text-[11px] text-arena-fg-muted">
+            @{ownerUsername}
+            {authUser.role === "admin" ? " · admin" : ""}
+          </p>
+          {arenaConnection?.connected && (
+            <p className="arena-mono-axis mt-0.5 truncate text-[10px] text-arena-open-fg">
+              Are.na @{arenaConnection.arenaUsername || "connected"} (
+              {arenaConnection.scope})
+            </p>
+          )}
+        </div>
+      ) : (
+        <div className="border-b border-arena-border px-3.5 py-2.5">
+          <p className="text-xs font-medium text-arena-fg">loc.al Guest</p>
+          <p className="mt-0.5 text-[11px] text-arena-fg-muted">
+            Browse openly or sign in to create channels &amp; sync.
+          </p>
+        </div>
+      )}
+
+      <Link
+        role="menuitem"
+        href={`/${encodeURIComponent(ownerUsername)}`}
+        onClick={onNavigate}
+        className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
+      >
+        <User className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
+        <span>Profile Index</span>
+      </Link>
+
+      <Link
+        role="menuitem"
+        href={`/${encodeURIComponent(ownerUsername)}/following`}
+        onClick={onNavigate}
+        className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
+      >
+        <Users className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
+        <span>Following</span>
+      </Link>
+
+      <Link
+        role="menuitem"
+        href="/groups"
+        onClick={onNavigate}
+        className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
+      >
+        <ArenaIcon name="Team" size={13} />
+        <span>Are.na Groups</span>
+      </Link>
+
+      <Link
+        role="menuitem"
+        href="/bridge"
+        onClick={onNavigate}
+        className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
+      >
+        <ArrowRight
+          className="h-3.5 w-3.5 text-arena-fg-muted"
+          aria-hidden="true"
+        />
+        <span>Are.na Bridge</span>
+      </Link>
+
+      <Link
+        role="menuitem"
+        href="/notifications"
+        onClick={onNavigate}
+        className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
+      >
+        <span className="inline-flex items-center gap-2">
+          <Bell className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
+          <span>Notifications</span>
+        </span>
+        {effectiveUnreadCount > 0 && (
+          <span className="arena-mono-axis text-[11px] font-medium text-arena-notification">
+            {effectiveUnreadCount}
+          </span>
+        )}
+      </Link>
+
+      <div className="my-1 border-t border-arena-border" />
+
+      <Link
+        role="menuitem"
+        href="/settings"
+        onClick={onNavigate}
+        className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
+      >
+        <Settings
+          className="h-3.5 w-3.5 text-arena-fg-muted"
+          aria-hidden="true"
+        />
+        <span>Settings &amp; Themes</span>
+      </Link>
+
+      <Link
+        role="menuitem"
+        href="/settings/sync"
+        onClick={onNavigate}
+        className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
+      >
+        <RefreshCw
+          className="h-3.5 w-3.5 text-arena-fg-muted"
+          aria-hidden="true"
+        />
+        <span>Sync &amp; Archive</span>
+      </Link>
+
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          onNavigate();
+          setArenaModalOpen(true);
+        }}
+        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2 text-left text-xs text-arena-fg transition-colors hover:bg-arena-surface"
+      >
+        <span className="inline-flex items-center gap-2">
+          <KeyRound
+            className="h-3.5 w-3.5 text-arena-fg-muted"
+            aria-hidden="true"
+          />
+          <span>Are.na Connection</span>
+        </span>
+        <span className="arena-mono-axis text-[10px] text-arena-fg-muted">
+          {arenaConnection?.connected ? "Connected" : "Connect"}
+        </span>
+      </button>
+
+      <div className="my-1 border-t border-arena-border" />
+
+      <button
+        type="button"
+        role="menuitem"
+        onClick={toggleTheme}
+        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2 text-left text-xs text-arena-fg transition-colors hover:bg-arena-surface"
+      >
+        <span className="inline-flex items-center gap-2">
+          {isDark ? (
+            <Sun
+              className="h-3.5 w-3.5 text-arena-fg-muted"
+              aria-hidden="true"
+            />
+          ) : (
+            <Moon
+              className="h-3.5 w-3.5 text-arena-fg-muted"
+              aria-hidden="true"
+            />
+          )}
+          <span>Cycle Theme</span>
+        </span>
+        <span className="arena-mono-axis text-[11px] capitalize text-arena-fg-muted">
+          {themePreference === "twilight"
+            ? `twilight (${theme})`
+            : themeLabel}
+        </span>
+      </button>
+
+      <div className="my-1 border-t border-arena-border" />
+
+      {authenticated && authUser ? (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onNavigate();
+            void signOut();
+          }}
+          className="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2 text-left text-xs text-arena-fg-secondary transition-colors hover:bg-arena-surface hover:text-arena-private-fg"
+        >
+          <LogOut
+            className="h-3.5 w-3.5 text-arena-fg-muted"
+            aria-hidden="true"
+          />
+          <span>Sign out</span>
+        </button>
+      ) : (
+        <div className="flex items-center gap-2 px-3.5 py-2">
+          <Link
+            role="menuitem"
+            href="/login"
+            onClick={onNavigate}
+            className="flex-1 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-2.5 py-1.5 text-center text-xs font-medium text-arena-bg transition-opacity hover:opacity-90"
+          >
+            Sign in
+          </Link>
+          <Link
+            role="menuitem"
+            href="/setup"
+            onClick={onNavigate}
+            className="flex-1 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-2.5 py-1.5 text-center text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
+          >
+            Setup
+          </Link>
+        </div>
+      )}
+    </>
+  );
+
   return (
     <>
-      <header className="sticky top-0 z-30 border-b border-arena-border bg-arena-bg/95 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-2.5 px-4 py-3 sm:gap-4 sm:px-6">
-          {/* Left: Are.na Mark -> Feed */}
-          <Link
-            href="/"
-            className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-base font-medium tracking-tight text-arena-fg"
-          >
-            <ArenaIcon name="ArenaLogo" size={14} label="loc.al" />
-            <span className="hidden xs:inline sm:inline">loc.al</span>
-          </Link>
-
-          {/* Center: Global Search with Live Dropdown Preview */}
-          <div
-            ref={searchBoxRef}
-            className="relative flex min-w-0 flex-1 items-center justify-center"
-          >
-            <form
-              onSubmit={handleSearchSubmit}
-              className="relative w-full max-w-lg"
-              role="search"
+      {/* Desktop Minimal Are.na Top Bar (>= 521px) */}
+      <header className="sticky top-0 z-30 hidden bg-arena-bg/95 backdrop-blur-sm min-[521px]:block">
+        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-4 px-5 py-3 sm:px-6">
+          {/* Left: Are.na Mark + Quiet Inline Search */}
+          <div className="flex min-w-0 flex-1 items-center gap-4">
+            <Link
+              href="/"
+              aria-label="loc.al Home"
+              className="inline-flex shrink-0 items-center text-arena-fg transition-opacity hover:opacity-75"
             >
-              <Search
-                className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-arena-fg-muted"
-                aria-hidden="true"
-              />
-              <input
-                type="search"
-                value={activeQuery}
-                onFocus={() => setSearchFocused(true)}
-                onChange={(e) => handleQueryInput(e.target.value)}
-                placeholder="Search channels and blocks..."
-                aria-label="Search loc.al channels and blocks"
-                className="w-full rounded-[3px] border border-arena-border bg-arena-surface py-1.5 pr-8 pl-8 text-sm text-arena-fg placeholder:text-arena-fg-subtle transition-colors focus:border-arena-focus focus:bg-arena-bg focus:outline-none"
-              />
-              {activeQuery && (
-                <button
-                  type="button"
-                  onClick={() => handleQueryInput("")}
-                  aria-label="Clear search"
-                  className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer text-arena-fg-muted hover:text-arena-fg"
-                >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              )}
+              <ArenaIcon name="ArenaLogo" size={16} label="loc.al" />
+            </Link>
 
-              {/* Live Search Preview Dropdown */}
-              {showSearchDropdown && (
-                <div
-                  role="region"
-                  aria-label="Instant search results"
-                  className="absolute top-full right-0 left-0 z-50 mt-1.5 overflow-hidden rounded-[3px] border border-arena-border-strong bg-arena-bg shadow-lg"
-                >
-                  {previewLoading ? (
-                    <p className="px-3.5 py-4 text-xs text-arena-fg-muted">
-                      Searching &ldquo;{trimmedQuery}&rdquo;...
-                    </p>
-                  ) : previewChannels.length === 0 &&
-                    previewBlocks.length === 0 ? (
-                    <p className="px-3.5 py-4 text-xs text-arena-fg-muted">
-                      No quick matches for &ldquo;{trimmedQuery}&rdquo;.
-                    </p>
-                  ) : (
-                    <div className="max-h-[420px] divide-y divide-arena-border overflow-y-auto">
-                      {previewChannels.length > 0 && (
-                        <div className="py-1.5">
-                          <p className="px-3.5 py-1 text-[10px] font-medium uppercase tracking-wider text-arena-fg-subtle">
-                            Channels
-                          </p>
-                          {previewChannels.map((ch) => (
-                            <Link
-                              key={ch.id}
-                              href={`/${ch.ownerUsername}/${ch.slug}`}
-                              onClick={() => setSearchFocused(false)}
-                              className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs transition-colors hover:bg-arena-surface"
-                            >
-                              <span className="flex min-w-0 items-center gap-2">
-                                <span className={VISIBILITY_TEXT[ch.visibility]}>
-                                  <ArenaIcon
-                                    name={VISIBILITY_ICON[ch.visibility]}
-                                    size={11}
-                                  />
-                                </span>
-                                <span
-                                  className={cn(
-                                    "truncate font-medium",
-                                    VISIBILITY_TEXT[ch.visibility]
-                                  )}
-                                >
-                                  {ch.title}
-                                </span>
-                              </span>
-                              <span className="arena-mono-axis shrink-0 text-[11px] text-arena-fg-muted">
-                                {ch.blockCount}
-                              </span>
-                            </Link>
-                          ))}
-                        </div>
-                      )}
+            <div ref={searchBoxRef} className="relative min-w-0 flex-1 max-w-md">
+              <form onSubmit={handleSearchSubmit} role="search" className="relative">
+                <input
+                  type="search"
+                  value={activeQuery}
+                  onFocus={() => setSearchFocused(true)}
+                  onChange={(e) => handleQueryInput(e.target.value)}
+                  placeholder="Search loc.al"
+                  aria-label="Search loc.al channels and blocks"
+                  className="w-full rounded-[var(--arena-radius-1)] border border-transparent bg-transparent py-1 pr-7 pl-1 text-sm text-arena-fg placeholder:text-arena-fg-muted transition-colors focus:border-arena-border focus:bg-arena-surface focus:px-2.5 focus:pr-7 focus:outline-none"
+                />
+                {activeQuery && (
+                  <button
+                    type="button"
+                    onClick={() => handleQueryInput("")}
+                    aria-label="Clear search"
+                    className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer text-arena-fg-muted hover:text-arena-fg"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                )}
 
-                      {previewBlocks.length > 0 && (
-                        <div className="py-1.5">
-                          <p className="px-3.5 py-1 text-[10px] font-medium uppercase tracking-wider text-arena-fg-subtle">
-                            Blocks
-                          </p>
-                          {previewBlocks.map((block) => {
-                            const thumb = toMediaUrl(
-                              block.thumbFilePath || block.localFilePath
-                            );
-                            return (
-                              <button
-                                key={block.id}
-                                type="button"
-                                onClick={() => {
-                                  setSearchFocused(false);
-                                  openBlockModal(
-                                    block.id,
-                                    previewBlocks.map((b) => b.id)
-                                  );
-                                }}
-                                className="flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-2 text-left text-xs transition-colors hover:bg-arena-surface"
+                {/* Live Search Preview Dropdown */}
+                {showSearchDropdown && (
+                  <div
+                    role="region"
+                    aria-label="Instant search results"
+                    className="absolute top-full right-0 left-0 z-50 mt-1.5 overflow-hidden rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg shadow-[var(--arena-shadow-1)]"
+                  >
+                    {previewLoading ? (
+                      <p className="px-3.5 py-4 text-xs text-arena-fg-muted">
+                        Searching &ldquo;{trimmedQuery}&rdquo;...
+                      </p>
+                    ) : previewChannels.length === 0 &&
+                      previewBlocks.length === 0 ? (
+                      <p className="px-3.5 py-4 text-xs text-arena-fg-muted">
+                        No quick matches for &ldquo;{trimmedQuery}&rdquo;.
+                      </p>
+                    ) : (
+                      <div className="max-h-[420px] divide-y divide-arena-border overflow-y-auto">
+                        {previewChannels.length > 0 && (
+                          <div className="py-1.5">
+                            <p className="px-3.5 py-1 text-[10px] font-medium uppercase tracking-wider text-arena-fg-subtle">
+                              Channels
+                            </p>
+                            {previewChannels.map((ch) => (
+                              <Link
+                                key={ch.id}
+                                href={`/${ch.ownerUsername}/${ch.slug}`}
+                                onClick={() => setSearchFocused(false)}
+                                className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs transition-colors hover:bg-arena-surface"
                               >
-                                <span className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-arena-border bg-arena-surface text-[10px] text-arena-fg-muted">
-                                  {thumb ? (
-                                    // eslint-disable-next-line @next/next/no-img-element
-                                    <img
-                                      src={thumb}
-                                      alt=""
-                                      referrerPolicy="no-referrer"
-                                      className="h-full w-full object-cover"
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <span className={VISIBILITY_TEXT[ch.visibility]}>
+                                    <ArenaIcon
+                                      name={VISIBILITY_ICON[ch.visibility]}
+                                      size={11}
                                     />
-                                  ) : (
-                                    block.type.slice(0, 3)
-                                  )}
+                                  </span>
+                                  <span
+                                    className={cn(
+                                      "truncate font-medium",
+                                      VISIBILITY_TEXT[ch.visibility]
+                                    )}
+                                  >
+                                    {ch.title}
+                                  </span>
                                 </span>
-                                <span className="min-w-0 flex-1 truncate font-medium text-arena-fg">
-                                  {block.title ||
-                                    block.contentMd?.slice(0, 48) ||
-                                    `Untitled ${block.type}`}
+                                <span className="arena-mono-axis shrink-0 text-[11px] text-arena-fg-muted">
+                                  {ch.blockCount}
                                 </span>
-                                <span className="shrink-0 text-[11px] text-arena-fg-muted">
-                                  {block.type}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  )}
+                              </Link>
+                            ))}
+                          </div>
+                        )}
 
-                  <div className="border-t border-arena-border bg-arena-surface px-3.5 py-2">
-                    <button
-                      type="submit"
-                      className="flex w-full cursor-pointer items-center justify-between text-xs font-medium text-arena-fg hover:underline"
-                    >
-                      <span className="truncate">
-                        View all results for &ldquo;{trimmedQuery}&rdquo;
-                      </span>
-                      <ArrowRight
-                        className="h-3.5 w-3.5 shrink-0"
-                        aria-hidden="true"
-                      />
-                    </button>
+                        {previewBlocks.length > 0 && (
+                          <div className="py-1.5">
+                            <p className="px-3.5 py-1 text-[10px] font-medium uppercase tracking-wider text-arena-fg-subtle">
+                              Blocks
+                            </p>
+                            {previewBlocks.map((block) => {
+                              const thumb = toMediaUrl(
+                                block.thumbFilePath || block.localFilePath
+                              );
+                              return (
+                                <button
+                                  key={block.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setSearchFocused(false);
+                                    openBlockModal(
+                                      block.id,
+                                      previewBlocks.map((b) => b.id)
+                                    );
+                                  }}
+                                  className="flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-2 text-left text-xs transition-colors hover:bg-arena-surface"
+                                >
+                                  <span className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-arena-border bg-arena-surface text-[10px] text-arena-fg-muted">
+                                    {thumb ? (
+                                      // eslint-disable-next-line @next/next/no-img-element
+                                      <img
+                                        src={thumb}
+                                        alt=""
+                                        referrerPolicy="no-referrer"
+                                        className="h-full w-full object-cover"
+                                      />
+                                    ) : (
+                                      block.type.slice(0, 3)
+                                    )}
+                                  </span>
+                                  <span className="min-w-0 flex-1 truncate font-medium text-arena-fg">
+                                    {block.title ||
+                                      block.contentMd?.slice(0, 48) ||
+                                      `Untitled ${block.type}`}
+                                  </span>
+                                  <span className="shrink-0 text-[11px] text-arena-fg-muted">
+                                    {block.type}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="border-t border-arena-border bg-arena-surface px-3.5 py-2">
+                      <button
+                        type="submit"
+                        className="flex w-full cursor-pointer items-center justify-between text-xs font-medium text-arena-fg hover:underline"
+                      >
+                        <span className="truncate">
+                          View all results for &ldquo;{trimmedQuery}&rdquo;
+                        </span>
+                        <ArrowRight
+                          className="h-3.5 w-3.5 shrink-0"
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              )}
-            </form>
+                )}
+              </form>
+            </div>
           </div>
 
-          {/* Right: + New Channel, Bridge & Groups (desktop), Notifications Bell, Auth/Profile Controls */}
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                if (!authenticated) {
-                  promptSignIn("create a new channel");
-                  return;
-                }
-                setNewChannelOpen(true);
-              }}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-arena-fg bg-arena-fg px-2.5 py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 sm:px-3"
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">New Channel</span>
-            </button>
-
+          {/* Right: Quiet Bridge/Groups, New channel +, Bell, Circular Profile Orb */}
+          <div className="flex shrink-0 items-center gap-2.5">
             <Link
               href="/bridge"
-              className="hidden shrink-0 whitespace-nowrap px-2 py-1.5 text-xs text-arena-fg-secondary transition-colors hover:text-arena-fg lg:inline-flex"
+              className="hidden shrink-0 whitespace-nowrap px-1.5 py-1 text-xs text-arena-fg-muted transition-colors hover:text-arena-fg lg:inline-flex"
             >
               Bridge
             </Link>
 
             <Link
               href="/groups"
-              className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap px-2 py-1.5 text-xs text-arena-fg-secondary transition-colors hover:text-arena-fg lg:inline-flex"
+              className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap px-1.5 py-1 text-xs text-arena-fg-muted transition-colors hover:text-arena-fg lg:inline-flex"
             >
-              <ArenaIcon name="Team" size={12} />
               <span>Groups</span>
             </Link>
+
+            <button
+              type="button"
+              onClick={handleOpenNewChannel}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-2.5 py-1 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface-hover"
+            >
+              <span>New channel</span>
+              <Plus className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
+            </button>
 
             {/* Notifications & Activity Bell Popover */}
             <div ref={activityRef} className="relative">
@@ -558,17 +768,15 @@ export function TopBar({
                 aria-expanded={activityOpen}
                 aria-haspopup="dialog"
                 className={cn(
-                  "relative inline-flex shrink-0 cursor-pointer items-center justify-center rounded-[3px] border p-2 text-arena-fg transition-colors",
-                  activityOpen
-                    ? "border-arena-border-strong bg-arena-surface"
-                    : "border-arena-border bg-arena-bg hover:border-arena-border-strong hover:bg-arena-surface"
+                  "relative inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] text-arena-fg-muted transition-colors hover:bg-arena-surface hover:text-arena-fg",
+                  activityOpen && "bg-arena-surface text-arena-fg"
                 )}
               >
                 <Bell className="h-3.5 w-3.5" aria-hidden="true" />
                 {effectiveUnreadCount > 0 && (
                   <span
                     aria-hidden="true"
-                    className="arena-mono-axis absolute -top-1.5 -right-1.5 flex min-w-[16px] items-center justify-center rounded-[2px] bg-arena-notification px-1 text-[10px] font-medium leading-4 text-white"
+                    className="arena-mono-axis absolute -top-1 -right-1 flex min-w-[15px] items-center justify-center rounded-[2px] bg-arena-notification px-1 text-[10px] font-medium leading-4 text-white"
                   >
                     {effectiveUnreadCount > 99 ? "99+" : effectiveUnreadCount}
                   </span>
@@ -579,7 +787,7 @@ export function TopBar({
                 <div
                   role="dialog"
                   aria-label="Notifications and recent activity"
-                  className="absolute right-0 z-50 mt-1.5 w-[min(92vw,22rem)] overflow-hidden rounded-[3px] border border-arena-border-strong bg-arena-bg shadow-lg"
+                  className="absolute right-0 z-50 mt-2 w-80 max-w-[calc(100%-1rem)] overflow-hidden rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg shadow-[var(--arena-shadow-1)] sm:w-[22rem]"
                 >
                   <div className="flex items-center justify-between gap-2 border-b border-arena-border px-3.5 py-2.5">
                     <span className="text-xs font-medium text-arena-fg">
@@ -625,7 +833,6 @@ export function TopBar({
                       </p>
                     ) : (
                       <>
-                        {/* Live Are.na Notifications */}
                         {arenaNotifications.length > 0 && (
                           <div>
                             <div className="bg-arena-surface/70 px-3.5 py-1.5 text-[10px] font-medium uppercase tracking-wider text-arena-fg-subtle">
@@ -699,7 +906,6 @@ export function TopBar({
                           </div>
                         )}
 
-                        {/* Local System Events (Sync / Auto-Prune / Token) */}
                         {systemNotifications.length > 0 && (
                           <div>
                             <div className="bg-arena-surface/70 px-3.5 py-1.5 text-[10px] font-medium uppercase tracking-wider text-arena-fg-subtle">
@@ -737,7 +943,6 @@ export function TopBar({
                           </div>
                         )}
 
-                        {/* Local Channel Activity */}
                         {activityGroups.length > 0 && (
                           <div>
                             <div className="bg-arena-surface/70 px-3.5 py-1.5 text-[10px] font-medium uppercase tracking-wider text-arena-fg-subtle">
@@ -817,264 +1022,147 @@ export function TopBar({
               )}
             </div>
 
-            {/* Guest Auth Links OR Signed-In Profile Menu */}
-            {!authenticated || !authUser ? (
-              <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={toggleTheme}
-                  aria-label={`Cycle theme (current: ${themeLabel})`}
-                  title={`Theme: ${themeLabel}`}
-                  className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-[3px] border border-arena-border bg-arena-bg p-2 text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface"
-                >
-                  {isDark ? (
-                    <Sun className="h-3.5 w-3.5" aria-hidden="true" />
-                  ) : (
-                    <Moon className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                </button>
-                <Link
-                  href="/settings"
-                  aria-label="Appearance and settings"
-                  title="Settings & Themes"
-                  className="inline-flex shrink-0 items-center justify-center rounded-[3px] border border-arena-border bg-arena-bg p-2 text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:bg-arena-surface hover:text-arena-fg"
-                >
-                  <Settings className="h-3.5 w-3.5" aria-hidden="true" />
-                </Link>
-                <Link
-                  href="/login"
-                  className="inline-flex shrink-0 whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface sm:px-3"
-                >
-                  Sign in
-                </Link>
-                <Link
-                  href="/setup"
-                  className="hidden shrink-0 whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg sm:inline-flex"
-                >
-                  Setup
-                </Link>
-              </div>
-            ) : (
-              <div ref={profileRef} className="relative">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProfileOpen((prev) => !prev);
-                    setActivityOpen(false);
-                  }}
-                  aria-label="Profile menu"
-                  aria-expanded={profileOpen}
-                  aria-haspopup="menu"
-                  className={cn(
-                    "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[3px] border px-2.5 py-1.5 text-xs font-medium text-arena-fg transition-colors",
-                    profileOpen
-                      ? "border-arena-border-strong bg-arena-surface"
-                      : "border-arena-border bg-arena-bg hover:border-arena-border-strong hover:bg-arena-surface"
-                  )}
-                >
-                  <User className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span className="hidden max-w-[110px] truncate xl:inline">
-                    {ownerDisplay}
-                  </span>
-                  <ChevronDown
-                    className="h-3 w-3 text-arena-fg-muted"
-                    aria-hidden="true"
-                  />
-                </button>
-
-                {profileOpen && (
-                  <div
-                    role="menu"
-                    aria-label="Profile options"
-                    className="absolute right-0 z-50 mt-1.5 w-64 rounded-[3px] border border-arena-border-strong bg-arena-bg py-1 shadow-lg"
-                  >
-                    <div className="border-b border-arena-border px-3.5 py-2">
-                      <p className="truncate text-xs font-medium text-arena-fg">
-                        {ownerDisplay}
-                      </p>
-                      <p className="arena-mono-axis truncate text-[11px] text-arena-fg-muted">
-                        @{ownerUsername}
-                        {authUser.role === "admin" ? " · admin" : ""}
-                      </p>
-                      {arenaConnection?.connected && (
-                        <p className="arena-mono-axis mt-0.5 truncate text-[10px] text-arena-open-fg">
-                          Are.na @{arenaConnection.arenaUsername || "connected"}{" "}
-                          ({arenaConnection.scope})
-                        </p>
-                      )}
-                    </div>
-
-                    <Link
-                      role="menuitem"
-                      href={`/${encodeURIComponent(ownerUsername)}`}
-                      onClick={() => setProfileOpen(false)}
-                      className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
-                    >
-                      <User
-                        className="h-3.5 w-3.5 text-arena-fg-muted"
-                        aria-hidden="true"
-                      />
-                      <span>Profile Index</span>
-                    </Link>
-
-                    <Link
-                      role="menuitem"
-                      href={`/${encodeURIComponent(ownerUsername)}/following`}
-                      onClick={() => setProfileOpen(false)}
-                      className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
-                    >
-                      <Users
-                        className="h-3.5 w-3.5 text-arena-fg-muted"
-                        aria-hidden="true"
-                      />
-                      <span>Following</span>
-                    </Link>
-
-                    <Link
-                      role="menuitem"
-                      href="/groups"
-                      onClick={() => setProfileOpen(false)}
-                      className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface lg:hidden"
-                    >
-                      <ArenaIcon name="Team" size={13} />
-                      <span>Are.na Groups</span>
-                    </Link>
-
-                    <Link
-                      role="menuitem"
-                      href="/bridge"
-                      onClick={() => setProfileOpen(false)}
-                      className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface lg:hidden"
-                    >
-                      <ArrowRight
-                        className="h-3.5 w-3.5 text-arena-fg-muted"
-                        aria-hidden="true"
-                      />
-                      <span>Are.na Bridge</span>
-                    </Link>
-
-                    <Link
-                      role="menuitem"
-                      href="/notifications"
-                      onClick={() => setProfileOpen(false)}
-                      className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
-                    >
-                      <span className="inline-flex items-center gap-2">
-                        <Bell
-                          className="h-3.5 w-3.5 text-arena-fg-muted"
-                          aria-hidden="true"
-                        />
-                        <span>Notifications</span>
-                      </span>
-                      {effectiveUnreadCount > 0 && (
-                        <span className="arena-mono-axis text-[11px] font-medium text-arena-notification">
-                          {effectiveUnreadCount}
-                        </span>
-                      )}
-                    </Link>
-
-                    <div className="my-1 border-t border-arena-border" />
-
-                    <Link
-                      role="menuitem"
-                      href="/settings"
-                      onClick={() => setProfileOpen(false)}
-                      className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
-                    >
-                      <Settings
-                        className="h-3.5 w-3.5 text-arena-fg-muted"
-                        aria-hidden="true"
-                      />
-                      <span>Settings &amp; Themes</span>
-                    </Link>
-
-                    <Link
-                      role="menuitem"
-                      href="/settings/sync"
-                      onClick={() => setProfileOpen(false)}
-                      className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
-                    >
-                      <RefreshCw
-                        className="h-3.5 w-3.5 text-arena-fg-muted"
-                        aria-hidden="true"
-                      />
-                      <span>Sync &amp; Archive</span>
-                    </Link>
-
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setProfileOpen(false);
-                        setArenaModalOpen(true);
-                      }}
-                      className="flex w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2 text-left text-xs text-arena-fg transition-colors hover:bg-arena-surface"
-                    >
-                      <span className="inline-flex items-center gap-2">
-                        <KeyRound
-                          className="h-3.5 w-3.5 text-arena-fg-muted"
-                          aria-hidden="true"
-                        />
-                        <span>Are.na Connection</span>
-                      </span>
-                      <span className="arena-mono-axis text-[10px] text-arena-fg-muted">
-                        {arenaConnection?.connected ? "Connected" : "Connect"}
-                      </span>
-                    </button>
-
-                    <div className="my-1 border-t border-arena-border" />
-
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={toggleTheme}
-                      className="flex w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2 text-left text-xs text-arena-fg transition-colors hover:bg-arena-surface"
-                    >
-                      <span className="inline-flex items-center gap-2">
-                        {isDark ? (
-                          <Sun
-                            className="h-3.5 w-3.5 text-arena-fg-muted"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <Moon
-                            className="h-3.5 w-3.5 text-arena-fg-muted"
-                            aria-hidden="true"
-                          />
-                        )}
-                        <span>Cycle Theme</span>
-                      </span>
-                      <span className="arena-mono-axis text-[11px] capitalize text-arena-fg-muted">
-                        {themePreference === "twilight"
-                          ? `twilight (${theme})`
-                          : themeLabel}
-                      </span>
-                    </button>
-
-                    <div className="my-1 border-t border-arena-border" />
-
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setProfileOpen(false);
-                        void signOut();
-                      }}
-                      className="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2 text-left text-xs text-arena-fg-secondary transition-colors hover:bg-arena-surface hover:text-arena-private-fg"
-                    >
-                      <LogOut
-                        className="h-3.5 w-3.5 text-arena-fg-muted"
-                        aria-hidden="true"
-                      />
-                      <span>Sign out</span>
-                    </button>
-                  </div>
-                )}
-              </div>
+            {!authenticated && (
+              <Link
+                href="/login"
+                className="shrink-0 whitespace-nowrap px-1.5 py-1 text-xs text-arena-fg-muted transition-colors hover:text-arena-fg"
+              >
+                Sign in
+              </Link>
             )}
+
+            {/* Circular Profile / Settings Menu Orb */}
+            <div ref={profileRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileOpen((prev) => !prev);
+                  setActivityOpen(false);
+                }}
+                aria-label="Profile and settings menu"
+                aria-expanded={profileOpen}
+                aria-haspopup="menu"
+                className={cn(
+                  "inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full border text-[11px] font-medium text-arena-fg transition-colors",
+                  profileOpen
+                    ? "border-arena-fg bg-arena-surface"
+                    : "border-arena-border-strong bg-arena-surface hover:border-arena-fg"
+                )}
+              >
+                {avatarSrc ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={avatarSrc}
+                    alt={ownerDisplay}
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover"
+                  />
+                ) : authenticated && authUser ? (
+                  <span>{initials}</span>
+                ) : (
+                  <User className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
+                )}
+              </button>
+
+              {profileOpen && (
+                <div
+                  role="menu"
+                  aria-label="Profile options"
+                  className="absolute right-0 z-50 mt-2 w-64 rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg py-1 shadow-[var(--arena-shadow-1)]"
+                >
+                  {renderProfileMenuItems(() => setProfileOpen(false))}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </header>
+
+      {/* Mobile Fixed Bottom Navigation Dock (<= 520px) */}
+      <nav
+        ref={mobileMenuRef}
+        aria-label="Mobile navigation"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-arena-border bg-arena-bg/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] min-[521px]:hidden"
+      >
+        {mobileMenuOpen && (
+          <div
+            role="menu"
+            aria-label="Mobile profile and settings menu"
+            className="absolute right-3 bottom-full z-40 mb-2 w-64 max-w-[calc(100%-1.5rem)] rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg py-1 shadow-[var(--arena-shadow-1)]"
+          >
+            {renderProfileMenuItems(() => setMobileMenuOpen(false))}
+          </div>
+        )}
+
+        <div className="grid h-14 grid-cols-4 items-center">
+          <Link
+            href="/"
+            aria-label="loc.al Home"
+            onClick={() => setMobileMenuOpen(false)}
+            className="flex h-full items-center justify-center text-arena-fg transition-opacity active:opacity-70"
+          >
+            <ArenaIcon name="ArenaLogo" size={18} label="loc.al" />
+          </Link>
+
+          <Link
+            href="/search"
+            aria-label="Search loc.al"
+            onClick={() => setMobileMenuOpen(false)}
+            className="flex h-full items-center justify-center text-arena-fg-secondary transition-colors hover:text-arena-fg"
+          >
+            <Search className="h-[18px] w-[18px]" aria-hidden="true" />
+          </Link>
+
+          <button
+            type="button"
+            onClick={handleOpenNewChannel}
+            aria-label="Create new channel"
+            className="flex h-full cursor-pointer items-center justify-center text-arena-fg-secondary transition-colors hover:text-arena-fg"
+          >
+            <Plus className="h-5 w-5" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen((prev) => !prev)}
+            aria-label="Profile and settings menu"
+            aria-expanded={mobileMenuOpen}
+            aria-haspopup="menu"
+            className="relative flex h-full cursor-pointer items-center justify-center"
+          >
+            <span
+              className={cn(
+                "relative inline-flex h-7 w-7 items-center justify-center overflow-hidden rounded-full border text-[11px] font-medium text-arena-fg",
+                mobileMenuOpen
+                  ? "border-arena-fg bg-arena-surface"
+                  : "border-arena-border-strong bg-arena-surface"
+              )}
+            >
+              {avatarSrc ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={avatarSrc}
+                  alt={ownerDisplay}
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover"
+                />
+              ) : authenticated && authUser ? (
+                <span>{initials}</span>
+              ) : (
+                <User className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
+              )}
+            </span>
+            {effectiveUnreadCount > 0 && (
+              <span
+                aria-hidden="true"
+                className="arena-mono-axis absolute top-2.5 right-[calc(50%-18px)] flex min-w-[14px] items-center justify-center rounded-full bg-arena-notification px-1 text-[9px] font-medium leading-3.5 text-white"
+              >
+                {effectiveUnreadCount > 9 ? "9+" : effectiveUnreadCount}
+              </span>
+            )}
+          </button>
+        </div>
+      </nav>
 
       <NewChannelModal
         open={newChannelOpen}

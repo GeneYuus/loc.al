@@ -115,12 +115,23 @@
     - `src/components/HomeWorkspace.tsx`, `src/components/TopBar.tsx`, `src/components/SetupWorkspace.tsx`, `src/components/SyncSettingsWorkspace.tsx`, `src/components/ConnectPopover.tsx`, `src/components/GuestAuthPromptModal.tsx` — Clean underline tabs (`Feed`, `Discovery`, `Channels`), unboxed inline filters, viewport-clamped dialogs, and 1-click PAT connect/sync from every workspace entry point.
   - **Tests**:
     - `src/lib/demo-fallback.test.ts` — Expanded to 7 tests adding encrypted preview PAT roundtrip/no-plaintext-on-disk verification, safe remote `toMediaUrl` scheme validation, and idempotent Are.na channel/block upsert + discovery caching.
+- **Pass 15 (Exact Are.na Frosted Modals, Draggable Resize Split & Responsive Home/Explore Feed)**:
+  - **Shared Frosted Modal Backdrop (`@aredotna/tokens` single source of truth)**:
+    - `src/app/globals.css` — Added `.arena-modal-backdrop` utility inside `@layer utilities` referencing `--arena-bg-light` and `--arena-blur-1` (`blur(15px)`), preserving single-source tokens across Light, Dark, Dawn, and Dusk themes.
+    - `src/components/NewChannelModal.tsx`, `src/components/ArenaConnectModal.tsx`, `src/components/ProfileSettingsModal.tsx`, `src/components/GuestAuthPromptModal.tsx`, `src/components/SyncSettingsWorkspace.tsx` — Unified every app modal on `.arena-modal-backdrop` with `--arena-radius-1` and `--arena-shadow-1` over frosted page backdrops.
+    - `src/components/ConnectPopover.tsx` — Replaced `max-w-[calc(100vw-2rem)]` with `max-w-full box-border` to prevent horizontal overflow inside narrow containers.
+  - **Exact Are.na Block Lightbox (`520px` Breakpoint + Draggable Resize + Desktop Inset / Mobile Full-Bleed)**:
+    - `src/components/BlockLightbox.tsx` — Eliminated all `100dvw`/`100vw`/`w-screen` usages; switched desktop/mobile split breakpoint to `520px` (`max-[520px]` stacked / `min-[521px]` horizontal split); added floating inset frosted desktop modal (`p-5`, click-outside backdrop dismissal) and full-bleed mobile modal with top-left `× < >` control bar; added SSR-safe `useSyncExternalStore` draggable `1px` resize divider (`280px–560px` clamp, `350px` default, `15px` pointer hit target, keyboard & double-click reset, persisted to `localStorage["loc-al-block-sidebar-width"]`); rebuilt right rail with `<dl>` metadata, bordered `[ Connect → ]` + `···` overflow menu (`Edit details`, `Permalink`, `Shield`, `Push to Are.na`, `Delete`), equal-width `Connections [N]` | `Comments` underline tabs, bordered visibility-colored connection rows, and mobile safe-area bottom clearance.
+  - **Exact Are.na Responsive Home, Explore & Mobile Bottom Dock**:
+    - `src/components/TopBar.tsx` — Redesigned desktop bar (`min-[521px]`) to whisper-quiet `[ArenaLogo] Search loc.al`, `New channel +`, quiet `Bridge`/`Groups`/notifications bell, and circular profile/settings orb; added fixed mobile bottom navigation dock (`max-[520px]`: Home logo, Search, `+`, Profile avatar orb with upward-anchored menu sheet) with safe-area bottom padding.
+    - `src/components/HomeWorkspace.tsx` — Replaced legacy underline tabs with Are.na's exact `loc.al / Feed · Explore · Profile` breadcrumb header, wired `?mode=explore`, `?mode=discovery`, and `?tab=channels` query compatibility, and added mobile bottom dock clearance.
+    - `src/components/DiscoveryFeedPanel.tsx` — Rebuilt Explore with desktop vertical `View` (`All`, `Channels`, `Blocks`) / `Sort` (`Recently updated`, `Random`) hairline filter rails (`min-[521px]`), mobile stacked hairline + check-circle surface filter buttons (`max-[520px]`), and mixed square grid (1px-bordered centered Channel cards + borderless `object-contain` uncropped Block tiles with centered muted captions and full lightbox stepping).
 
 ---
 
 ## 2. Verified Routes & Exports
 
-- **Pages (all live-checked HTTP 200 in preview)**: `/`, `/?mode=discovery`, `/[username]` (`/local`), `/[username]/[slug]` (`/local/brutalist-archival-grids`), `/block/[id]` (plus intercepting modal `@modal/(.)block/[id]`), `/bridge`, `/search`, `/groups`, `/notifications`, `/setup`, `/settings`, `/settings/sync`, `/tokens`
+- **Pages (live-checked HTTP 200 in preview)**: `/`, `/?mode=explore`, `/?mode=discovery`, `/[username]` (`/local`), `/[username]/[slug]` (`/local/brutalist-archival-grids`), `/block/[id]` (plus intercepting modal `@modal/(.)block/[id]`), `/bridge`, `/search`, `/groups`, `/notifications`, `/setup`, `/settings`, `/settings/sync`, `/tokens`
 - **APIs**:
   - Core (live-checked HTTP 200 in demo preview): `/api/health`, `/api/auth/me`, `/api/feed`, `/api/feed/discovery`, `/api/sync/status`, `/api/profile`, `/api/users/[username]`, `/api/channels`, `/api/channels/[slug]`, `/api/blocks`, `/api/blocks/[id]`, `/api/connections`, `/api/comments`, `/api/media/[...key]`, `/api/search`, `/api/export/[slug]`
   - Auth & Preferences: `/api/auth/register`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/me`, `/api/auth/arena/pat`, `/api/auth/arena`, `/api/auth/arena/start`, `/api/auth/arena/callback`, `/api/auth/preferences`
@@ -129,15 +140,19 @@
 
 ---
 
-## 3. Exact Verification Outputs
+## 3. Exact Verification Outputs (Pass 15)
 
-- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (also enforced sequentially inside `scripts/run-next-build.mjs`).
-- **Unit & Integration Tests (`bun test src/lib/*.test.ts`)**: **95 pass, 0 fail** across 11 files (`scraper.test.ts`, `arena-bridge.test.ts`, `pass4.test.ts`, `pass6.test.ts`, `pass8.test.ts`, `pass9.test.ts`, `pass10.test.ts`, `pass11.test.ts`, `pass12.test.ts`, `pass13.test.ts`, `demo-fallback.test.ts`) in `780.00ms`.
+- **Viewport Width Grep (`grep -rnE "100dvw|100vw|w-screen" src/`)**: **0 matches** (`EXIT=1`).
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (`TSC_OK`).
+- **Unit & Integration Tests (`bun test src/lib/*.test.ts`)**: **95 pass, 0 fail** across 11 files in `676.00ms`.
 - **ESLint (`lint_applet` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
-- **Production Build (`compile_applet` / `node scripts/run-next-build.mjs`)**: `Build succeeded - the applet is compiled` — isolated `.next-build` verified `CLEANED_UP` immediately after exit, leaving `2766 MB` available RAM out of `4096 MB` (`260 MB` used).
-- **Security Scan**: `SECURITY_GREP_CLEAN` across `src/components` and `src/hooks` (zero `dangerouslySetInnerHTML`, zero `ARENA_ACCESS_TOKEN`, zero token browser storage, zero client imports of `demo-arena-cred`).
-- **Live Preview HTTP Smoke Checks (`127.0.0.1:3000`)**:
-  - `/` (`200`), `/?mode=discovery` (`200`), `/settings/sync` (`200`), `/setup` (`200`), `/api/health` (`200`), `/api/auth/me` (`200`), `/api/feed/discovery` (`200`), `/api/sync/status` (`200`).
+- **Production Build (`compile_applet` / `node scripts/run-next-build.mjs`)**: `Build succeeded - the applet is compiled`.
+- **Live Headless Chromium Viewport Verification (`playwright-cli` on `http://127.0.0.1:3000/?mode=explore`)**:
+  - `1280px`: `scrollWidth=1280` (`noOverflow=true`), desktop header visible, mobile dock hidden, `backdropFilter="blur(15px)"`, floating inset desktop `BlockLightbox` (`insetDesktop=true`), resize divider visible (`asideWidth=350` -> resized via keyboard to `366` and persisted `412px` across reload), rail bounds `minLeft=863`, `maxRight=1235` (`boundsOk=true`).
+  - `768px`: `scrollWidth=768` (`noOverflow=true`), desktop header visible, mobile dock hidden, `frameLeft=20`, `frameTop=20`, resize divider visible, `asideW=366`, rail bounds `minLeft=401`, `maxRight=727` (`boundsOk=true`).
+  - `520px`: `scrollWidth=520` (`noOverflow=true`), desktop header hidden, mobile bottom dock visible, edge-to-edge mobile `BlockLightbox` (`frameLeft=0`, `frameTop=0`), resize divider hidden, rail bounds `minLeft=16`, `maxRight=504` (`boundsOk=true`).
+  - `430px`: `scrollWidth=430` (`noOverflow=true`), mobile bottom dock visible, `frameLeft=0`, resize divider hidden, rail bounds `minLeft=16`, `maxRight=414` (`boundsOk=true`).
+  - `360px`: `scrollWidth=360` (`noOverflow=true`), mobile bottom dock visible, `frameLeft=0`, resize divider hidden, `h2="Local-First Vault Principles"` (`h2Left=16`), rail bounds `minLeft=16`, `maxRight=344` (`boundsOk=true`).
 
 ---
 
@@ -146,6 +161,3 @@
 1. **Host-Only Deployment Verification (on `media-server` / `D:\Jellyserve`)**:
    - When deploying on Windows Docker Desktop, set `ARENA_LOCAL_MEMORY_LIMIT` (default `4G`; raise to `6G` or `8G` in `D:\Jellyserve\.env` if desired) and verify `docker compose -f D:/Jellyserve/docker-compose.yml up -d --build arena-db arena-redis arena-local`.
    - Docker builds set `LOCAL_DOCKER_BUILD=true`, keeping full `output: 'standalone'` and `esbuild` worker/migration bundles intact. Once `DATABASE_URL` and `MEDIA_ROOT=/data/media` are active, `.loc-al-demo/` automatically disables and PostgreSQL 17, Redis 7, and `/data/media` take over.
-
-
-

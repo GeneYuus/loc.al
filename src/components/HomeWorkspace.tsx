@@ -9,12 +9,14 @@ import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { BlockCard } from "@/components/BlockCard";
 import { BridgeConnectPopover } from "@/components/BridgeConnectPopover";
-import { DiscoveryFeedPanel } from "@/components/DiscoveryFeedPanel";
+import {
+  DiscoveryFeedPanel,
+  type ExploreViewFilter,
+} from "@/components/DiscoveryFeedPanel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { NewChannelModal } from "@/components/NewChannelModal";
 import { TopBar } from "@/components/TopBar";
 import { mergeUnifiedFeedItems } from "@/lib/unified-feed";
-import { toMediaUrl } from "@/lib/media-url";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   ArenaFeedActivityItem,
@@ -27,10 +29,8 @@ import type {
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-type HomeTab = "feed" | "channels";
-type FeedMode = "chronological" | "discovery";
+type HomeView = "feed" | "explore";
 type FeedSourceFilter = "all" | "local" | "arena";
-type VisibilityFilter = "all" | ChannelVisibility;
 
 const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
   open: "Open",
@@ -72,18 +72,24 @@ export function HomeWorkspace() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { openBlockModal } = useLightboxNav();
-  const { authenticated, arenaConnection, promptSignIn } = useAuth();
+  const { authenticated, user: authUser, arenaConnection, promptSignIn } =
+    useAuth();
 
-  const initialTab: HomeTab =
-    searchParams.get("tab") === "channels" ? "channels" : "feed";
-  const initialFeedMode: FeedMode =
-    searchParams.get("mode") === "discovery" ? "discovery" : "chronological";
+  const paramTab = searchParams.get("tab");
+  const paramMode = searchParams.get("mode");
+  const initialView: HomeView =
+    paramTab === "channels" ||
+    paramMode === "discovery" ||
+    paramMode === "explore"
+      ? "explore"
+      : "feed";
+  const initialExploreView: ExploreViewFilter =
+    paramTab === "channels" ? "channels" : "all";
 
-  const [activeTab, setActiveTab] = useState<HomeTab>(initialTab);
-  const [feedMode, setFeedMode] = useState<FeedMode>(initialFeedMode);
+  const [activeView, setActiveView] = useState<HomeView>(initialView);
+  const [exploreInitialView, setExploreInitialView] =
+    useState<ExploreViewFilter>(initialExploreView);
   const [feedSource, setFeedSource] = useState<FeedSourceFilter>("all");
-  const [visibilityFilter, setVisibilityFilter] =
-    useState<VisibilityFilter>("all");
 
   const [feedGroups, setFeedGroups] = useState<FeedGroupItem[]>([]);
   const [owner, setOwner] = useState<UserSummary | null>(null);
@@ -113,7 +119,7 @@ export function HomeWorkspace() {
   const [arenaModalOpen, setArenaModalOpen] = useState(false);
 
   const arenaConnected = Boolean(authenticated && arenaConnection?.connected);
-  const requestKey = `${visibilityFilter}|${reloadTick}`;
+  const requestKey = `${reloadTick}`;
   const loading = loadedKey !== requestKey;
 
   const loadWorkspace = useCallback(() => {
@@ -123,16 +129,11 @@ export function HomeWorkspace() {
   // Load local feed & channels
   useEffect(() => {
     let cancelled = false;
-    const currentKey = `${visibilityFilter}|${reloadTick}`;
-
-    const channelParams = new URLSearchParams({ includePreviews: "true" });
-    if (visibilityFilter !== "all") {
-      channelParams.set("visibility", visibilityFilter);
-    }
+    const currentKey = `${reloadTick}`;
 
     Promise.all([
       fetch("/api/feed?limit=24", { cache: "no-store" }),
-      fetch(`/api/channels?${channelParams.toString()}`, { cache: "no-store" }),
+      fetch("/api/channels?includePreviews=true", { cache: "no-store" }),
     ])
       .then(async ([feedRes, channelsRes]) => {
         const feedData = (await feedRes.json()) as Partial<FeedResponse> & {
@@ -191,7 +192,7 @@ export function HomeWorkspace() {
     return () => {
       cancelled = true;
     };
-  }, [visibilityFilter, reloadTick]);
+  }, [reloadTick]);
 
   const arenaFeedRequestKey = `${arenaConnected}|${reloadTick}`;
   const arenaFeedLoading =
@@ -308,69 +309,85 @@ export function HomeWorkspace() {
     window.setTimeout(() => setConnectBanner(null), 6000);
   };
 
+  const profileUsername = authUser?.username ?? owner?.username ?? "local";
+
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
       <TopBar onChannelCreated={handleChannelCreated} />
 
-      <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 sm:py-8">
-        {/* Classic Are.na Hairline Navigation Bar */}
-        <section className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3 border-b border-arena-border">
+      <main className="mx-auto max-w-[1440px] px-4 pt-5 pb-[max(5.5rem,calc(4.25rem+env(safe-area-inset-bottom)))] min-[521px]:px-6 min-[521px]:pt-7 min-[521px]:pb-16">
+        {/* Exact Are.na Breadcrumb Header: loc.al / Feed · Explore · Profile */}
+        <section className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-3">
           <nav
-            role="tablist"
             aria-label="Home views"
-            className="flex items-center gap-6"
+            className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-[1.35rem] leading-tight tracking-tight min-[521px]:text-[1.75rem]"
           >
-            {(
-              [
-                {
-                  id: "feed",
-                  label: "Feed",
-                  active: activeTab === "feed" && feedMode === "chronological",
-                  onSelect: () => {
-                    setActiveTab("feed");
-                    setFeedMode("chronological");
-                  },
-                },
-                {
-                  id: "discovery",
-                  label: "Discovery",
-                  active: activeTab === "feed" && feedMode === "discovery",
-                  onSelect: () => {
-                    setActiveTab("feed");
-                    setFeedMode("discovery");
-                  },
-                },
-                {
-                  id: "channels",
-                  label: `Channels${channels.length > 0 ? ` (${channels.length})` : ""}`,
-                  active: activeTab === "channels",
-                  onSelect: () => setActiveTab("channels"),
-                },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={tab.active}
-                onClick={tab.onSelect}
-                className={cn(
-                  "-mb-px cursor-pointer whitespace-nowrap border-b-2 pb-3 text-sm transition-colors",
-                  tab.active
-                    ? "border-arena-fg font-medium text-arena-fg"
-                    : "border-transparent text-arena-fg-muted hover:text-arena-fg"
-                )}
-              >
-                {tab.label}
-              </button>
-            ))}
+            <button
+              type="button"
+              onClick={() => setActiveView("feed")}
+              className="cursor-pointer font-medium text-arena-fg transition-opacity hover:opacity-80"
+            >
+              loc.al
+            </button>
+            <span
+              aria-hidden="true"
+              className="font-normal text-arena-fg-subtle"
+            >
+              /
+            </span>
+            <button
+              type="button"
+              aria-current={activeView === "feed" ? "page" : undefined}
+              onClick={() => setActiveView("feed")}
+              className={cn(
+                "cursor-pointer transition-colors",
+                activeView === "feed"
+                  ? "font-semibold text-arena-fg"
+                  : "font-medium text-arena-fg-muted hover:text-arena-fg"
+              )}
+            >
+              Feed
+            </button>
+            <span
+              aria-hidden="true"
+              className="text-sm text-arena-fg-subtle select-none"
+            >
+              &bull;
+            </span>
+            <button
+              type="button"
+              aria-current={activeView === "explore" ? "page" : undefined}
+              onClick={() => {
+                setExploreInitialView("all");
+                setActiveView("explore");
+              }}
+              className={cn(
+                "cursor-pointer transition-colors",
+                activeView === "explore"
+                  ? "font-semibold text-arena-fg"
+                  : "font-medium text-arena-fg-muted hover:text-arena-fg"
+              )}
+            >
+              Explore
+            </button>
+            <span
+              aria-hidden="true"
+              className="text-sm text-arena-fg-subtle select-none"
+            >
+              &bull;
+            </span>
+            <Link
+              href={`/${encodeURIComponent(profileUsername)}`}
+              className="font-medium text-arena-fg-muted transition-colors hover:text-arena-fg"
+            >
+              Profile
+            </Link>
           </nav>
 
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pb-3 text-xs">
-            {/* Inline Source Filter (Feed when Are.na connected) */}
-            {activeTab === "feed" &&
-              feedMode === "chronological" &&
-              arenaConnected && (
+          {/* Quiet right-side controls (Feed source filter + Are.na sync trigger) */}
+          {activeView === "feed" && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+              {arenaConnected && (
                 <div
                   role="group"
                   aria-label="Filter feed source"
@@ -400,67 +417,33 @@ export function HomeWorkspace() {
                 </div>
               )}
 
-            {/* Inline Visibility Filter (All Channels view) */}
-            {activeTab === "channels" && (
-              <div
-                role="group"
-                aria-label="Filter channels by visibility"
-                className="flex items-center gap-3 text-arena-fg-muted"
-              >
-                {(["all", "open", "closed", "private"] as const).map((vis) => (
-                  <button
-                    key={vis}
-                    type="button"
-                    onClick={() => setVisibilityFilter(vis)}
-                    className={cn(
-                      "cursor-pointer capitalize transition-colors",
-                      visibilityFilter === vis
-                        ? "font-medium text-arena-fg underline underline-offset-4"
-                        : "hover:text-arena-fg"
-                    )}
-                  >
-                    {vis}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {/* Quiet 1-click Are.na Connection / Sync trigger */}
-            {arenaConnected ? (
-              <button
-                type="button"
-                onClick={() => setArenaModalOpen(true)}
-                className="inline-flex cursor-pointer items-center gap-1.5 text-arena-open-fg transition-opacity hover:opacity-75"
-              >
-                <span className="arena-mono-axis">
-                  @{arenaConnection?.arenaUsername || "are.na"}
-                </span>
-                <span aria-hidden="true" className="text-arena-fg-subtle">
-                  ·
-                </span>
-                <span className="text-arena-fg-muted hover:text-arena-fg">
-                  Sync
-                </span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setArenaModalOpen(true)}
-                className="cursor-pointer text-arena-fg-secondary transition-colors hover:text-arena-fg hover:underline underline-offset-4"
-              >
-                Connect Are.na
-              </button>
-            )}
-
-            {owner && (
-              <Link
-                href={`/${encodeURIComponent(owner.username)}`}
-                className="hidden text-arena-fg-muted transition-colors hover:text-arena-fg sm:inline"
-              >
-                @{owner.username}
-              </Link>
-            )}
-          </div>
+              {arenaConnected ? (
+                <button
+                  type="button"
+                  onClick={() => setArenaModalOpen(true)}
+                  className="inline-flex cursor-pointer items-center gap-1.5 text-arena-open-fg transition-opacity hover:opacity-75"
+                >
+                  <span className="arena-mono-axis">
+                    @{arenaConnection?.arenaUsername || "are.na"}
+                  </span>
+                  <span aria-hidden="true" className="text-arena-fg-subtle">
+                    ·
+                  </span>
+                  <span className="text-arena-fg-muted hover:text-arena-fg">
+                    Sync
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setArenaModalOpen(true)}
+                  className="cursor-pointer text-arena-fg-secondary transition-colors hover:text-arena-fg hover:underline underline-offset-4"
+                >
+                  Connect Are.na
+                </button>
+              )}
+            </div>
+          )}
         </section>
 
         {connectBanner && (
@@ -522,20 +505,22 @@ export function HomeWorkspace() {
           <section className="py-16 text-center text-sm text-arena-fg-muted">
             Loading archive...
           </section>
-        ) : activeTab === "feed" && feedMode === "discovery" ? (
-          /* VIEW 1B: RECENCY-SKEWED DISCOVERY FEED */
+        ) : activeView === "explore" ? (
+          /* VIEW 2: ARE.NA EXPLORE (MIXED CHANNELS + BLOCKS SQUARE GRID) */
           <DiscoveryFeedPanel
+            key={exploreInitialView}
             channels={channels}
+            initialView={exploreInitialView}
             onVaultUpdated={loadWorkspace}
             onChannelCreated={(channel) =>
               setChannels((prev) => [channel, ...prev])
             }
           />
-        ) : activeTab === "feed" ? (
-          /* VIEW 1A: UNIFIED REVERSE-CHRONOLOGICAL FEED */
+        ) : (
+          /* VIEW 1: UNIFIED REVERSE-CHRONOLOGICAL FEED */
           <div className="space-y-10 pt-8">
             {activeArenaFeedNotice && arenaConnected && feedSource !== "local" && (
-              <div className="rounded-[3px] border border-arena-border bg-arena-surface px-4 py-2.5 text-xs text-arena-fg-muted">
+              <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-4 py-2.5 text-xs text-arena-fg-muted">
                 {activeArenaFeedNotice}
               </div>
             )}
@@ -557,7 +542,10 @@ export function HomeWorkspace() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => setActiveTab("channels")}
+                    onClick={() => {
+                      setExploreInitialView("channels");
+                      setActiveView("explore");
+                    }}
                     className="cursor-pointer text-xs text-arena-fg-muted hover:text-arena-fg hover:underline"
                   >
                     Browse all ({channels.length})
@@ -625,10 +613,13 @@ export function HomeWorkspace() {
                   {channels.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => setActiveTab("channels")}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
+                      onClick={() => {
+                        setExploreInitialView("channels");
+                        setActiveView("explore");
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
                     >
-                      <span>Browse All Channels ({channels.length})</span>
+                      <span>Explore Channels ({channels.length})</span>
                     </button>
                   )}
                 </div>
@@ -884,146 +875,6 @@ export function HomeWorkspace() {
                 </div>
               )}
           </div>
-        ) : (
-          /* VIEW 2: ALL CHANNELS DIRECTORY */
-          <section aria-label="All channels" className="pt-8">
-            <div className="mb-5 flex items-center justify-between gap-4">
-              <span className="text-xs text-arena-fg-muted">
-                Showing{" "}
-                <span className="arena-mono-axis">{channels.length}</span>{" "}
-                {channels.length === 1 ? "channel" : "channels"}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  if (!authenticated) {
-                    promptSignIn("create a new channel");
-                    return;
-                  }
-                  setNewChannelOpen(true);
-                }}
-                className="inline-flex cursor-pointer items-center gap-1 text-xs text-arena-fg-muted hover:text-arena-fg"
-              >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>New Channel</span>
-              </button>
-            </div>
-
-            {channels.length === 0 ? (
-              <div className="rounded-[3px] border border-arena-border bg-arena-surface px-6 py-12 text-center">
-                <p className="text-sm text-arena-fg-secondary">
-                  No channels match this filter yet.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!authenticated) {
-                      promptSignIn("create a new channel");
-                      return;
-                    }
-                    setNewChannelOpen(true);
-                  }}
-                  className="mt-4 inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Create channel</span>
-                </button>
-              </div>
-            ) : (
-              <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-                {channels.map((channel) => (
-                  <Link
-                    key={channel.id}
-                    href={`/${channel.ownerUsername}/${channel.slug}`}
-                    className={cn(
-                      "group flex min-w-0 flex-col justify-between rounded-[3px] border bg-arena-bg p-5 transition-colors hover:bg-arena-surface",
-                      VISIBILITY_BORDER[channel.visibility]
-                    )}
-                  >
-                    <div className="min-w-0 space-y-1.5">
-                      <div className="flex items-center justify-between gap-2 text-xs text-arena-fg-muted">
-                        <span
-                          className={cn(
-                            "inline-flex items-center gap-1.5 capitalize",
-                            VISIBILITY_TEXT[channel.visibility]
-                          )}
-                        >
-                          <ArenaIcon
-                            name={VISIBILITY_ICON[channel.visibility]}
-                            size={12}
-                          />
-                          <span>{channel.visibility}</span>
-                        </span>
-                        <span className="arena-mono-axis shrink-0">
-                          {channel.blockCount}{" "}
-                          {channel.blockCount === 1 ? "block" : "blocks"}
-                        </span>
-                      </div>
-
-                      <h2
-                        className={cn(
-                          "truncate text-lg font-medium tracking-tight",
-                          VISIBILITY_TEXT[channel.visibility]
-                        )}
-                      >
-                        {channel.title}
-                      </h2>
-
-                      {channel.descriptionMd && (
-                        <p className="arena-wrap-anywhere line-clamp-2 text-xs leading-relaxed text-arena-fg-muted">
-                          {channel.descriptionMd}
-                        </p>
-                      )}
-                    </div>
-
-                    {/* 4-slot 1:1 Mini Preview Strip */}
-                    <div className="mt-4 grid grid-cols-4 gap-2">
-                      {[0, 1, 2, 3].map((slot) => {
-                        const preview = channel.previewBlocks?.[slot];
-                        const thumbUrl = preview
-                          ? toMediaUrl(
-                              preview.thumbFilePath || preview.localFilePath
-                            )
-                          : null;
-
-                        return (
-                          <div
-                            key={slot}
-                            className="flex aspect-square items-center justify-center overflow-hidden rounded-[2px] border border-arena-border bg-arena-surface"
-                          >
-                            {preview ? (
-                              thumbUrl ? (
-                                // eslint-disable-next-line @next/next/no-img-element
-                                <img
-                                  src={thumbUrl}
-                                  alt={preview.title || preview.type}
-                                  referrerPolicy="no-referrer"
-                                  className="h-full w-full object-cover"
-                                />
-                              ) : (
-                                <span className="arena-wrap-anywhere line-clamp-3 p-1.5 text-[10px] leading-tight text-arena-fg-muted">
-                                  {preview.title ||
-                                    preview.contentMd ||
-                                    preview.type}
-                                </span>
-                              )
-                            ) : (
-                              <span
-                                aria-hidden="true"
-                                className="text-arena-fg-subtle opacity-30"
-                              >
-                                ·
-                              </span>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </Link>
-                ))}
-              </div>
-            )}
-          </section>
         )}
       </main>
 

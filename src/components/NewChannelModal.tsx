@@ -113,12 +113,12 @@ export function NewChannelModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="new-channel-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-arena-fg/35 p-4"
+      className="arena-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="max-h-[90dvh] w-full max-w-lg overflow-y-auto border border-arena-border-strong bg-arena-bg p-6">
+      <div className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg p-6 shadow-[var(--arena-shadow-1)]">
         <div className="flex items-center justify-between gap-4 border-b border-arena-border pb-4">
           <h2
             id="new-channel-title"
