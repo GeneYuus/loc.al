@@ -1,0 +1,865 @@
+import { NextRequest, NextResponse } from "next/server";
+import { and, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+import { z } from "zod";
+import { db } from "@/db";
+import { blocks, channels, connections, users } from "@/db/schema";
+import {
+  apiErrorResponse,
+  ensureDbAndOwner,
+  isValidUuid,
+} from "@/lib/api-helpers";
+import { extractRemoteChannelsFromSnapshot } from "@/lib/arena-bridge-parser";
+import {
+  canConnectToChannel,
+  canViewChannel,
+  getOptionalSession,
+  requireWriteActor,
+  resolveApiKeyActor,
+  visibleBlockSql,
+  visibleChannelSql,
+} from "@/lib/auth";
+import {
+  applyCorsHeaders,
+  authorizeLocalApiRequest,
+  localApiOptionsResponse,
+  unauthorizedLocalApiResponse,
+} from "@/lib/local-api-auth";
+import {
+  DEMO_MAX_UPLOAD_BYTES,
+  isDemoModeEnabled,
+} from "@/lib/demo-mode";
+import {
+  createDemoBlock,
+  getDemoChannelDetail,
+  listDemoBlocks,
+} from "@/lib/demo-store";
+import { scheduleDebouncedUserPush } from "@/lib/queue";
+import { SsrfBlockedError, scrapeUrl } from "@/lib/scraper";
+import { storeMediaBuffer } from "@/lib/storage";
+import type {
+  BlockSummary,
+  BlockType,
+  ConnectionWithBlock,
+  LinkedChannelSummary,
+} from "@/lib/types";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+export function OPTIONS(request: NextRequest) {
+  return localApiOptionsResponse(request);
+}
+
+const createJsonBlockSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("text"),
+    title: z.string().trim().max(240).optional().nullable(),
+    contentMd: z.string().trim().min(1, "Markdown text content is required").max(100_000),
+    descriptionMd: z.string().max(10_000).optional().nullable(),
+    channelId: z.string().uuid().optional().nullable(),
+  }),
+  z.object({
+    kind: z.literal("url"),
+    url: z.string().trim().url("Please enter a valid http(s) URL."),
+    title: z.string().trim().max(240).optional().nullable(),
+    descriptionMd: z.string().max(10_000).optional().nullable(),
+    channelId: z.string().uuid().optional().nullable(),
+  }),
+  z.object({
+    kind: z.literal("channel"),
+    linkedChannelId: z.string().uuid("Select a valid channel to link."),
+    title: z.string().trim().max(240).optional().nullable(),
+    descriptionMd: z.string().max(10_000).optional().nullable(),
+    channelId: z.string().uuid().optional().nullable(),
+  }),
+]);
+
+async function computeNextTopPosition(channelId: string): Promise<number> {
+  const [row] = await db
+    .select({
+      minPos: sql<number | null>`min(${connections.position})`,
+    })
+    .from(connections)
+    .where(eq(connections.channelId, channelId));
+
+  if (row?.minPos === null || row?.minPos === undefined) {
+    return 1000;
+  }
+  return Number(row.minPos) - 1000;
+}
+
+export async function GET(request: NextRequest) {
+  const auth = authorizeLocalApiRequest(request);
+  if (!auth.authorized) {
+    return unauthorizedLocalApiResponse(auth);
+  }
+  try {
+    const { searchParams } = new URL(request.url);
+    const q = searchParams.get("q")?.trim() ?? "";
+    const typeFilter = searchParams.get("type");
+    const limit = Math.min(
+      Math.max(Number(searchParams.get("limit") ?? 48) || 48, 1),
+      100
+    );
+    const offset = Math.max(Number(searchParams.get("offset") ?? 0) || 0, 0);
+
+    if (isDemoModeEnabled()) {
+      const validType =
+        typeFilter === "Image" ||
+        typeFilter === "Text" ||
+        typeFilter === "Link" ||
+        typeFilter === "Attachment" ||
+        typeFilter === "Media" ||
+        typeFilter === "Channel"
+          ? typeFilter
+          : undefined;
+      const demo = await listDemoBlocks({ limit: 100, offset: 0, type: validType });
+      const filtered = q
+        ? demo.blocks.filter((b) => {
+            const needle = q.toLowerCase();
+            return (
+              (b.title?.toLowerCase().includes(needle) ?? false) ||
+              (b.descriptionMd?.toLowerCase().includes(needle) ?? false) ||
+              (b.contentMd?.toLowerCase().includes(needle) ?? false) ||
+              (b.sourceUrl?.toLowerCase().includes(needle) ?? false)
+            );
+          })
+        : demo.blocks;
+      return applyCorsHeaders(
+        NextResponse.json({ blocks: filtered.slice(offset, offset + limit) }),
+        auth.corsHeaders
+      );
+    }
+
+    await ensureDbAndOwner();
+    const session = await getOptionalSession(request);
+    const hasValidApiKey = Boolean(request.headers.get("x-local-api-key"));
+    const viewerId = session
+      ? session.user.id
+      : hasValidApiKey
+        ? (await resolveApiKeyActor()).id
+        : null;
+
+    const searchClause = q
+      ? or(
+          sql`${blocks.searchTsv} @@ websearch_to_tsquery('english', ${q})`,
+          ilike(blocks.title, `%${q}%`),
+          ilike(blocks.descriptionMd, `%${q}%`),
+          ilike(blocks.contentMd, `%${q}%`),
+          ilike(blocks.sourceUrl, `%${q}%`)
+        )
+      : undefined;
+
+    const conditions = [visibleBlockSql(viewerId)];
+
+    if (
+      typeFilter === "Image" ||
+      typeFilter === "Text" ||
+      typeFilter === "Link" ||
+      typeFilter === "Attachment" ||
+      typeFilter === "Media" ||
+      typeFilter === "Channel"
+    ) {
+      conditions.push(eq(blocks.type, typeFilter));
+    }
+
+    if (searchClause) {
+      conditions.push(searchClause);
+    }
+
+    const rows = await db
+      .select({
+        block: blocks,
+        authorUsername: users.username,
+        authorFullName: users.fullName,
+        connectionCount: sql<number>`coalesce((select count(*)::int from connections c where c.block_id = ${blocks.id}), 0)`,
+        commentCount: sql<number>`coalesce((select count(*)::int from comments cm where cm.block_id = ${blocks.id}), 0)`,
+      })
+      .from(blocks)
+      .innerJoin(users, eq(blocks.authorId, users.id))
+      .where(conditions.length > 0 ? and(...conditions) : undefined)
+      .orderBy(desc(blocks.createdAt))
+      .limit(limit)
+      .offset(offset);
+
+    const linkedChannelIds = Array.from(
+      new Set(
+        rows
+          .map((r) => r.block.linkedChannelId)
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+
+    const linkedMap = new Map<string, LinkedChannelSummary>();
+    if (linkedChannelIds.length > 0) {
+      const linkedRows = await db
+        .select({
+          id: channels.id,
+          slug: channels.slug,
+          title: channels.title,
+          visibility: channels.visibility,
+          ownerUsername: users.username,
+          blockCount: sql<number>`coalesce((select count(*)::int from connections c2 where c2.channel_id = ${channels.id}), 0)`,
+        })
+        .from(channels)
+        .innerJoin(users, eq(channels.ownerId, users.id))
+        .where(
+          and(
+            inArray(channels.id, linkedChannelIds),
+            visibleChannelSql(viewerId)
+          )
+        );
+
+      for (const lr of linkedRows) {
+        linkedMap.set(lr.id, {
+          id: lr.id,
+          slug: lr.slug,
+          title: lr.title,
+          visibility: lr.visibility,
+          ownerUsername: lr.ownerUsername,
+          blockCount: Number(lr.blockCount ?? 0),
+        });
+      }
+    }
+
+    const result: BlockSummary[] = rows.map((row) => ({
+      id: row.block.id,
+      authorId: row.block.authorId,
+      authorUsername: row.authorUsername,
+      authorFullName: row.authorFullName,
+      type: row.block.type,
+      origin: row.block.origin,
+      title: row.block.title,
+      descriptionMd: row.block.descriptionMd,
+      contentMd: row.block.contentMd,
+      sourceUrl: row.block.sourceUrl,
+      embedHtml: row.block.embedHtml,
+      altText: row.block.altText,
+      localFilePath: row.block.localFilePath,
+      thumbFilePath: row.block.thumbFilePath,
+      mimeType: row.block.mimeType,
+      fileSizeBytes: row.block.fileSizeBytes,
+      width: row.block.width,
+      height: row.block.height,
+      linkedChannelId: row.block.linkedChannelId,
+      linkedChannel: row.block.linkedChannelId
+        ? (linkedMap.get(row.block.linkedChannelId) ?? null)
+        : null,
+      arenaBlockId: row.block.arenaBlockId,
+      arenaSourceUrl: row.block.arenaSourceUrl,
+      remoteChannels: extractRemoteChannelsFromSnapshot(row.block.arenaSnapshotJson),
+      syncState: row.block.syncState,
+      localVerifiedSha256: row.block.localVerifiedSha256,
+      onlinePrunedAt: row.block.onlinePrunedAt
+        ? row.block.onlinePrunedAt.toISOString()
+        : null,
+      protectFromPrune: row.block.protectFromPrune,
+      createdAt: row.block.createdAt.toISOString(),
+      updatedAt: row.block.updatedAt.toISOString(),
+      connectionCount: Number(row.connectionCount ?? 0),
+      commentCount: Number(row.commentCount ?? 0),
+    }));
+
+    return applyCorsHeaders(
+      NextResponse.json({ blocks: result }),
+      auth.corsHeaders
+    );
+  } catch (error) {
+    return applyCorsHeaders(apiErrorResponse(error), auth.corsHeaders);
+  }
+}
+
+export async function POST(request: NextRequest) {
+  let corsHeaders: Record<string, string> = {};
+  try {
+    if (isDemoModeEnabled()) {
+      const contentType = request.headers.get("content-type") ?? "";
+      if (contentType.includes("multipart/form-data")) {
+        const formData = await request.formData();
+        const fileEntry = formData.get("file");
+        if (!(fileEntry instanceof File)) {
+          return NextResponse.json(
+            { error: "Missing uploaded file field." },
+            { status: 400 }
+          );
+        }
+        if (fileEntry.size > DEMO_MAX_UPLOAD_BYTES) {
+          return NextResponse.json(
+            {
+              error: `Preview demo mode caps uploads at ${Math.round(
+                DEMO_MAX_UPLOAD_BYTES / (1024 * 1024)
+              )} MB to keep the preview container stable.`,
+            },
+            { status: 413 }
+          );
+        }
+        const rawChannelId = formData.get("channelId");
+        const channelId =
+          typeof rawChannelId === "string" && rawChannelId.trim()
+            ? rawChannelId.trim()
+            : null;
+        if (channelId && !isValidUuid(channelId)) {
+          return NextResponse.json(
+            { error: "Invalid channelId format." },
+            { status: 400 }
+          );
+        }
+        const titleField = formData.get("title");
+        const descField = formData.get("descriptionMd");
+        const altField = formData.get("altText");
+        const buffer = Buffer.from(await fileEntry.arrayBuffer());
+        let stored;
+        try {
+          stored = await storeMediaBuffer(buffer, {
+            originalFilename: fileEntry.name,
+          });
+        } catch (err) {
+          return NextResponse.json(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : "Uploaded file was rejected by magic-byte validation.",
+            },
+            { status: 400 }
+          );
+        }
+        const blockType: BlockType = stored.mimeType.startsWith("image/")
+          ? "Image"
+          : "Attachment";
+        const title =
+          typeof titleField === "string" && titleField.trim()
+            ? titleField.trim()
+            : fileEntry.name || `${blockType} block`;
+        const created = await createDemoBlock({
+          type: blockType,
+          title,
+          descriptionMd:
+            typeof descField === "string" && descField.trim()
+              ? descField.trim()
+              : null,
+          altText:
+            typeof altField === "string" && altField.trim()
+              ? altField.trim()
+              : null,
+          localFilePath: stored.localFilePath,
+          thumbFilePath: stored.thumbFilePath,
+          mimeType: stored.mimeType,
+          fileSizeBytes: stored.fileSizeBytes,
+          width: stored.width,
+          height: stored.height,
+          channelId,
+        });
+        return NextResponse.json(
+          created.connection
+            ? { block: created.block, connection: created.connection }
+            : { block: created.block },
+          { status: 201 }
+        );
+      }
+
+      const json = await request.json();
+      const parsed = createJsonBlockSchema.safeParse(json);
+      if (!parsed.success) {
+        return NextResponse.json(
+          { error: parsed.error.issues[0]?.message ?? "Invalid block payload." },
+          { status: 400 }
+        );
+      }
+      const data = parsed.data;
+
+      if (data.kind === "text") {
+        const created = await createDemoBlock({
+          type: "Text",
+          title: data.title?.trim() || null,
+          contentMd: data.contentMd,
+          descriptionMd: data.descriptionMd?.trim() || null,
+          channelId: data.channelId ?? null,
+        });
+        return NextResponse.json(
+          created.connection
+            ? { block: created.block, connection: created.connection }
+            : { block: created.block },
+          { status: 201 }
+        );
+      }
+
+      if (data.kind === "url") {
+        let parsedUrl: URL;
+        try {
+          parsedUrl = new URL(data.url);
+          if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+            throw new Error("Only http:// and https:// URLs are permitted.");
+          }
+        } catch (err) {
+          return NextResponse.json(
+            {
+              error:
+                err instanceof Error ? err.message : "Invalid URL provided.",
+            },
+            { status: 400 }
+          );
+        }
+
+        // In preview demo mode, store a lightweight bookmark block without heavy external scraping
+        const created = await createDemoBlock({
+          type: "Link",
+          title: data.title?.trim() || parsedUrl.hostname,
+          descriptionMd:
+            data.descriptionMd?.trim() || `Saved bookmark: ${parsedUrl.href}`,
+          sourceUrl: parsedUrl.href,
+          channelId: data.channelId ?? null,
+        });
+        return NextResponse.json(
+          created.connection
+            ? { block: created.block, connection: created.connection }
+            : { block: created.block },
+          { status: 201 }
+        );
+      }
+
+      if (data.channelId && data.channelId === data.linkedChannelId) {
+        return NextResponse.json(
+          { error: "A channel cannot be nested inside itself." },
+          { status: 400 }
+        );
+      }
+      const linked = await getDemoChannelDetail(data.linkedChannelId);
+      if (!linked) {
+        return NextResponse.json(
+          { error: "Referenced channel does not exist." },
+          { status: 404 }
+        );
+      }
+      const created = await createDemoBlock({
+        type: "Channel",
+        title: data.title?.trim() || linked.title,
+        descriptionMd: data.descriptionMd?.trim() || null,
+        linkedChannelId: linked.id,
+        channelId: data.channelId ?? null,
+      });
+      return NextResponse.json(
+        created.connection
+          ? { block: created.block, connection: created.connection }
+          : { block: created.block },
+        { status: 201 }
+      );
+    }
+
+    await ensureDbAndOwner();
+    const writeAuth = await requireWriteActor(request);
+    if (!writeAuth.ok) {
+      return writeAuth.response;
+    }
+    const owner = writeAuth.actor;
+    corsHeaders = writeAuth.corsHeaders;
+    const auth = { corsHeaders };
+
+    const contentType = request.headers.get("content-type") ?? "";
+
+    let createdBlock: typeof blocks.$inferSelect;
+    let targetChannelId: string | null = null;
+    const targetChannelSyncRef: {
+      current: {
+        ownerId: string;
+        bridgeSyncMode: "none" | "pull_mirror" | "bidirectional";
+      } | null;
+    } = { current: null };
+    let linkedChannel: LinkedChannelSummary | null = null;
+
+    const validateTargetChannel = async (channelId: string) => {
+      const [targetCh] = await db
+        .select({
+          id: channels.id,
+          ownerId: channels.ownerId,
+          visibility: channels.visibility,
+          bridgeSyncMode: channels.bridgeSyncMode,
+        })
+        .from(channels)
+        .where(eq(channels.id, channelId))
+        .limit(1);
+
+      if (!targetCh || !canViewChannel(targetCh, owner.id)) {
+        return applyCorsHeaders(
+          NextResponse.json(
+            { error: "Target channel not found." },
+            { status: 404 }
+          ),
+          corsHeaders
+        );
+      }
+
+      if (!canConnectToChannel(targetCh, owner)) {
+        return applyCorsHeaders(
+          NextResponse.json(
+            { error: "You do not have permission to add blocks to this channel." },
+            { status: 403 }
+          ),
+          corsHeaders
+        );
+      }
+      targetChannelSyncRef.current = {
+        ownerId: targetCh.ownerId,
+        bridgeSyncMode: targetCh.bridgeSyncMode,
+      };
+      return null;
+    };
+
+    if (contentType.includes("multipart/form-data")) {
+      const formData = await request.formData();
+      const fileEntry = formData.get("file");
+
+      if (!(fileEntry instanceof File)) {
+        return applyCorsHeaders(
+          NextResponse.json(
+            { error: "Missing uploaded file field." },
+            { status: 400 }
+          ),
+          auth.corsHeaders
+        );
+      }
+
+      const rawChannelId = formData.get("channelId");
+      if (typeof rawChannelId === "string" && rawChannelId.trim()) {
+        if (!isValidUuid(rawChannelId.trim())) {
+          return applyCorsHeaders(
+            NextResponse.json(
+              { error: "Invalid channelId format." },
+              { status: 400 }
+            ),
+            auth.corsHeaders
+          );
+        }
+        targetChannelId = rawChannelId.trim();
+        const chErr = await validateTargetChannel(targetChannelId);
+        if (chErr) return chErr;
+      }
+
+      const titleField = formData.get("title");
+      const descField = formData.get("descriptionMd");
+      const altField = formData.get("altText");
+
+      const buffer = Buffer.from(await fileEntry.arrayBuffer());
+      let stored;
+      try {
+        stored = await storeMediaBuffer(buffer, {
+          originalFilename: fileEntry.name,
+        });
+      } catch (err) {
+        return applyCorsHeaders(
+          NextResponse.json(
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : "Uploaded file was rejected by magic-byte validation.",
+            },
+            { status: 400 }
+          ),
+          auth.corsHeaders
+        );
+      }
+
+      const blockType: BlockType = stored.mimeType.startsWith("image/")
+        ? "Image"
+        : "Attachment";
+
+      const title =
+        typeof titleField === "string" && titleField.trim()
+          ? titleField.trim()
+          : fileEntry.name || `${blockType} block`;
+
+      const [inserted] = await db
+        .insert(blocks)
+        .values({
+          authorId: owner.id,
+          type: blockType,
+          origin: "local",
+          title,
+          descriptionMd:
+            typeof descField === "string" && descField.trim()
+              ? descField.trim()
+              : null,
+          altText:
+            typeof altField === "string" && altField.trim()
+              ? altField.trim()
+              : null,
+          localFilePath: stored.localFilePath,
+          thumbFilePath: stored.thumbFilePath,
+          mimeType: stored.mimeType,
+          fileSizeBytes: stored.fileSizeBytes,
+          width: stored.width,
+          height: stored.height,
+        })
+        .returning();
+
+      createdBlock = inserted;
+    } else {
+      const json = await request.json();
+      const parsed = createJsonBlockSchema.safeParse(json);
+
+      if (!parsed.success) {
+        return applyCorsHeaders(
+          NextResponse.json(
+            { error: parsed.error.issues[0]?.message ?? "Invalid block payload." },
+            { status: 400 }
+          ),
+          auth.corsHeaders
+        );
+      }
+
+      const data = parsed.data;
+      targetChannelId = data.channelId ?? null;
+      if (targetChannelId) {
+        const chErr = await validateTargetChannel(targetChannelId);
+        if (chErr) return chErr;
+      }
+
+      if (data.kind === "text") {
+        const [inserted] = await db
+          .insert(blocks)
+          .values({
+            authorId: owner.id,
+            type: "Text",
+            origin: "local",
+            title: data.title?.trim() || null,
+            contentMd: data.contentMd,
+            descriptionMd: data.descriptionMd?.trim() || null,
+          })
+          .returning();
+        createdBlock = inserted;
+      } else if (data.kind === "url") {
+        let scraped;
+        try {
+          scraped = await scrapeUrl(data.url);
+        } catch (err) {
+          if (err instanceof SsrfBlockedError) {
+            return applyCorsHeaders(
+              NextResponse.json({ error: err.message }, { status: 400 }),
+              auth.corsHeaders
+            );
+          }
+          return applyCorsHeaders(
+            NextResponse.json(
+              {
+                error:
+                  err instanceof Error
+                    ? `Unable to scrape URL: ${err.message}`
+                    : "Unable to scrape URL.",
+              },
+              { status: 422 }
+            ),
+            auth.corsHeaders
+          );
+        }
+
+        const [inserted] = await db
+          .insert(blocks)
+          .values({
+            authorId: owner.id,
+            type: scraped.blockType,
+            origin: "local",
+            title: data.title?.trim() || scraped.title,
+            descriptionMd: data.descriptionMd?.trim() || scraped.description,
+            contentMd: scraped.excerptMd,
+            sourceUrl: scraped.finalUrl,
+            embedHtml: scraped.embedHtml,
+            localFilePath: scraped.localFilePath,
+            thumbFilePath: scraped.thumbFilePath,
+            mimeType: scraped.mimeType,
+            fileSizeBytes: scraped.fileSizeBytes,
+            width: scraped.width,
+            height: scraped.height,
+          })
+          .returning();
+        createdBlock = inserted;
+      } else {
+        if (targetChannelId && targetChannelId === data.linkedChannelId) {
+          return applyCorsHeaders(
+            NextResponse.json(
+              { error: "A channel cannot be nested inside itself." },
+              { status: 400 }
+            ),
+            auth.corsHeaders
+          );
+        }
+
+        const [target] = await db
+          .select({
+            id: channels.id,
+            ownerId: channels.ownerId,
+            slug: channels.slug,
+            title: channels.title,
+            visibility: channels.visibility,
+            ownerUsername: users.username,
+            blockCount: sql<number>`coalesce((select count(*)::int from connections c where c.channel_id = ${channels.id}), 0)`,
+          })
+          .from(channels)
+          .innerJoin(users, eq(channels.ownerId, users.id))
+          .where(eq(channels.id, data.linkedChannelId))
+          .limit(1);
+
+        if (!target || !canViewChannel(target, owner.id)) {
+          return applyCorsHeaders(
+            NextResponse.json(
+              { error: "Referenced channel does not exist." },
+              { status: 404 }
+            ),
+            auth.corsHeaders
+          );
+        }
+
+        linkedChannel = {
+          id: target.id,
+          slug: target.slug,
+          title: target.title,
+          visibility: target.visibility,
+          ownerUsername: target.ownerUsername,
+          blockCount: Number(target.blockCount ?? 0),
+        };
+
+        const [inserted] = await db
+          .insert(blocks)
+          .values({
+            authorId: owner.id,
+            type: "Channel",
+            origin: "local",
+            title: data.title?.trim() || target.title,
+            descriptionMd: data.descriptionMd?.trim() || null,
+            linkedChannelId: target.id,
+          })
+          .returning();
+        createdBlock = inserted;
+      }
+    }
+
+    let createdConnection: ConnectionWithBlock | null = null;
+
+    if (targetChannelId) {
+      const targetSyncInfo = targetChannelSyncRef.current;
+      const isBidirectionalTarget =
+        targetSyncInfo?.bridgeSyncMode === "bidirectional";
+      const position = await computeNextTopPosition(targetChannelId);
+      const [conn] = await db
+        .insert(connections)
+        .values({
+          channelId: targetChannelId,
+          blockId: createdBlock.id,
+          connectedById: owner.id,
+          position,
+          isPinned: false,
+          syncState: isBidirectionalTarget ? "pending_push" : "local_only",
+        })
+        .returning();
+
+      if (isBidirectionalTarget) {
+        const [markedBlock] = await db
+          .update(blocks)
+          .set({ syncState: "pending_push", updatedAt: new Date() })
+          .where(eq(blocks.id, createdBlock.id))
+          .returning();
+        if (markedBlock) {
+          createdBlock = markedBlock;
+        }
+        if (targetSyncInfo) {
+          void scheduleDebouncedUserPush(targetSyncInfo.ownerId);
+        }
+      }
+
+      await db
+        .update(channels)
+        .set({ updatedAt: new Date() })
+        .where(eq(channels.id, targetChannelId));
+
+      const blockSummary: BlockSummary = {
+        id: createdBlock.id,
+        authorId: createdBlock.authorId,
+        authorUsername: owner.username,
+        authorFullName: owner.fullName,
+        type: createdBlock.type,
+        origin: createdBlock.origin,
+        title: createdBlock.title,
+        descriptionMd: createdBlock.descriptionMd,
+        contentMd: createdBlock.contentMd,
+        sourceUrl: createdBlock.sourceUrl,
+        embedHtml: createdBlock.embedHtml,
+        altText: createdBlock.altText,
+        localFilePath: createdBlock.localFilePath,
+        thumbFilePath: createdBlock.thumbFilePath,
+        mimeType: createdBlock.mimeType,
+        fileSizeBytes: createdBlock.fileSizeBytes,
+        width: createdBlock.width,
+        height: createdBlock.height,
+        linkedChannelId: createdBlock.linkedChannelId,
+        linkedChannel,
+        syncState: createdBlock.syncState,
+        localVerifiedSha256: createdBlock.localVerifiedSha256,
+        onlinePrunedAt: createdBlock.onlinePrunedAt
+          ? createdBlock.onlinePrunedAt.toISOString()
+          : null,
+        protectFromPrune: createdBlock.protectFromPrune,
+        createdAt: createdBlock.createdAt.toISOString(),
+        updatedAt: createdBlock.updatedAt.toISOString(),
+        connectionCount: 1,
+        commentCount: 0,
+      };
+
+      createdConnection = {
+        connectionId: conn.id,
+        channelId: conn.channelId,
+        blockId: conn.blockId,
+        position: conn.position,
+        isPinned: conn.isPinned,
+        syncState: conn.syncState,
+        onlinePrunedAt: conn.onlinePrunedAt
+          ? conn.onlinePrunedAt.toISOString()
+          : null,
+        protectFromPrune: conn.protectFromPrune,
+        connectedAt: conn.connectedAt.toISOString(),
+        block: blockSummary,
+      };
+
+      return applyCorsHeaders(
+        NextResponse.json(
+          { block: blockSummary, connection: createdConnection },
+          { status: 201 }
+        ),
+        auth.corsHeaders
+      );
+    }
+
+    const blockSummary: BlockSummary = {
+      id: createdBlock.id,
+      authorId: createdBlock.authorId,
+      authorUsername: owner.username,
+      authorFullName: owner.fullName,
+      type: createdBlock.type,
+      origin: createdBlock.origin,
+      title: createdBlock.title,
+      descriptionMd: createdBlock.descriptionMd,
+      contentMd: createdBlock.contentMd,
+      sourceUrl: createdBlock.sourceUrl,
+      embedHtml: createdBlock.embedHtml,
+      altText: createdBlock.altText,
+      localFilePath: createdBlock.localFilePath,
+      thumbFilePath: createdBlock.thumbFilePath,
+      mimeType: createdBlock.mimeType,
+      fileSizeBytes: createdBlock.fileSizeBytes,
+      width: createdBlock.width,
+      height: createdBlock.height,
+      linkedChannelId: createdBlock.linkedChannelId,
+      linkedChannel,
+      createdAt: createdBlock.createdAt.toISOString(),
+      updatedAt: createdBlock.updatedAt.toISOString(),
+      connectionCount: 0,
+      commentCount: 0,
+    };
+
+    return applyCorsHeaders(
+      NextResponse.json({ block: blockSummary }, { status: 201 }),
+      auth.corsHeaders
+    );
+  } catch (error) {
+    return applyCorsHeaders(apiErrorResponse(error), corsHeaders);
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "loc.al Web Clipper",
+  "version": "1.0.0",
+  "description": "Save links, images, and highlighted text directly into your self-hosted loc.al channels.",
+  "permissions": [
+    "contextMenus",
+    "storage",
+    "activeTab",
+    "notifications"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Save to loc.al",
+    "default_popup": "popup.html"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "clipper@loc.al",
+      "strict_min_version": "109.0"
+    }
+  }
+}

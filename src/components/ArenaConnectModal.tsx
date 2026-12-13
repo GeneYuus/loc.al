@@ -1,0 +1,321 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import Link from "next/link";
+import { ArrowRight, Check, ExternalLink, RefreshCw, Unlink, X } from "lucide-react";
+import { useAuth } from "@/components/AuthProvider";
+import type { ArenaConnectionSummary, SyncRunSummary } from "@/lib/types";
+
+export interface ArenaConnectModalProps {
+  open: boolean;
+  onClose: () => void;
+  onSynced?: () => void;
+}
+
+export function ArenaConnectModal({
+  open,
+  onClose,
+  onSynced,
+}: ArenaConnectModalProps) {
+  const { arenaConnection, refreshAuth } = useAuth();
+  const [token, setToken] = useState("");
+  const [phase, setPhase] = useState<"idle" | "verifying" | "syncing" | "disconnecting">("idle");
+  const [error, setError] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const isBusy = phase !== "idle";
+
+  const runLivePullSync = async (): Promise<boolean> => {
+    setPhase("syncing");
+    setError(null);
+    setStatusMessage("Syncing recent Are.na channels and feed...");
+    try {
+      const syncRes = await fetch("/api/sync/trigger", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ direction: "pull" }),
+      });
+      const syncData = (await syncRes.json().catch(() => null)) as {
+        notice?: string;
+        run?: SyncRunSummary | null;
+        error?: string;
+      } | null;
+
+      if (!syncRes.ok) {
+        setError(syncData?.error ?? "Connected, but sync could not complete.");
+        setStatusMessage(null);
+        return false;
+      }
+
+      setStatusMessage(
+        syncData?.notice ??
+          (syncData?.run
+            ? `Synced ${syncData.run.channelsSynced} channels · ${syncData.run.blocksPulled} blocks.`
+            : "Sync started.")
+      );
+      await refreshAuth();
+      onSynced?.();
+      return true;
+    } catch {
+      setError("Network error while syncing from Are.na.");
+      setStatusMessage(null);
+      return false;
+    } finally {
+      setPhase("idle");
+    }
+  };
+
+  const handleConnectAndSync = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const trimmed = token.trim();
+    if (trimmed.length < 10 || isBusy) {
+      setError("Paste a valid Are.na Personal Access Token.");
+      return;
+    }
+
+    setPhase("verifying");
+    setError(null);
+    setWarning(null);
+    setStatusMessage("Verifying token with Are.na...");
+
+    try {
+      const res = await fetch("/api/auth/arena/pat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: trimmed }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        arenaConnection?: ArenaConnectionSummary;
+        warning?: string | null;
+        error?: string;
+      } | null;
+
+      if (!res.ok || !data?.arenaConnection) {
+        setError(data?.error ?? "Are.na rejected this token.");
+        setStatusMessage(null);
+        setPhase("idle");
+        return;
+      }
+
+      setToken("");
+      if (data.warning) {
+        setWarning(data.warning);
+      }
+      await refreshAuth();
+      await runLivePullSync();
+    } catch {
+      setError("Unable to reach Are.na right now.");
+      setStatusMessage(null);
+      setPhase("idle");
+    }
+  };
+
+  const handleDisconnect = async () => {
+    if (isBusy) return;
+    setPhase("disconnecting");
+    setError(null);
+    setWarning(null);
+    setStatusMessage(null);
+    try {
+      const res = await fetch("/api/auth/arena", { method: "DELETE" });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: string } | null;
+        setError(data?.error ?? "Unable to disconnect token.");
+        return;
+      }
+      await refreshAuth();
+      setStatusMessage("Disconnected Are.na token.");
+      onSynced?.();
+    } catch {
+      setError("Network error while disconnecting.");
+    } finally {
+      setPhase("idle");
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="arena-connect-modal-title"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-arena-fg/35 p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !isBusy) onClose();
+      }}
+    >
+      <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto border border-arena-border-strong bg-arena-bg text-arena-fg">
+        <div className="flex items-center justify-between gap-4 border-b border-arena-border px-5 py-4">
+          <h2
+            id="arena-connect-modal-title"
+            className="text-sm font-medium text-arena-fg"
+          >
+            Are.na Connection
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={isBusy}
+            aria-label="Close"
+            className="cursor-pointer p-1 text-arena-fg-muted hover:text-arena-fg disabled:opacity-40"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="space-y-5 p-5">
+          {arenaConnection?.connected ? (
+            <div className="space-y-4">
+              <div className="space-y-1">
+                <p className="text-sm font-medium text-arena-fg">
+                  @{arenaConnection.arenaUsername}
+                </p>
+                <p className="text-xs text-arena-fg-muted">
+                  {[
+                    arenaConnection.scope === "write" ? "Read & write" : "Read-only",
+                    arenaConnection.arenaTier,
+                    "Encrypted server-side",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void runLivePullSync()}
+                  className="inline-flex cursor-pointer items-center gap-1.5 border border-arena-fg bg-arena-fg px-3.5 py-2 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${phase === "syncing" ? "animate-spin" : ""}`}
+                    aria-hidden="true"
+                  />
+                  <span>{phase === "syncing" ? "Syncing..." : "Sync now"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void handleDisconnect()}
+                  className="inline-flex cursor-pointer items-center gap-1.5 border border-arena-border px-3 py-2 text-xs text-arena-fg-muted hover:border-arena-border-strong hover:text-arena-private-fg disabled:opacity-50"
+                >
+                  <Unlink className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Disconnect</span>
+                </button>
+
+                <Link
+                  href="/settings/sync"
+                  onClick={onClose}
+                  className="ml-auto inline-flex items-center gap-1 text-xs text-arena-fg-muted hover:text-arena-fg hover:underline"
+                >
+                  <span>Sync settings</span>
+                  <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                </Link>
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={handleConnectAndSync} className="space-y-4">
+              <p className="text-xs leading-relaxed text-arena-fg-secondary">
+                Paste an Are.na Personal Access Token to pull your recent channels
+                and enable live Are.na feeds. Tokens are encrypted in memory on the
+                server and never saved to browser storage.
+              </p>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="arena-connect-pat-input"
+                    className="text-xs font-medium text-arena-fg-secondary"
+                  >
+                    Personal Access Token
+                  </label>
+                  <a
+                    href="https://www.are.na/settings/personal-access-tokens"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] text-arena-fg-muted hover:text-arena-fg hover:underline"
+                  >
+                    <span>Generate on Are.na</span>
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                </div>
+                <input
+                  id="arena-connect-pat-input"
+                  type="password"
+                  autoComplete="off"
+                  autoFocus
+                  value={token}
+                  onChange={(e) => setToken(e.target.value)}
+                  placeholder="Paste your Are.na token..."
+                  className="w-full border border-arena-border bg-arena-bg px-3 py-2 text-sm text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  disabled={isBusy}
+                  className="cursor-pointer text-xs text-arena-fg-muted hover:text-arena-fg"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isBusy || token.trim().length < 10}
+                  className="inline-flex cursor-pointer items-center gap-1.5 border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <span>
+                    {phase === "verifying"
+                      ? "Verifying..."
+                      : phase === "syncing"
+                        ? "Syncing..."
+                        : "Connect & Sync"}
+                  </span>
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </form>
+          )}
+
+          {statusMessage && (
+            <p className="flex items-start gap-2 border-t border-arena-border pt-3 text-xs text-arena-open-fg">
+              <Check className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{statusMessage}</span>
+            </p>
+          )}
+
+          {warning && (
+            <p className="border-t border-arena-border pt-3 text-xs text-arena-fg-secondary">
+              {warning}
+            </p>
+          )}
+
+          {error && (
+            <p role="alert" className="border-t border-arena-border pt-3 text-xs text-arena-private-fg">
+              {error}
+            </p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

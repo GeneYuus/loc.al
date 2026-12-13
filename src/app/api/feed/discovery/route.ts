@@ -1,0 +1,267 @@
+import { desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { NextResponse, type NextRequest } from "next/server";
+import { db } from "@/db";
+import { blocks, connections, discoveryItems, users } from "@/db/schema";
+import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
+import {
+  DEFAULT_USER_PREFERENCES,
+  getOptionalSession,
+  visibleBlockSql,
+} from "@/lib/auth";
+import { markDiscoveryItemsShown } from "@/lib/cache-budget";
+import { isDemoModeEnabled } from "@/lib/demo-mode";
+import { getDemoDiscoveryFeed } from "@/lib/demo-store";
+import {
+  generateDiscoverySeed,
+  normalizeHalfLifeDays,
+  paginateRankedCandidates,
+  rankDiscoveryCandidates,
+  type DiscoveryRankCandidate,
+} from "@/lib/feed-ranker";
+import type {
+  BlockType,
+  DiscoveryFeedItem,
+  DiscoveryFeedResponse,
+  DiscoveryItemSource,
+} from "@/lib/types";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+interface RawDiscoveryCandidate extends DiscoveryRankCandidate {
+  source: DiscoveryItemSource;
+  localBlockId: string | null;
+  discoveryItemId: string | null;
+  arenaBlockId: number | null;
+  type: BlockType;
+  title: string | null;
+  descriptionMd: string | null;
+  contentMd: string | null;
+  sourceUrl: string | null;
+  authorName: string | null;
+  authorSlug: string | null;
+  thumbPath: string | null;
+  remoteThumbUrl: string | null;
+}
+
+export async function GET(request: NextRequest) {
+  try {
+    const { searchParams } = new URL(request.url);
+    const parsedSeed = Number.parseInt(searchParams.get("seed") ?? "", 10);
+    const seed =
+      Number.isFinite(parsedSeed) && parsedSeed > 0
+        ? parsedSeed
+        : generateDiscoverySeed();
+    const parsedCursor = Number.parseInt(searchParams.get("cursor") ?? "0", 10);
+    const cursor =
+      Number.isFinite(parsedCursor) && parsedCursor >= 0 ? parsedCursor : 0;
+    const parsedLimit = Number.parseInt(searchParams.get("limit") ?? "24", 10);
+    const limit = Math.max(
+      1,
+      Math.min(48, Number.isFinite(parsedLimit) ? parsedLimit : 24)
+    );
+
+    if (isDemoModeEnabled()) {
+      const demoResponse = await getDemoDiscoveryFeed({ seed, cursor, limit });
+      return NextResponse.json(demoResponse);
+    }
+
+    await ensureDbAndOwner();
+    const session = await getOptionalSession(request);
+    const viewerId = session?.user.id ?? null;
+
+    const halfLifeDays = normalizeHalfLifeDays(
+      session?.preferences.discoveryHalfLifeDays ??
+        DEFAULT_USER_PREFERENCES.discoveryHalfLifeDays
+    );
+    const minifluxIncluded = Boolean(session?.preferences.minifluxEnabled);
+
+    // 1. Fetch visible permanent vault blocks (excluding Channel links) with connection counts
+    const vaultRows = await db
+      .select({
+        id: blocks.id,
+        type: blocks.type,
+        title: blocks.title,
+        descriptionMd: blocks.descriptionMd,
+        contentMd: blocks.contentMd,
+        sourceUrl: blocks.sourceUrl,
+        thumbFilePath: blocks.thumbFilePath,
+        localFilePath: blocks.localFilePath,
+        arenaBlockId: blocks.arenaBlockId,
+        createdAt: blocks.createdAt,
+        discoveryLastShownAt: blocks.discoveryLastShownAt,
+        discoverySeenCount: blocks.discoverySeenCount,
+        authorUsername: users.username,
+        authorFullName: users.fullName,
+        connectionsCount: sql<number>`(
+          SELECT count(*)::int FROM ${connections} c WHERE c.block_id = ${blocks.id}
+        )`,
+      })
+      .from(blocks)
+      .innerJoin(users, eq(blocks.authorId, users.id))
+      .where(sql`${visibleBlockSql(viewerId)} AND ${ne(blocks.type, "Channel")}`)
+      .orderBy(desc(blocks.createdAt))
+      .limit(350);
+
+    const savedArenaBlockIds = new Set<number>();
+    const candidates: RawDiscoveryCandidate[] = [];
+
+    for (const row of vaultRows) {
+      if (typeof row.arenaBlockId === "number") {
+        savedArenaBlockIds.add(row.arenaBlockId);
+      }
+      candidates.push({
+        id: `vault:${row.id}`,
+        source: "local_vault",
+        localBlockId: row.id,
+        discoveryItemId: null,
+        arenaBlockId: row.arenaBlockId ?? null,
+        type: row.type,
+        title: row.title,
+        descriptionMd: row.descriptionMd,
+        contentMd: row.contentMd,
+        sourceUrl: row.sourceUrl,
+        authorName: row.authorFullName || row.authorUsername,
+        authorSlug: row.authorUsername,
+        thumbPath: row.thumbFilePath || row.localFilePath,
+        remoteThumbUrl: null,
+        connectionsCount: Number(row.connectionsCount ?? 0),
+        publishedAt: row.createdAt,
+        lastShownAt: row.discoveryLastShownAt ?? null,
+        seenCount: row.discoverySeenCount ?? 0,
+      });
+    }
+
+    // 2. Fetch eligible ephemeral discovery_items (exclude miniflux_rss unless user opted in)
+    const allowedEphemeralSources: Array<
+      "arena_view_cache" | "miniflux_rss" | "local_folder"
+    > = minifluxIncluded
+      ? ["arena_view_cache", "miniflux_rss", "local_folder"]
+      : ["arena_view_cache", "local_folder"];
+
+    const ephemeralRows = await db
+      .select()
+      .from(discoveryItems)
+      .where(inArray(discoveryItems.source, allowedEphemeralSources))
+      .orderBy(desc(discoveryItems.publishedAt))
+      .limit(350);
+
+    for (const row of ephemeralRows) {
+      // Deduplicate against blocks already permanently saved in the user's vault
+      if (
+        typeof row.arenaBlockId === "number" &&
+        savedArenaBlockIds.has(row.arenaBlockId)
+      ) {
+        continue;
+      }
+      candidates.push({
+        id: `ephemeral:${row.id}`,
+        source: row.source,
+        localBlockId: null,
+        discoveryItemId: row.id,
+        arenaBlockId: row.arenaBlockId ?? null,
+        type: row.type,
+        title: row.title,
+        descriptionMd: row.descriptionMd,
+        contentMd: row.contentMd,
+        sourceUrl: row.sourceUrl,
+        authorName: row.authorName,
+        authorSlug: row.authorSlug,
+        thumbPath: row.thumbPath,
+        remoteThumbUrl: row.remoteThumbUrl,
+        connectionsCount: row.connectionsCount ?? 0,
+        publishedAt: row.publishedAt,
+        lastShownAt: row.lastShownAt ?? null,
+        seenCount: row.seenCount ?? 0,
+      });
+    }
+
+    const ranked = rankDiscoveryCandidates(candidates, {
+      seed,
+      halfLifeDays,
+    });
+    const page = paginateRankedCandidates(ranked, cursor, limit);
+
+    const items: DiscoveryFeedItem[] = page.items.map((entry) => ({
+      id: entry.item.id,
+      source: entry.item.source,
+      localBlockId: entry.item.localBlockId,
+      discoveryItemId: entry.item.discoveryItemId,
+      arenaBlockId: entry.item.arenaBlockId,
+      type: entry.item.type,
+      title: entry.item.title,
+      descriptionMd: entry.item.descriptionMd,
+      contentMd: entry.item.contentMd,
+      sourceUrl: entry.item.sourceUrl,
+      authorName: entry.item.authorName,
+      authorSlug: entry.item.authorSlug,
+      thumbPath: entry.item.thumbPath,
+      remoteThumbUrl: entry.item.remoteThumbUrl,
+      connectionsCount: entry.item.connectionsCount,
+      publishedAt:
+        entry.item.publishedAt instanceof Date
+          ? entry.item.publishedAt.toISOString()
+          : String(entry.item.publishedAt),
+      lastShownAt:
+        entry.item.lastShownAt instanceof Date
+          ? entry.item.lastShownAt.toISOString()
+          : entry.item.lastShownAt
+            ? String(entry.item.lastShownAt)
+            : null,
+      seenCount: entry.item.seenCount,
+      score: Math.round(entry.score * 10000) / 10000,
+    }));
+
+    // Best-effort impression recording for novelty cooldown on future refreshes
+    const shownVaultIds = items
+      .map((i) => i.localBlockId)
+      .filter((id): id is string => Boolean(id));
+    const shownDiscoveryIds = items
+      .map((i) => i.discoveryItemId)
+      .filter((id): id is string => Boolean(id));
+
+    await Promise.allSettled([
+      shownVaultIds.length > 0
+        ? db
+            .update(blocks)
+            .set({
+              discoveryLastShownAt: new Date(),
+              discoverySeenCount: sql`${blocks.discoverySeenCount} + 1`,
+            })
+            .where(inArray(blocks.id, shownVaultIds))
+        : Promise.resolve(),
+      shownDiscoveryIds.length > 0
+        ? markDiscoveryItemsShown(shownDiscoveryIds)
+        : Promise.resolve(),
+    ]);
+
+    const sourceCounts = {
+      localVault: 0,
+      arenaCache: 0,
+      minifluxRss: 0,
+      localFolder: 0,
+    };
+    for (const candidate of candidates) {
+      if (candidate.source === "local_vault") sourceCounts.localVault += 1;
+      else if (candidate.source === "arena_view_cache") sourceCounts.arenaCache += 1;
+      else if (candidate.source === "miniflux_rss") sourceCounts.minifluxRss += 1;
+      else if (candidate.source === "local_folder") sourceCounts.localFolder += 1;
+    }
+
+    const response: DiscoveryFeedResponse = {
+      seed,
+      cursor: page.cursor,
+      nextCursor: page.nextCursor,
+      hasMore: page.hasMore,
+      totalPoolCount: page.totalPoolCount,
+      halfLifeDays,
+      minifluxIncluded,
+      sourceCounts,
+      items,
+    };
+
+    return NextResponse.json(response);
+  } catch (error) {
+    return apiErrorResponse(error);
+  }
+}

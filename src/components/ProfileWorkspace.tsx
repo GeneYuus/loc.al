@@ -1,0 +1,471 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { ArrowRight, Plus, RefreshCw } from "lucide-react";
+import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
+import { BlockCard } from "@/components/BlockCard";
+import { useLightboxNav } from "@/components/LightboxNavProvider";
+import { NewChannelModal } from "@/components/NewChannelModal";
+import { TopBar } from "@/components/TopBar";
+import { toMediaUrl } from "@/lib/media-url";
+import type { ChannelVisibility } from "@/lib/tokens";
+import type {
+  BlockOrigin,
+  ChannelSummary,
+  ProfileResponse,
+  ProfileSortMode,
+} from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+type ProfileTab = "channels" | "blocks";
+type VisibilityFilter = "all" | ChannelVisibility;
+type OriginFilter = "all" | BlockOrigin;
+
+const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
+  open: "Open",
+  closed: "Closed",
+  private: "Private",
+};
+
+const VISIBILITY_TEXT: Record<ChannelVisibility, string> = {
+  open: "text-arena-open-fg",
+  closed: "text-arena-closed-fg",
+  private: "text-arena-private-fg",
+};
+
+const VISIBILITY_BORDER: Record<ChannelVisibility, string> = {
+  open: "border-arena-open-border",
+  closed: "border-arena-closed-border",
+  private: "border-arena-private-border",
+};
+
+export interface ProfileWorkspaceProps {
+  username: string;
+}
+
+export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
+  const router = useRouter();
+  const { openBlockModal } = useLightboxNav();
+
+  const [activeTab, setActiveTab] = useState<ProfileTab>("channels");
+  const [sort, setSort] = useState<ProfileSortMode>("updated");
+  const [visibility, setVisibility] = useState<VisibilityFilter>("all");
+  const [origin, setOrigin] = useState<OriginFilter>("all");
+
+  const [data, setData] = useState<ProfileResponse | null>(null);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [dbUnavailable, setDbUnavailable] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [newChannelOpen, setNewChannelOpen] = useState(false);
+
+  const requestKey = `${username}|${sort}|${visibility}|${origin}|${reloadTick}`;
+  const loading = loadedKey !== requestKey;
+
+  const reload = useCallback(() => {
+    setReloadTick((t) => t + 1);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const currentKey = `${username}|${sort}|${visibility}|${origin}|${reloadTick}`;
+
+    const params = new URLSearchParams({
+      sort,
+      visibility,
+      origin,
+    });
+
+    fetch(`/api/users/${encodeURIComponent(username)}?${params.toString()}`, {
+      cache: "no-store",
+    })
+      .then(async (res) => {
+        const json = (await res.json()) as Partial<ProfileResponse> & {
+          error?: string;
+          dbUnavailable?: boolean;
+        };
+        if (cancelled) return;
+
+        if (res.status === 503 || json.dbUnavailable) {
+          setDbUnavailable(true);
+          setError(json.error ?? "PostgreSQL 17 is not connected.");
+          setData(null);
+          return;
+        }
+
+        if (!res.ok || !json.user) {
+          setDbUnavailable(false);
+          setError(json.error ?? "Profile not found.");
+          setData(null);
+          return;
+        }
+
+        setDbUnavailable(false);
+        setError(null);
+        setData(json as ProfileResponse);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setError("Unable to load user profile.");
+          setData(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadedKey(currentKey);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [username, sort, visibility, origin, reloadTick]);
+
+  const handleChannelCreated = (channel: ChannelSummary) => {
+    router.push(`/${channel.ownerUsername}/${channel.slug}`);
+  };
+
+  const blockIds = (data?.blocks ?? []).map((b) => b.id);
+
+  return (
+    <div className="min-h-screen bg-arena-bg text-arena-fg">
+      <TopBar onChannelCreated={handleChannelCreated} />
+
+      <main className="mx-auto max-w-[1440px] px-4 py-8 sm:px-6 sm:py-10">
+        {loading && !data ? (
+          <p className="py-16 text-center text-sm text-arena-fg-muted">
+            Loading profile...
+          </p>
+        ) : dbUnavailable || error || !data ? (
+          <section className="mx-auto my-12 max-w-lg rounded-[3px] border border-arena-border bg-arena-surface p-8">
+            <h1 className="text-lg font-medium text-arena-fg">
+              {dbUnavailable ? "PostgreSQL not connected" : "Profile unavailable"}
+            </h1>
+            <p className="mt-2 text-sm text-arena-fg-secondary">
+              {error ?? "This user profile could not be found."}
+            </p>
+            <div className="mt-6 flex items-center gap-3">
+              <button
+                type="button"
+                onClick={reload}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Retry</span>
+              </button>
+              <Link
+                href="/"
+                className="rounded-[3px] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
+              >
+                Back to Feed
+              </Link>
+            </div>
+          </section>
+        ) : (
+          <>
+            {/* Profile Header */}
+            <section className="border-b border-arena-border pb-8">
+              <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
+                <div className="min-w-0 space-y-2">
+                  <p className="arena-mono-axis truncate text-xs text-arena-fg-muted">
+                    @{data.user.username}
+                  </p>
+                  <h1 className="arena-wrap-anywhere text-balance text-2xl font-medium tracking-tight text-arena-fg md:text-4xl">
+                    {data.user.fullName || data.user.username}
+                  </h1>
+                  <p className="text-xs text-arena-fg-muted">
+                    <span className="arena-mono-axis">{data.counts.channels}</span>{" "}
+                    {data.counts.channels === 1 ? "channel" : "channels"} ·{" "}
+                    <span className="arena-mono-axis">{data.counts.blocks}</span>{" "}
+                    {data.counts.blocks === 1 ? "block" : "blocks"}
+                  </p>
+                </div>
+
+                {data.user.isLocalOwner && (
+                  <button
+                    type="button"
+                    onClick={() => setNewChannelOpen(true)}
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 self-start rounded-[3px] border border-arena-fg bg-arena-fg px-3.5 py-2 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 md:self-auto"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>New Channel</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Tabs, Sort, and Filters */}
+              <div className="mt-7 flex flex-wrap items-center justify-between gap-4">
+                {/* Channels / Blocks Tabs */}
+                <div
+                  role="tablist"
+                  aria-label="Profile sections"
+                  className="inline-flex items-center gap-1 rounded-[3px] border border-arena-border bg-arena-surface p-1"
+                >
+                  {(
+                    [
+                      {
+                        id: "channels",
+                        label: `Channels (${data.counts.channels})`,
+                      },
+                      {
+                        id: "blocks",
+                        label: `Blocks (${data.counts.blocks})`,
+                      },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === tab.id}
+                      onClick={() => setActiveTab(tab.id)}
+                      className={cn(
+                        "cursor-pointer whitespace-nowrap rounded-[2px] px-3 py-1 text-xs font-medium transition-colors",
+                        activeTab === tab.id
+                          ? "border border-arena-border bg-arena-bg text-arena-fg"
+                          : "border border-transparent text-arena-fg-muted hover:text-arena-fg"
+                      )}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                  <Link
+                    href={`/${encodeURIComponent(data.user.username)}/following`}
+                    className="whitespace-nowrap rounded-[2px] border border-transparent px-3 py-1 text-xs font-medium text-arena-fg-muted transition-colors hover:text-arena-fg"
+                  >
+                    Following
+                  </Link>
+                </div>
+
+                {/* Sort & Filter Controls */}
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {/* Sort Selector */}
+                  <label className="inline-flex items-center gap-1.5 text-xs text-arena-fg-muted">
+                    <span>Sort</span>
+                    <select
+                      value={sort}
+                      onChange={(e) =>
+                        setSort(e.target.value as ProfileSortMode)
+                      }
+                      aria-label="Sort profile items"
+                      className="rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs font-medium text-arena-fg focus:border-arena-focus focus:outline-none"
+                    >
+                      <option value="updated">Recently Updated</option>
+                      <option value="alpha">Alphabetical</option>
+                      <option value="connections">Most Connected</option>
+                    </select>
+                  </label>
+
+                  {/* Visibility Filter (Channels tab) */}
+                  {activeTab === "channels" && (
+                    <div
+                      role="group"
+                      aria-label="Filter by visibility"
+                      className="inline-flex items-center gap-1 rounded-[3px] border border-arena-border bg-arena-surface p-1"
+                    >
+                      {(["all", "open", "closed", "private"] as const).map(
+                        (vis) => (
+                          <button
+                            key={vis}
+                            type="button"
+                            onClick={() => setVisibility(vis)}
+                            className={cn(
+                              "cursor-pointer whitespace-nowrap rounded-[2px] px-2.5 py-1 text-xs capitalize transition-colors",
+                              visibility === vis
+                                ? "border border-arena-border bg-arena-bg font-medium text-arena-fg"
+                                : "border border-transparent text-arena-fg-muted hover:text-arena-fg"
+                            )}
+                          >
+                            {vis}
+                          </button>
+                        )
+                      )}
+                    </div>
+                  )}
+
+                  {/* Origin Filter */}
+                  <div
+                    role="group"
+                    aria-label="Filter by origin"
+                    className="inline-flex items-center gap-1 rounded-[3px] border border-arena-border bg-arena-surface p-1"
+                  >
+                    {(
+                      [
+                        { id: "all", label: "All" },
+                        { id: "local", label: "Local" },
+                        { id: "arena_bridged", label: "Are.na" },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setOrigin(opt.id)}
+                        className={cn(
+                          "cursor-pointer whitespace-nowrap rounded-[2px] px-2.5 py-1 text-xs transition-colors",
+                          origin === opt.id
+                            ? "border border-arena-border bg-arena-bg font-medium text-arena-fg"
+                            : "border border-transparent text-arena-fg-muted hover:text-arena-fg"
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Body */}
+            {activeTab === "channels" ? (
+              <section aria-label="Profile channels" className="pt-8">
+                {data.channels.length === 0 ? (
+                  <div className="rounded-[3px] border border-arena-border bg-arena-surface px-6 py-12 text-center">
+                    <p className="text-sm text-arena-fg-secondary">
+                      No channels match these filters.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+                    {data.channels.map((channel) => (
+                      <Link
+                        key={channel.id}
+                        href={`/${channel.ownerUsername}/${channel.slug}`}
+                        className={cn(
+                          "group flex min-w-0 flex-col justify-between rounded-[3px] border bg-arena-bg p-5 transition-colors hover:bg-arena-surface",
+                          VISIBILITY_BORDER[channel.visibility]
+                        )}
+                      >
+                        <div className="min-w-0 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 text-xs text-arena-fg-muted">
+                            <span
+                              className={cn(
+                                "inline-flex items-center gap-1.5 capitalize",
+                                VISIBILITY_TEXT[channel.visibility]
+                              )}
+                            >
+                              <ArenaIcon
+                                name={VISIBILITY_ICON[channel.visibility]}
+                                size={12}
+                              />
+                              <span>{channel.visibility}</span>
+                            </span>
+                            <div className="flex shrink-0 items-center gap-2">
+                              {channel.arenaChannelId && (
+                                <span className="text-[11px] font-medium text-arena-fg">
+                                  ↗ Are.na
+                                </span>
+                              )}
+                              <span className="arena-mono-axis">
+                                {channel.blockCount}{" "}
+                                {channel.blockCount === 1 ? "block" : "blocks"}
+                              </span>
+                            </div>
+                          </div>
+
+                          <h2
+                            className={cn(
+                              "truncate text-lg font-medium tracking-tight",
+                              VISIBILITY_TEXT[channel.visibility]
+                            )}
+                          >
+                            {channel.title}
+                          </h2>
+
+                          {channel.descriptionMd && (
+                            <p className="arena-wrap-anywhere line-clamp-2 text-xs leading-relaxed text-arena-fg-muted">
+                              {channel.descriptionMd}
+                            </p>
+                          )}
+                        </div>
+
+                        {/* 4-slot preview strip */}
+                        <div className="mt-4 grid grid-cols-4 gap-2">
+                          {[0, 1, 2, 3].map((slot) => {
+                            const preview = channel.previewBlocks?.[slot];
+                            const thumbUrl = preview
+                              ? toMediaUrl(
+                                  preview.thumbFilePath || preview.localFilePath
+                                )
+                              : null;
+
+                            return (
+                              <div
+                                key={slot}
+                                className="flex aspect-square items-center justify-center overflow-hidden rounded-[2px] border border-arena-border bg-arena-surface"
+                              >
+                                {preview ? (
+                                  thumbUrl ? (
+                                    // eslint-disable-next-line @next/next/no-img-element
+                                    <img
+                                      src={thumbUrl}
+                                      alt={preview.title || preview.type}
+                                      referrerPolicy="no-referrer"
+                                      className="h-full w-full object-cover"
+                                    />
+                                  ) : (
+                                    <span className="line-clamp-3 p-1.5 text-[10px] leading-tight text-arena-fg-muted">
+                                      {preview.title ||
+                                        preview.contentMd ||
+                                        preview.type}
+                                    </span>
+                                  )
+                                ) : (
+                                  <span
+                                    aria-hidden="true"
+                                    className="text-arena-fg-subtle opacity-30"
+                                  >
+                                    ·
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </section>
+            ) : (
+              <section aria-label="Profile blocks" className="pt-8">
+                {data.blocks.length === 0 ? (
+                  <div className="rounded-[3px] border border-arena-border bg-arena-surface px-6 py-12 text-center">
+                    <p className="text-sm text-arena-fg-secondary">
+                      No blocks match these filters.
+                    </p>
+                    <Link
+                      href="/"
+                      className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-arena-fg hover:underline"
+                    >
+                      <span>Return to Feed</span>
+                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Link>
+                  </div>
+                ) : (
+                  <div className="arena-block-grid">
+                    {data.blocks.map((block) => (
+                      <BlockCard
+                        key={block.id}
+                        block={block}
+                        onOpen={(b) => openBlockModal(b.id, blockIds, reload)}
+                        onConnectionsChanged={reload}
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+          </>
+        )}
+      </main>
+
+      <NewChannelModal
+        open={newChannelOpen}
+        onClose={() => setNewChannelOpen(false)}
+        onCreated={handleChannelCreated}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,333 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * loc.al Design System — Grounded 1:1 in @aredotna/tokens (v1.0.2)
+ * Exact palette values verified from node_modules/@aredotna/tokens/dist/index.mjs:
+ *   COLORS.light, COLORS.dark, COLORS.dawn, COLORS.dusk
+ */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* @aredotna/tokens COLORS.light monochrome scale */
+  --arena-gray-0: #ffffff;
+  --arena-gray-1: #f7f7f7;
+  --arena-gray-2: #ededed;
+  --arena-gray-3: #dedede;
+  --arena-gray-4: #999999;
+  --arena-gray-5: #696969;
+  --arena-gray-6: #333333;
+  --arena-gray-7: #000000;
+
+  /* @aredotna/tokens COLORS.light chromatic & accent tokens */
+  --arena-red-1: #faf4f3;
+  --arena-red-2: #dfbebe;
+  --arena-red-3: #b93d3d;
+  --arena-green-1: #f4f8f3;
+  --arena-green-2: #b4d6b3;
+  --arena-green-3: #238020;
+  --arena-blue-1: #ebecf7;
+  --arena-blue-2: #3d46c2;
+  --arena-blue-3: #00075f;
+  --arena-alert: #e15100;
+  --arena-notification: #a87253;
+
+  /* @aredotna/tokens transparencies */
+  --arena-fg-shadow: rgba(0, 0, 0, 0.08);
+  --arena-fg-light: rgba(0, 0, 0, 0.6);
+  --arena-fg-heavy: rgba(0, 0, 0, 0.85);
+  --arena-bg-shadow: rgba(255, 255, 255, 0.08);
+  --arena-bg-light: rgba(247, 247, 247, 0.6);
+  --arena-bg-heavy: rgba(255, 255, 255, 0.95);
+
+  /* Semantic aliases (ALIASES) */
+  --arena-bg: var(--arena-gray-0);
+  --arena-surface: var(--arena-gray-1);
+  --arena-surface-subtle: var(--arena-gray-2);
+  --arena-border: var(--arena-gray-3);
+  --arena-border-strong: var(--arena-gray-4);
+  --arena-fg: var(--arena-gray-7);
+  --arena-fg-secondary: var(--arena-gray-6);
+  --arena-fg-muted: var(--arena-gray-5);
+  --arena-fg-subtle: var(--arena-gray-4);
+  --arena-focus: var(--arena-blue-2);
+
+  /* Semantic channel visibility tokens (open / closed / private) */
+  --arena-channel-open-bg: var(--arena-green-1);
+  --arena-channel-open-border: var(--arena-green-2);
+  --arena-channel-open-fg: var(--arena-green-3);
+
+  --arena-channel-closed-bg: var(--arena-gray-1);
+  --arena-channel-closed-border: var(--arena-gray-3);
+  --arena-channel-closed-fg: var(--arena-gray-6);
+
+  --arena-channel-private-bg: var(--arena-red-1);
+  --arena-channel-private-border: var(--arena-red-2);
+  --arena-channel-private-fg: var(--arena-red-3);
+
+  /* Spacing & geometry tokens (@aredotna/tokens SPACE / RADII) */
+  --arena-space-nudge: 2px;
+  --arena-space-1: 5px;
+  --arena-space-2: 10px;
+  --arena-space-3: 15px;
+  --arena-space-4: 20px;
+  --arena-space-5: 25px;
+  --arena-space-6: 35px;
+  --arena-space-7: 45px;
+  --arena-space-8: 65px;
+  --arena-radius-1: 3px;
+  --arena-shadow-1: 0px 0px 20px 0px var(--arena-fg-shadow);
+  --arena-blur-1: blur(15px);
+}
+
+.dark,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* @aredotna/tokens COLORS.dark monochrome scale */
+  --arena-gray-0: #000000;
+  --arena-gray-1: #1a1a1a;
+  --arena-gray-2: #333333;
+  --arena-gray-3: #4f4f4f;
+  --arena-gray-4: #696969;
+  --arena-gray-5: #b2b2b2;
+  --arena-gray-6: #e5e5e5;
+  --arena-gray-7: #ffffff;
+
+  /* @aredotna/tokens COLORS.dark chromatic & accent tokens */
+  --arena-red-1: #1a0404;
+  --arena-red-2: #412020;
+  --arena-red-3: #eb6864;
+  --arena-green-1: #121d12;
+  --arena-green-2: #2a4c29;
+  --arena-green-3: #98dc89;
+  --arena-blue-1: #191d52;
+  --arena-blue-2: #5e6dee;
+  --arena-blue-3: #e2dfe9;
+  --arena-alert: #ff7a30;
+  --arena-notification: #ac7556;
+
+  /* @aredotna/tokens COLORS.dark transparencies */
+  --arena-fg-shadow: rgba(255, 255, 255, 0.1);
+  --arena-fg-light: rgba(255, 255, 255, 0.8);
+  --arena-fg-heavy: rgba(255, 255, 255, 0.85);
+  --arena-bg-shadow: rgba(0, 0, 0, 0.1);
+  --arena-bg-light: rgba(26, 26, 26, 0.6);
+  --arena-bg-heavy: rgba(0, 0, 0, 0.95);
+}
+
+[data-theme="dawn"] {
+  color-scheme: light;
+
+  /* @aredotna/tokens COLORS.dawn warm paper scale */
+  --arena-gray-0: #f5f1f0;
+  --arena-gray-1: #eae6e5;
+  --arena-gray-2: #e0dbda;
+  --arena-gray-3: #cac5c4;
+  --arena-gray-4: #aaa4a3;
+  --arena-gray-5: #7f7977;
+  --arena-gray-6: #4a4240;
+  --arena-gray-7: #342c2a;
+
+  /* @aredotna/tokens COLORS.dawn chromatic & accent tokens */
+  --arena-red-1: #f3eaec;
+  --arena-red-2: #eaccdb;
+  --arena-red-3: #c95d9e;
+  --arena-green-1: #eaebe6;
+  --arena-green-2: #c0d5bc;
+  --arena-green-3: #238020;
+  --arena-blue-1: #e2dfe9;
+  --arena-blue-2: #8082c5;
+  --arena-blue-3: #00075f;
+  --arena-alert: #d6540b;
+  --arena-notification: #b47e5f;
+
+  /* @aredotna/tokens COLORS.dawn transparencies */
+  --arena-fg-shadow: rgba(0, 0, 0, 0.08);
+  --arena-fg-light: rgba(0, 0, 0, 0.6);
+  --arena-fg-heavy: rgba(0, 0, 0, 0.85);
+  --arena-bg-shadow: rgba(255, 255, 255, 0.08);
+  --arena-bg-light: #f5f1f099;
+  --arena-bg-heavy: #f5f1f0f2;
+}
+
+[data-theme="dusk"] {
+  color-scheme: dark;
+
+  /* @aredotna/tokens COLORS.dusk deep twilight scale */
+  --arena-gray-0: #16171e;
+  --arena-gray-1: #24222c;
+  --arena-gray-2: #342e38;
+  --arena-gray-3: #4f4756;
+  --arena-gray-4: #81738c;
+  --arena-gray-5: #a798b3;
+  --arena-gray-6: #d5cade;
+  --arena-gray-7: #e7dbf0;
+
+  /* @aredotna/tokens COLORS.dusk chromatic & accent tokens */
+  --arena-red-1: #1f1c25;
+  --arena-red-2: #432f41;
+  --arena-red-3: #cb76a9;
+  --arena-green-1: #121d12;
+  --arena-green-2: #2a4c29;
+  --arena-green-3: #98dc89;
+  --arena-blue-1: #191d52;
+  --arena-blue-2: #5e6dee;
+  --arena-blue-3: #c1c4ea;
+  --arena-alert: #ff7a30;
+  --arena-notification: #ac7556;
+
+  /* @aredotna/tokens COLORS.dusk transparencies */
+  --arena-fg-shadow: rgba(255, 255, 255, 0.1);
+  --arena-fg-light: rgba(255, 255, 255, 0.8);
+  --arena-fg-heavy: rgba(255, 255, 255, 0.85);
+  --arena-bg-shadow: rgba(0, 0, 0, 0.1);
+  --arena-bg-light: #342e3899;
+  --arena-bg-heavy: #16171ef2;
+}
+
+@theme inline {
+  --color-arena-bg: var(--arena-bg);
+  --color-arena-surface: var(--arena-surface);
+  --color-arena-surface-subtle: var(--arena-surface-subtle);
+  --color-arena-border: var(--arena-border);
+  --color-arena-border-strong: var(--arena-border-strong);
+  --color-arena-fg: var(--arena-fg);
+  --color-arena-fg-secondary: var(--arena-fg-secondary);
+  --color-arena-fg-muted: var(--arena-fg-muted);
+  --color-arena-fg-subtle: var(--arena-fg-subtle);
+  --color-arena-focus: var(--arena-focus);
+  --color-arena-alert: var(--arena-alert);
+  --color-arena-notification: var(--arena-notification);
+
+  --color-arena-open-bg: var(--arena-channel-open-bg);
+  --color-arena-open-border: var(--arena-channel-open-border);
+  --color-arena-open-fg: var(--arena-channel-open-fg);
+
+  --color-arena-closed-bg: var(--arena-channel-closed-bg);
+  --color-arena-closed-border: var(--arena-channel-closed-border);
+  --color-arena-closed-fg: var(--arena-channel-closed-fg);
+
+  --color-arena-private-bg: var(--arena-channel-private-bg);
+  --color-arena-private-border: var(--arena-channel-private-border);
+  --color-arena-private-fg: var(--arena-channel-private-fg);
+
+  --font-sans: var(--font-areal), Arial, Helvetica, sans-serif;
+  --font-mono: SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+}
+
+@layer base {
+  html {
+    background-color: var(--arena-bg);
+    color: var(--arena-fg);
+    font-family: var(--font-areal), Arial, Helvetica, sans-serif;
+    font-size: 16px;
+    overflow-x: clip;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    background-color: var(--arena-bg);
+    color: var(--arena-fg);
+    min-height: 100vh;
+    overflow-x: clip;
+  }
+
+  .dark body {
+    letter-spacing: 0.005em;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--arena-focus);
+    outline-offset: 2px;
+  }
+}
+
+@layer utilities {
+  /* 1px hairline border utilities */
+  .arena-hairline {
+    border: 1px solid var(--arena-border);
+  }
+
+  .arena-hairline-b {
+    border-bottom: 1px solid var(--arena-border);
+  }
+
+  .arena-hairline-t {
+    border-top: 1px solid var(--arena-border);
+  }
+
+  /* Safe long-text & raw URL wrapping for bios, descriptions, comments */
+  .arena-wrap-anywhere {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  /* Fluid 1:1 square Are.na block grid across mobile (360px), preview (640-960px), and desktop */
+  .arena-block-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+    gap: var(--arena-space-4);
+  }
+
+  @media (min-width: 1200px) {
+    .arena-block-grid {
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+      gap: var(--arena-space-5);
+    }
+  }
+
+  .arena-block-grid-compact {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 175px), 1fr));
+    gap: var(--arena-space-3);
+  }
+
+  @media (min-width: 1200px) {
+    .arena-block-grid-compact {
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 195px), 1fr));
+      gap: var(--arena-space-3);
+    }
+  }
+
+  .arena-block-cell {
+    position: relative;
+    aspect-ratio: 1 / 1;
+    border: 1px solid var(--arena-border);
+    background-color: var(--arena-bg);
+    border-radius: var(--arena-radius-1);
+    transition: border-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .arena-block-cell:hover {
+    border-color: var(--arena-border-strong);
+  }
+
+  /* Semantic channel visibility styling */
+  .arena-channel-open {
+    background-color: var(--arena-channel-open-bg);
+    border-color: var(--arena-channel-open-border);
+    color: var(--arena-channel-open-fg);
+  }
+
+  .arena-channel-closed {
+    background-color: var(--arena-channel-closed-bg);
+    border-color: var(--arena-channel-closed-border);
+    color: var(--arena-channel-closed-fg);
+  }
+
+  .arena-channel-private {
+    background-color: var(--arena-channel-private-bg);
+    border-color: var(--arena-channel-private-border);
+    color: var(--arena-channel-private-fg);
+  }
+
+  /* Areal Mono variable axis helper from @aredotna/tokens */
+  .arena-mono-axis {
+    font-family: var(--font-areal), SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-variation-settings: "MONO" 1;
+    font-variant-numeric: tabular-nums;
+  }
+}

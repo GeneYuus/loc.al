@@ -1,0 +1,2634 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { slugifyTitle } from "@/lib/api-helpers";
+import { DEFAULT_USER_PREFERENCES } from "@/lib/auth";
+import { getDemoArenaConnectionSummary } from "@/lib/demo-arena-cred";
+import {
+  DEMO_MAX_BLOCKS,
+  DEMO_MAX_CHANNELS,
+  DEMO_MAX_COMMENTS_PER_BLOCK,
+  getDemoBaseDir,
+  getDemoStorePath,
+} from "@/lib/demo-mode";
+import { groupFeedEntries, type RawFeedConnectionRow } from "@/lib/feed-grouping";
+import {
+  generateDiscoverySeed,
+  normalizeHalfLifeDays,
+  paginateRankedCandidates,
+  rankDiscoveryCandidates,
+  type DiscoveryRankCandidate,
+} from "@/lib/feed-ranker";
+import { storeMediaBuffer } from "@/lib/storage";
+import type { ChannelVisibility } from "@/lib/tokens";
+import type {
+  BlockConnectionBacklink,
+  BlockDetail,
+  BlockOrigin,
+  BlockSummary,
+  BlockType,
+  BridgeRemoteBlockPreview,
+  BridgeRemoteChannelPreview,
+  BridgeSyncMode,
+  ChannelDetail,
+  ChannelSortMode,
+  ChannelSummary,
+  CommentWithAuthor,
+  ConnectionWithBlock,
+  DiscoveryCacheStatsResponse,
+  DiscoveryFeedItem,
+  DiscoveryFeedResponse,
+  DiscoveryItemSource,
+  EphemeralDiscoverySource,
+  FeedResponse,
+  LinkedChannelSummary,
+  ProfileResponse,
+  SearchCommentResult,
+  SearchOriginFilter,
+  SearchResponse,
+  SearchTypeFilter,
+  SyncState,
+  UserPreferencesSummary,
+  UserSummary,
+} from "@/lib/types";
+
+interface DemoUserRecord {
+  id: string;
+  username: string;
+  fullName: string | null;
+  avatarPath: string | null;
+  isLocalOwner: boolean;
+  role: "admin" | "member";
+  createdAt: string;
+}
+
+interface DemoChannelRecord {
+  id: string;
+  ownerId: string;
+  slug: string;
+  title: string;
+  descriptionMd: string | null;
+  visibility: ChannelVisibility;
+  arenaChannelId?: number | null;
+  arenaSlug?: string | null;
+  bridgeSyncMode?: BridgeSyncMode;
+  lastSyncedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface DemoBlockRecord {
+  id: string;
+  authorId: string;
+  authorUsername?: string | null;
+  authorFullName?: string | null;
+  type: BlockType;
+  origin: BlockOrigin;
+  title: string | null;
+  descriptionMd: string | null;
+  contentMd: string | null;
+  sourceUrl: string | null;
+  embedHtml: string | null;
+  altText: string | null;
+  localFilePath: string | null;
+  thumbFilePath: string | null;
+  mimeType: string | null;
+  fileSizeBytes: number | null;
+  width: number | null;
+  height: number | null;
+  linkedChannelId: string | null;
+  arenaBlockId?: number | null;
+  arenaSourceUrl?: string | null;
+  syncState?: SyncState;
+  discoveryLastShownAt: string | null;
+  discoverySeenCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface DemoConnectionRecord {
+  id: string;
+  channelId: string;
+  blockId: string;
+  connectedById: string;
+  position: number;
+  isPinned: boolean;
+  connectedAt: string;
+}
+
+interface DemoCommentRecord {
+  id: string;
+  blockId: string;
+  authorId: string;
+  bodyMd: string;
+  createdAt: string;
+}
+
+interface DemoDiscoveryRecord {
+  id: string;
+  source: EphemeralDiscoverySource;
+  arenaBlockId: number | null;
+  type: BlockType;
+  title: string | null;
+  descriptionMd: string | null;
+  contentMd: string | null;
+  sourceUrl: string | null;
+  authorName: string | null;
+  authorSlug: string | null;
+  thumbPath: string | null;
+  remoteThumbUrl: string | null;
+  thumbSizeBytes: number;
+  connectionsCount: number;
+  publishedAt: string;
+  lastShownAt: string | null;
+  seenCount: number;
+}
+
+interface DemoStoreData {
+  version: 1;
+  user: DemoUserRecord;
+  preferences: UserPreferencesSummary;
+  channels: DemoChannelRecord[];
+  blocks: DemoBlockRecord[];
+  connections: DemoConnectionRecord[];
+  comments: DemoCommentRecord[];
+  discoveryItems: DemoDiscoveryRecord[];
+}
+
+const DEMO_OWNER_ID = "00000000-0000-4000-8000-000000000001";
+
+const globalForDemo = globalThis as unknown as {
+  __localDemoStoreCache?: { storePath: string; data: DemoStoreData };
+  __localDemoInitPromise?: Promise<DemoStoreData> | null;
+  __localDemoWriteQueue?: Promise<void>;
+};
+
+function makeSpecimenSvg(options: {
+  label: string;
+  code: string;
+  bg: string;
+  fg: string;
+  accent: string;
+  variant: "grid" | "card" | "type" | "waves" | "colonnade" | "link" | "media";
+}): string {
+  const { label, code, bg, fg, accent, variant } = options;
+  let artwork = "";
+
+  if (variant === "grid") {
+    artwork = `
+      <rect x="96" y="96" width="608" height="608" fill="none" stroke="${fg}" stroke-width="2"/>
+      <line x1="298" y1="96" x2="298" y2="704" stroke="${fg}" stroke-width="1.5"/>
+      <line x1="502" y1="96" x2="502" y2="704" stroke="${fg}" stroke-width="1.5"/>
+      <line x1="96" y1="298" x2="704" y2="298" stroke="${fg}" stroke-width="1.5"/>
+      <line x1="96" y1="502" x2="704" y2="502" stroke="${fg}" stroke-width="1.5"/>
+      <rect x="96" y="96" width="202" height="202" fill="${fg}"/>
+      <rect x="298" y="298" width="204" height="204" fill="${accent}"/>
+      <rect x="502" y="502" width="202" height="202" fill="${fg}" fill-opacity="0.12"/>
+      <circle cx="603" cy="197" r="56" fill="none" stroke="${fg}" stroke-width="2"/>
+    `;
+  } else if (variant === "card") {
+    artwork = `
+      <rect x="88" y="136" width="624" height="528" fill="#ffffff" stroke="${fg}" stroke-width="2"/>
+      <line x1="88" y1="216" x2="712" y2="216" stroke="${fg}" stroke-width="1.5"/>
+      <line x1="88" y1="286" x2="712" y2="286" stroke="${fg}" stroke-width="1" stroke-opacity="0.3"/>
+      <line x1="88" y1="356" x2="712" y2="356" stroke="${fg}" stroke-width="1" stroke-opacity="0.3"/>
+      <line x1="88" y1="426" x2="712" y2="426" stroke="${fg}" stroke-width="1" stroke-opacity="0.3"/>
+      <line x1="88" y1="496" x2="712" y2="496" stroke="${fg}" stroke-width="1" stroke-opacity="0.3"/>
+      <line x1="88" y1="566" x2="712" y2="566" stroke="${fg}" stroke-width="1" stroke-opacity="0.3"/>
+      <line x1="214" y1="136" x2="214" y2="664" stroke="${accent}" stroke-width="2"/>
+      <circle cx="151" cy="176" r="14" fill="${accent}"/>
+      <rect x="244" y="246" width="290" height="14" fill="${fg}"/>
+      <rect x="244" y="316" width="410" height="10" fill="${fg}" fill-opacity="0.45"/>
+      <rect x="244" y="386" width="356" height="10" fill="${fg}" fill-opacity="0.45"/>
+      <rect x="244" y="456" width="220" height="10" fill="${fg}" fill-opacity="0.35"/>
+    `;
+  } else if (variant === "type") {
+    artwork = `
+      <line x1="80" y1="180" x2="720" y2="180" stroke="${accent}" stroke-width="1.5" stroke-dasharray="6 6"/>
+      <line x1="80" y1="530" x2="720" y2="530" stroke="${fg}" stroke-width="2"/>
+      <line x1="80" y1="600" x2="720" y2="600" stroke="${fg}" stroke-width="1" stroke-opacity="0.35"/>
+      <text x="108" y="530" font-family="Helvetica, Arial, sans-serif" font-size="356" font-weight="700" letter-spacing="-14" fill="${fg}">Aa</text>
+      <rect x="576" y="180" width="144" height="350" fill="none" stroke="${fg}" stroke-width="1.5"/>
+      <line x1="576" y1="355" x2="720" y2="355" stroke="${fg}" stroke-width="1.5"/>
+    `;
+  } else if (variant === "waves") {
+    artwork = `
+      <circle cx="400" cy="400" r="280" fill="none" stroke="${fg}" stroke-width="1.5"/>
+      <circle cx="400" cy="400" r="224" fill="none" stroke="${fg}" stroke-width="1.5" stroke-opacity="0.8"/>
+      <circle cx="400" cy="400" r="168" fill="none" stroke="${accent}" stroke-width="2"/>
+      <circle cx="400" cy="400" r="112" fill="none" stroke="${fg}" stroke-width="1.5" stroke-opacity="0.65"/>
+      <circle cx="400" cy="400" r="56" fill="${fg}"/>
+      <line x1="80" y1="400" x2="720" y2="400" stroke="${fg}" stroke-width="1" stroke-opacity="0.4"/>
+      <line x1="400" y1="80" x2="400" y2="720" stroke="${fg}" stroke-width="1" stroke-opacity="0.4"/>
+    `;
+  } else if (variant === "colonnade") {
+    artwork = `
+      <rect x="88" y="128" width="624" height="54" fill="${fg}"/>
+      <rect x="88" y="618" width="624" height="54" fill="${fg}"/>
+      <rect x="116" y="182" width="64" height="436" fill="${fg}" fill-opacity="0.9"/>
+      <rect x="242" y="182" width="64" height="436" fill="${fg}" fill-opacity="0.72"/>
+      <rect x="368" y="182" width="64" height="436" fill="${accent}"/>
+      <rect x="494" y="182" width="64" height="436" fill="${fg}" fill-opacity="0.54"/>
+      <rect x="620" y="182" width="64" height="436" fill="${fg}" fill-opacity="0.36"/>
+    `;
+  } else if (variant === "media") {
+    artwork = `
+      <rect x="88" y="160" width="624" height="416" fill="${fg}"/>
+      <polygon points="356,296 356,440 482,368" fill="${bg}"/>
+      <line x1="88" y1="628" x2="712" y2="628" stroke="${fg}" stroke-width="2"/>
+      <rect x="88" y="618" width="240" height="20" fill="${accent}"/>
+    `;
+  } else {
+    artwork = `
+      <rect x="96" y="120" width="608" height="520" fill="#ffffff" stroke="${fg}" stroke-width="2"/>
+      <rect x="96" y="120" width="608" height="44" fill="${fg}"/>
+      <circle cx="124" cy="142" r="6" fill="${bg}"/>
+      <circle cx="148" cy="142" r="6" fill="${bg}" fill-opacity="0.6"/>
+      <circle cx="172" cy="142" r="6" fill="${bg}" fill-opacity="0.3"/>
+      <rect x="136" y="216" width="320" height="24" fill="${fg}"/>
+      <rect x="136" y="264" width="510" height="12" fill="${fg}" fill-opacity="0.35"/>
+      <rect x="136" y="294" width="470" height="12" fill="${fg}" fill-opacity="0.35"/>
+      <rect x="136" y="352" width="220" height="216" fill="${accent}" fill-opacity="0.22" stroke="${accent}" stroke-width="2"/>
+      <rect x="386" y="352" width="268" height="100" fill="${fg}" fill-opacity="0.1"/>
+      <rect x="386" y="468" width="268" height="100" fill="${fg}" fill-opacity="0.06"/>
+    `;
+  }
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" width="800" height="800">
+  <rect width="800" height="800" fill="${bg}"/>
+  ${artwork}
+  <text x="88" y="756" font-family="monospace" font-size="22" fill="${fg}" fill-opacity="0.72">${code}</text>
+  <text x="712" y="756" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="22" font-weight="600" fill="${fg}">${label}</text>
+</svg>`;
+}
+
+async function writeStoreAtomically(storePath: string, data: DemoStoreData): Promise<void> {
+  await fs.mkdir(path.dirname(storePath), { recursive: true });
+  const tempPath = `${storePath}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
+  const serialized = JSON.stringify(data, null, 2);
+  try {
+    await fs.writeFile(tempPath, serialized, "utf8");
+    await fs.rename(tempPath, storePath);
+  } catch (err) {
+    await fs.unlink(tempPath).catch(() => undefined);
+    throw err;
+  }
+}
+
+async function persistDemoStore(data: DemoStoreData): Promise<void> {
+  const storePath = getDemoStorePath();
+  globalForDemo.__localDemoStoreCache = { storePath, data };
+
+  const previous = globalForDemo.__localDemoWriteQueue ?? Promise.resolve();
+  const nextWrite = previous
+    .catch(() => undefined)
+    .then(() => writeStoreAtomically(storePath, data));
+  globalForDemo.__localDemoWriteQueue = nextWrite;
+  await nextWrite;
+}
+
+async function createSeedDemoStore(): Promise<DemoStoreData> {
+  const now = Date.now();
+  const hoursAgo = (h: number) => new Date(now - h * 3_600_000).toISOString();
+
+  // Store lightweight SVG & Markdown archival specimens in the demo media directory
+  const [
+    imgGrid,
+    imgCard,
+    imgType,
+    imgWaves,
+    imgColonnade,
+    imgLinkArena,
+    imgLinkLocalFirst,
+    imgMediaPreview,
+    attachmentDoc,
+  ] = await Promise.all([
+    storeMediaBuffer(
+      Buffer.from(
+        makeSpecimenSvg({
+          label: "MONOLITH GRID 01",
+          code: "SPEC-001 · 3×3",
+          bg: "#F6F5F1",
+          fg: "#181818",
+          accent: "#2BA425",
+          variant: "grid",
+        }),
+        "utf8"
+      ),
+      { originalFilename: "monolith-grid-01.svg" }
+    ),
+    storeMediaBuffer(
+      Buffer.from(
+        makeSpecimenSvg({
+          label: "INDEX CARD NO. 42",
+          code: "CAT-042 · ARCHIVE",
+          bg: "#EFECE4",
+          fg: "#202020",
+          accent: "#D94E2A",
+          variant: "card",
+        }),
+        "utf8"
+      ),
+      { originalFilename: "index-card-42.svg" }
+    ),
+    storeMediaBuffer(
+      Buffer.from(
+        makeSpecimenSvg({
+          label: "SWISS PROPORTION",
+          code: "TYPE-018 · GROTESK",
+          bg: "#FAFAFA",
+          fg: "#141414",
+          accent: "#2563EB",
+          variant: "type",
+        }),
+        "utf8"
+      ),
+      { originalFilename: "swiss-proportion.svg" }
+    ),
+    storeMediaBuffer(
+      Buffer.from(
+        makeSpecimenSvg({
+          label: "ACOUSTIC HORIZON",
+          code: "FREQ-009 · CONC",
+          bg: "#F3F4F2",
+          fg: "#1B1B1B",
+          accent: "#2BA425",
+          variant: "waves",
+        }),
+        "utf8"
+      ),
+      { originalFilename: "acoustic-horizon.svg" }
+    ),
+    storeMediaBuffer(
+      Buffer.from(
+        makeSpecimenSvg({
+          label: "PAVILION ELEVATION",
+          code: "ARCH-104 · CONCRETE",
+          bg: "#EAE8E2",
+          fg: "#191919",
+          accent: "#B45309",
+          variant: "colonnade",
+        }),
+        "utf8"
+      ),
+      { originalFilename: "pavilion-elevation.svg" }
+    ),
+    storeMediaBuffer(
+      Buffer.from(
+        makeSpecimenSvg({
+          label: "ARE.NA · VISUAL INDEX",
+          code: "REF-WEB · 01",
+          bg: "#F7F7F5",
+          fg: "#171717",
+          accent: "#2BA425",
+          variant: "link",
+        }),
+        "utf8"
+      ),
+      { originalFilename: "link-arena-about.svg" }
+    ),
+    storeMediaBuffer(
+      Buffer.from(
+        makeSpecimenSvg({
+          label: "LOCAL-FIRST ESSAY",
+          code: "REF-WEB · 02",
+          bg: "#F4F5F7",
+          fg: "#18181B",
+          accent: "#0F766E",
+          variant: "link",
+        }),
+        "utf8"
+      ),
+      { originalFilename: "link-local-first.svg" }
+    ),
+    storeMediaBuffer(
+      Buffer.from(
+        makeSpecimenSvg({
+          label: "AMBIENT STUDY 04",
+          code: "MEDIA · 04:12",
+          bg: "#F2F1EE",
+          fg: "#161616",
+          accent: "#2BA425",
+          variant: "media",
+        }),
+        "utf8"
+      ),
+      { originalFilename: "ambient-study-04.svg" }
+    ),
+    storeMediaBuffer(
+      Buffer.from(
+        [
+          "# Archival Grid Field Manual (Demo Specimen)",
+          "",
+          "- Grid module: 1:1 square cards, 1px hairline borders, generous paper margins.",
+          "- Storage model: SHA-256 content-addressed files under `sha256/<prefix>/<hash>.<ext>`.",
+          "- Preview fallback: Stored automatically in `.loc-al-demo/media` until `MEDIA_ROOT` is mounted in Docker.",
+          "",
+          "## Recommended Channel Taxonomy",
+          "1. Open channels for living visual research.",
+          "2. Closed channels for finished monographs and references.",
+          "3. Nested channels-inside-channels to connect parallel threads.",
+          "",
+        ].join("\n"),
+        "utf8"
+      ),
+      { originalFilename: "archival-grid-field-manual.md" }
+    ),
+  ]);
+
+  const chGridsId = "10000000-0000-4000-8000-000000000001";
+  const chPrintedId = "10000000-0000-4000-8000-000000000002";
+  const chAmbientId = "10000000-0000-4000-8000-000000000003";
+  const chQuietToolsId = "10000000-0000-4000-8000-000000000004";
+
+  const channels: DemoChannelRecord[] = [
+    {
+      id: chGridsId,
+      ownerId: DEMO_OWNER_ID,
+      slug: "brutalist-archival-grids",
+      title: "Brutalist & Archival Grids",
+      descriptionMd:
+        "Concrete proportions, Swiss baseline grids, and quiet typographic architecture. (Preview demo channel)",
+      visibility: "open",
+      createdAt: hoursAgo(96),
+      updatedAt: hoursAgo(1),
+    },
+    {
+      id: chPrintedId,
+      ownerId: DEMO_OWNER_ID,
+      slug: "printed-matter-specimens",
+      title: "Printed Matter & Type Specimens",
+      descriptionMd:
+        "Catalog cards, colophons, layout measurements, and archival print production notes.",
+      visibility: "closed",
+      createdAt: hoursAgo(72),
+      updatedAt: hoursAgo(3),
+    },
+    {
+      id: chAmbientId,
+      ownerId: DEMO_OWNER_ID,
+      slug: "ambient-systems-reading",
+      title: "Ambient Systems & Reading Room",
+      descriptionMd:
+        "Essays, field notes, and calm tools for self-hosted visual research.",
+      visibility: "open",
+      createdAt: hoursAgo(48),
+      updatedAt: hoursAgo(2),
+    },
+    {
+      id: chQuietToolsId,
+      ownerId: DEMO_OWNER_ID,
+      slug: "quiet-tools-index",
+      title: "Quiet Tools Index",
+      descriptionMd:
+        "Nested sub-channel linked inside Brutalist & Archival Grids to demonstrate channels-inside-channels.",
+      visibility: "open",
+      createdAt: hoursAgo(36),
+      updatedAt: hoursAgo(4),
+    },
+  ];
+
+  const b1 = "20000000-0000-4000-8000-000000000001";
+  const b2 = "20000000-0000-4000-8000-000000000002";
+  const b3 = "20000000-0000-4000-8000-000000000003";
+  const b4 = "20000000-0000-4000-8000-000000000004";
+  const b5 = "20000000-0000-4000-8000-000000000005";
+  const b6 = "20000000-0000-4000-8000-000000000006";
+  const b7 = "20000000-0000-4000-8000-000000000007";
+  const b8 = "20000000-0000-4000-8000-000000000008";
+  const b9 = "20000000-0000-4000-8000-000000000009";
+  const b10 = "20000000-0000-4000-8000-000000000010";
+  const b11 = "20000000-0000-4000-8000-000000000011";
+  const b12 = "20000000-0000-4000-8000-000000000012";
+  const b13 = "20000000-0000-4000-8000-000000000013";
+
+  const blocks: DemoBlockRecord[] = [
+    {
+      id: b1,
+      authorId: DEMO_OWNER_ID,
+      type: "Image",
+      origin: "local",
+      title: "Monolith Grid Study 01",
+      descriptionMd:
+        "Three-by-three modular proportion study stored in the local content-addressed demo directory.",
+      contentMd: null,
+      sourceUrl: null,
+      embedHtml: null,
+      altText: "Monolith Grid Study 01 architectural grid specimen",
+      localFilePath: imgGrid.localFilePath,
+      thumbFilePath: imgGrid.thumbFilePath,
+      mimeType: imgGrid.mimeType,
+      fileSizeBytes: imgGrid.fileSizeBytes,
+      width: imgGrid.width,
+      height: imgGrid.height,
+      linkedChannelId: null,
+      discoveryLastShownAt: null,
+      discoverySeenCount: 0,
+      createdAt: hoursAgo(12),
+      updatedAt: hoursAgo(12),
+    },
+    {
+      id: b2,
+      authorId: DEMO_OWNER_ID,
+      type: "Image",
+      origin: "local",
+      title: "Modular Index Card No. 42",
+      descriptionMd:
+        "Ruled library index card layout with red margin axis and catalog numbering.",
+      contentMd: null,
+      sourceUrl: null,
+      embedHtml: null,
+      altText: "Modular Index Card No. 42 specimen",
+      localFilePath: imgCard.localFilePath,
+      thumbFilePath: imgCard.thumbFilePath,
+      mimeType: imgCard.mimeType,
+      fileSizeBytes: imgCard.fileSizeBytes,
+      width: imgCard.width,
+      height: imgCard.height,
+      linkedChannelId: null,
+      discoveryLastShownAt: null,
+      discoverySeenCount: 0,
+      createdAt: hoursAgo(14),
+      updatedAt: hoursAgo(14),
+    },
+    {
+      id: b3,
+      authorId: DEMO_OWNER_ID,
+      type: "Image",
+      origin: "local",
+      title: "Typographic Proportion Specimen",
+      descriptionMd:
+        "Cap-height, baseline, and geometric proportion study inspired by mid-century Swiss type books.",
+      contentMd: null,
+      sourceUrl: null,
+      embedHtml: null,
+      altText: "Swiss typographic proportion specimen Aa",
+      localFilePath: imgType.localFilePath,
+      thumbFilePath: imgType.thumbFilePath,
+      mimeType: imgType.mimeType,
+      fileSizeBytes: imgType.fileSizeBytes,
+      width: imgType.width,
+      height: imgType.height,
+      linkedChannelId: null,
+      discoveryLastShownAt: null,
+      discoverySeenCount: 0,
+      createdAt: hoursAgo(16),
+      updatedAt: hoursAgo(16),
+    },
+    {
+      id: b4,
+      authorId: DEMO_OWNER_ID,
+      type: "Image",
+      origin: "local",
+      title: "Acoustic Horizon Diagram",
+      descriptionMd:
+        "Concentric harmonic rings mapped onto orthogonal archival crosshairs.",
+      contentMd: null,
+      sourceUrl: null,
+      embedHtml: null,
+      altText: "Acoustic Horizon concentric circle diagram",
+      localFilePath: imgWaves.localFilePath,
+      thumbFilePath: imgWaves.thumbFilePath,
+      mimeType: imgWaves.mimeType,
+      fileSizeBytes: imgWaves.fileSizeBytes,
+      width: imgWaves.width,
+      height: imgWaves.height,
+      linkedChannelId: null,
+      discoveryLastShownAt: null,
+      discoverySeenCount: 0,
+      createdAt: hoursAgo(18),
+      updatedAt: hoursAgo(18),
+    },
+    {
+      id: b5,
+      authorId: DEMO_OWNER_ID,
+      type: "Image",
+      origin: "local",
+      title: "Pavilion Elevation Study",
+      descriptionMd:
+        "Shadow rhythm across five structural concrete piers in late afternoon light.",
+      contentMd: null,
+      sourceUrl: null,
+      embedHtml: null,
+      altText: "Pavilion colonnade elevation drawing",
+      localFilePath: imgColonnade.localFilePath,
+      thumbFilePath: imgColonnade.thumbFilePath,
+      mimeType: imgColonnade.mimeType,
+      fileSizeBytes: imgColonnade.fileSizeBytes,
+      width: imgColonnade.width,
+      height: imgColonnade.height,
+      linkedChannelId: null,
+      discoveryLastShownAt: null,
+      discoverySeenCount: 0,
+      createdAt: hoursAgo(22),
+      updatedAt: hoursAgo(22),
+    },
+    {
+      id: b6,
+      authorId: DEMO_OWNER_ID,
+      type: "Text",
+      origin: "local",
+      title: "On Quiet Archiving",
+      descriptionMd: "Working principle for visual research collections.",
+      contentMd:
+        "A good archive stays quiet until you ask it a question.\n\nInstead of chasing feeds, connect one image, one sentence, and one reference into a channel. Meaning emerges from proximity—two fragments placed side by side on a clean grid.",
+      sourceUrl: null,
+      embedHtml: null,
+      altText: null,
+      localFilePath: null,
+      thumbFilePath: null,
+      mimeType: "text/markdown",
+      fileSizeBytes: null,
+      width: null,
+      height: null,
+      linkedChannelId: null,
+      discoveryLastShownAt: null,
+      discoverySeenCount: 0,
+      createdAt: hoursAgo(9),
+      updatedAt: hoursAgo(9),
+    },
+    {
+      id: b7,
+      authorId: DEMO_OWNER_ID,
+      type: "Text",
+      origin: "local",
+      title: "Colophon & Paper Notes",
+      descriptionMd: "Print specification reference.",
+      contentMd:
+        "Paper: 120gsm uncoated natural white.\nRules: 0.5pt hairline dividers, zero drop shadows.\nMargins: asymmetric inner gutter for marginalia and backlinks.",
+      sourceUrl: null,
+      embedHtml: null,
+      altText: null,
+      localFilePath: null,
+      thumbFilePath: null,
+      mimeType: "text/markdown",
+      fileSizeBytes: null,
+      width: null,
+      height: null,
+      linkedChannelId: null,
+      discoveryLastShownAt: null,
+      discoverySeenCount: 0,
+      createdAt: hoursAgo(20),
+      updatedAt: hoursAgo(20),
+    },
+    {
+      id: b8,
+      authorId: DEMO_OWNER_ID,
+      type: "Text",
+      origin: "local",
+      title: "Local-First Vault Principles",
+      descriptionMd: "How loc.al stores media once Docker volumes are attached.",
+      contentMd:
+        "1. Every uploaded or mirrored asset is hashed with SHA-256 and stored immutably on disk.\n2. Preview mode uses `.loc-al-demo/` automatically so you can browse and test before pointing Docker at your real `/data/media` directory.\n3. Once PostgreSQL and `MEDIA_ROOT` are configured in Docker Compose, the real vault takes over seamlessly.",
+      sourceUrl: null,
+      embedHtml: null,
+      altText: null,
+      localFilePath: null,
+      thumbFilePath: null,
+      mimeType: "text/markdown",
+      fileSizeBytes: null,
+      width: null,
+      height: null,
+      linkedChannelId: null,
+      discoveryLastShownAt: null,
+      discoverySeenCount: 0,
+      createdAt: hoursAgo(5),
+      updatedAt: hoursAgo(5),
+    },
+    {
+      id: b9,
+      authorId: DEMO_OWNER_ID,
+      type: "Link",
+      origin: "local",
+      title: "Are.na — Connected Research & Visual Indexing",
+      descriptionMd:
+        "Reference model for calm, ad-free collaborative channels and blocks.",
+      contentMd: null,
+      sourceUrl: "https://www.are.na/about",
+      embedHtml: null,
+      altText: "Preview card for Are.na about page",
+      localFilePath: imgLinkArena.localFilePath,
+      thumbFilePath: imgLinkArena.thumbFilePath,
+      mimeType: imgLinkArena.mimeType,
+      fileSizeBytes: imgLinkArena.fileSizeBytes,
+      width: imgLinkArena.width,
+      height: imgLinkArena.height,
+      linkedChannelId: null,
+      discoveryLastShownAt: null,
+      discoverySeenCount: 0,
+      createdAt: hoursAgo(11),
+      updatedAt: hoursAgo(11),
+    },
+    {
+      id: b10,
+      authorId: DEMO_OWNER_ID,
+      type: "Link",
+      origin: "local",
+      title: "Local-First Software: You Own Your Data",
+      descriptionMd:
+        "Ink & Switch essay on durable user-owned data and resilient offline tools.",
+      contentMd: null,
+      sourceUrl: "https://www.inkandswitch.com/local-first/",
+      embedHtml: null,
+      altText: "Preview card for Local-First Software essay",
+      localFilePath: imgLinkLocalFirst.localFilePath,
+      thumbFilePath: imgLinkLocalFirst.thumbFilePath,
+      mimeType: imgLinkLocalFirst.mimeType,
+      fileSizeBytes: imgLinkLocalFirst.fileSizeBytes,
+      width: imgLinkLocalFirst.width,
+      height: imgLinkLocalFirst.height,
+      linkedChannelId: null,
+      discoveryLastShownAt: null,
+      discoverySeenCount: 0,
+      createdAt: hoursAgo(15),
+      updatedAt: hoursAgo(15),
+    },
+    {
+      id: b11,
+      authorId: DEMO_OWNER_ID,
+      type: "Attachment",
+      origin: "local",
+      title: "archival-grid-field-manual.md",
+      descriptionMd:
+        "Downloadable Markdown field manual served straight from the demo media directory.",
+      contentMd: null,
+      sourceUrl: null,
+      embedHtml: null,
+      altText: null,
+      localFilePath: attachmentDoc.localFilePath,
+      thumbFilePath: null,
+      mimeType: attachmentDoc.mimeType,
+      fileSizeBytes: attachmentDoc.fileSizeBytes,
+      width: null,
+      height: null,
+      linkedChannelId: null,
+      discoveryLastShownAt: null,
+      discoverySeenCount: 0,
+      createdAt: hoursAgo(10),
+      updatedAt: hoursAgo(10),
+    },
+    {
+      id: b12,
+      authorId: DEMO_OWNER_ID,
+      type: "Media",
+      origin: "local",
+      title: "Ambient Grid Study 04 (Media Block)",
+      descriptionMd:
+        "Media / embed block preview demonstrating non-blocking local poster frames in preview mode.",
+      contentMd: null,
+      sourceUrl: "https://vimeo.com/channels/staffpicks",
+      embedHtml: null,
+      altText: "Ambient Study 04 media poster frame",
+      localFilePath: imgMediaPreview.localFilePath,
+      thumbFilePath: imgMediaPreview.thumbFilePath,
+      mimeType: imgMediaPreview.mimeType,
+      fileSizeBytes: imgMediaPreview.fileSizeBytes,
+      width: imgMediaPreview.width,
+      height: imgMediaPreview.height,
+      linkedChannelId: null,
+      discoveryLastShownAt: null,
+      discoverySeenCount: 0,
+      createdAt: hoursAgo(7),
+      updatedAt: hoursAgo(7),
+    },
+    {
+      id: b13,
+      authorId: DEMO_OWNER_ID,
+      type: "Channel",
+      origin: "local",
+      title: "Quiet Tools Index",
+      descriptionMd: "Nested channel block pointing to Quiet Tools Index.",
+      contentMd: null,
+      sourceUrl: null,
+      embedHtml: null,
+      altText: null,
+      localFilePath: null,
+      thumbFilePath: null,
+      mimeType: null,
+      fileSizeBytes: null,
+      width: null,
+      height: null,
+      linkedChannelId: chQuietToolsId,
+      discoveryLastShownAt: null,
+      discoverySeenCount: 0,
+      createdAt: hoursAgo(6),
+      updatedAt: hoursAgo(6),
+    },
+  ];
+
+  const connections: DemoConnectionRecord[] = [
+    // Brutalist & Archival Grids
+    {
+      id: "30000000-0000-4000-8000-000000000001",
+      channelId: chGridsId,
+      blockId: b1,
+      connectedById: DEMO_OWNER_ID,
+      position: 0,
+      isPinned: true,
+      connectedAt: hoursAgo(1),
+    },
+    {
+      id: "30000000-0000-4000-8000-000000000002",
+      channelId: chGridsId,
+      blockId: b5,
+      connectedById: DEMO_OWNER_ID,
+      position: 1,
+      isPinned: false,
+      connectedAt: hoursAgo(1.2),
+    },
+    {
+      id: "30000000-0000-4000-8000-000000000003",
+      channelId: chGridsId,
+      blockId: b2,
+      connectedById: DEMO_OWNER_ID,
+      position: 2,
+      isPinned: false,
+      connectedAt: hoursAgo(1.4),
+    },
+    {
+      id: "30000000-0000-4000-8000-000000000004",
+      channelId: chGridsId,
+      blockId: b6,
+      connectedById: DEMO_OWNER_ID,
+      position: 3,
+      isPinned: false,
+      connectedAt: hoursAgo(1.6),
+    },
+    {
+      id: "30000000-0000-4000-8000-000000000005",
+      channelId: chGridsId,
+      blockId: b13,
+      connectedById: DEMO_OWNER_ID,
+      position: 4,
+      isPinned: false,
+      connectedAt: hoursAgo(1.8),
+    },
+    {
+      id: "30000000-0000-4000-8000-000000000006",
+      channelId: chGridsId,
+      blockId: b3,
+      connectedById: DEMO_OWNER_ID,
+      position: 5,
+      isPinned: false,
+      connectedAt: hoursAgo(2),
+    },
+
+    // Printed Matter & Type Specimens
+    {
+      id: "30000000-0000-4000-8000-000000000007",
+      channelId: chPrintedId,
+      blockId: b3,
+      connectedById: DEMO_OWNER_ID,
+      position: 0,
+      isPinned: true,
+      connectedAt: hoursAgo(3),
+    },
+    {
+      id: "30000000-0000-4000-8000-000000000008",
+      channelId: chPrintedId,
+      blockId: b2,
+      connectedById: DEMO_OWNER_ID,
+      position: 1,
+      isPinned: false,
+      connectedAt: hoursAgo(3.2),
+    },
+    {
+      id: "30000000-0000-4000-8000-000000000009",
+      channelId: chPrintedId,
+      blockId: b11,
+      connectedById: DEMO_OWNER_ID,
+      position: 2,
+      isPinned: false,
+      connectedAt: hoursAgo(3.4),
+    },
+    {
+      id: "30000000-0000-4000-8000-000000000010",
+      channelId: chPrintedId,
+      blockId: b7,
+      connectedById: DEMO_OWNER_ID,
+      position: 3,
+      isPinned: false,
+      connectedAt: hoursAgo(3.6),
+    },
+
+    // Ambient Systems & Reading Room
+    {
+      id: "30000000-0000-4000-8000-000000000011",
+      channelId: chAmbientId,
+      blockId: b8,
+      connectedById: DEMO_OWNER_ID,
+      position: 0,
+      isPinned: false,
+      connectedAt: hoursAgo(2.1),
+    },
+    {
+      id: "30000000-0000-4000-8000-000000000012",
+      channelId: chAmbientId,
+      blockId: b12,
+      connectedById: DEMO_OWNER_ID,
+      position: 1,
+      isPinned: false,
+      connectedAt: hoursAgo(2.3),
+    },
+    {
+      id: "30000000-0000-4000-8000-000000000013",
+      channelId: chAmbientId,
+      blockId: b10,
+      connectedById: DEMO_OWNER_ID,
+      position: 2,
+      isPinned: false,
+      connectedAt: hoursAgo(2.5),
+    },
+    {
+      id: "30000000-0000-4000-8000-000000000014",
+      channelId: chAmbientId,
+      blockId: b4,
+      connectedById: DEMO_OWNER_ID,
+      position: 3,
+      isPinned: false,
+      connectedAt: hoursAgo(2.7),
+    },
+
+    // Quiet Tools Index (nested channel)
+    {
+      id: "30000000-0000-4000-8000-000000000015",
+      channelId: chQuietToolsId,
+      blockId: b9,
+      connectedById: DEMO_OWNER_ID,
+      position: 0,
+      isPinned: false,
+      connectedAt: hoursAgo(4),
+    },
+    {
+      id: "30000000-0000-4000-8000-000000000016",
+      channelId: chQuietToolsId,
+      blockId: b8,
+      connectedById: DEMO_OWNER_ID,
+      position: 1,
+      isPinned: false,
+      connectedAt: hoursAgo(4.2),
+    },
+    {
+      id: "30000000-0000-4000-8000-000000000017",
+      channelId: chQuietToolsId,
+      blockId: b10,
+      connectedById: DEMO_OWNER_ID,
+      position: 2,
+      isPinned: false,
+      connectedAt: hoursAgo(4.4),
+    },
+  ];
+
+  const comments: DemoCommentRecord[] = [
+    {
+      id: "40000000-0000-4000-8000-000000000001",
+      blockId: b1,
+      authorId: DEMO_OWNER_ID,
+      bodyMd:
+        "Good reference for balanced 3×3 square proportions with a single accent square.",
+      createdAt: hoursAgo(0.8),
+    },
+    {
+      id: "40000000-0000-4000-8000-000000000002",
+      blockId: b3,
+      authorId: DEMO_OWNER_ID,
+      bodyMd:
+        "Connected to both Brutalist & Archival Grids and Printed Matter to compare type rhythm against concrete elevation ratios.",
+      createdAt: hoursAgo(2.2),
+    },
+    {
+      id: "40000000-0000-4000-8000-000000000003",
+      blockId: b8,
+      authorId: DEMO_OWNER_ID,
+      bodyMd:
+        "Preview mode writes here in `.loc-al-demo/`. Once Docker `MEDIA_ROOT` and PostgreSQL are configured, real storage takes over automatically.",
+      createdAt: hoursAgo(1.5),
+    },
+  ];
+
+  const discoveryItems: DemoDiscoveryRecord[] = [
+    {
+      id: "50000000-0000-4000-8000-000000000001",
+      source: "arena_view_cache",
+      arenaBlockId: 990001,
+      type: "Image",
+      title: "Catalog Grid Study — Ephemeral Preview",
+      descriptionMd:
+        "Sample cached discovery card. Connect it to any channel to promote it into your demo archive.",
+      contentMd: null,
+      sourceUrl: "https://www.are.na/",
+      authorName: "Studio Index",
+      authorSlug: "studio-index",
+      thumbPath: imgCard.localFilePath,
+      remoteThumbUrl: null,
+      thumbSizeBytes: imgCard.fileSizeBytes,
+      connectionsCount: 14,
+      publishedAt: hoursAgo(6),
+      lastShownAt: null,
+      seenCount: 0,
+    },
+    {
+      id: "50000000-0000-4000-8000-000000000002",
+      source: "local_folder",
+      arenaBlockId: null,
+      type: "Image",
+      title: "Harmonic Field Study (Local Watch Preview)",
+      descriptionMd:
+        "Sample local-folder discovery entry ready to be filed into a channel.",
+      contentMd: null,
+      sourceUrl: null,
+      authorName: "Local Archivist",
+      authorSlug: "local",
+      thumbPath: imgWaves.localFilePath,
+      remoteThumbUrl: null,
+      thumbSizeBytes: imgWaves.fileSizeBytes,
+      connectionsCount: 2,
+      publishedAt: hoursAgo(18),
+      lastShownAt: null,
+      seenCount: 0,
+    },
+    {
+      id: "50000000-0000-4000-8000-000000000003",
+      source: "arena_view_cache",
+      arenaBlockId: 990003,
+      type: "Text",
+      title: "Note on Hypertext Gardens",
+      descriptionMd: "Ephemeral discovery note",
+      contentMd:
+        "Personal research spaces should feel closer to a studio table than a broadcast stream: calm edges, visible connections, and room to rearrange.",
+      sourceUrl: null,
+      authorName: "Archival Reader",
+      authorSlug: "archival-reader",
+      thumbPath: null,
+      remoteThumbUrl: null,
+      thumbSizeBytes: 0,
+      connectionsCount: 9,
+      publishedAt: hoursAgo(26),
+      lastShownAt: null,
+      seenCount: 0,
+    },
+  ];
+
+  const data: DemoStoreData = {
+    version: 1,
+    user: {
+      id: DEMO_OWNER_ID,
+      username: "local",
+      fullName: "Local Archivist",
+      avatarPath: null,
+      isLocalOwner: true,
+      role: "admin",
+      createdAt: hoursAgo(120),
+    },
+    preferences: { ...DEFAULT_USER_PREFERENCES },
+    channels,
+    blocks,
+    connections,
+    comments,
+    discoveryItems,
+  };
+
+  await persistDemoStore(data);
+  return data;
+}
+
+export async function ensureDemoStoreLoaded(): Promise<DemoStoreData> {
+  const storePath = getDemoStorePath();
+
+  if (
+    globalForDemo.__localDemoStoreCache &&
+    globalForDemo.__localDemoStoreCache.storePath === storePath
+  ) {
+    return globalForDemo.__localDemoStoreCache.data;
+  }
+
+  if (globalForDemo.__localDemoInitPromise) {
+    return globalForDemo.__localDemoInitPromise;
+  }
+
+  const initPromise = (async () => {
+    try {
+      const raw = await fs.readFile(storePath, "utf8");
+      const parsed = JSON.parse(raw) as DemoStoreData;
+      if (
+        parsed &&
+        parsed.version === 1 &&
+        parsed.user &&
+        Array.isArray(parsed.channels) &&
+        Array.isArray(parsed.blocks) &&
+        Array.isArray(parsed.connections)
+      ) {
+        parsed.comments = Array.isArray(parsed.comments) ? parsed.comments : [];
+        parsed.discoveryItems = Array.isArray(parsed.discoveryItems)
+          ? parsed.discoveryItems
+          : [];
+        parsed.preferences = {
+          ...DEFAULT_USER_PREFERENCES,
+          ...(parsed.preferences ?? {}),
+        };
+        globalForDemo.__localDemoStoreCache = { storePath, data: parsed };
+        return parsed;
+      }
+    } catch {
+      // Missing or invalid store.json -> seed fresh demo directory
+    }
+
+    return createSeedDemoStore();
+  })().finally(() => {
+    globalForDemo.__localDemoInitPromise = null;
+  });
+
+  globalForDemo.__localDemoInitPromise = initPromise;
+  return initPromise;
+}
+
+export function resetDemoStoreCacheForTests(): void {
+  globalForDemo.__localDemoStoreCache = undefined;
+  globalForDemo.__localDemoInitPromise = null;
+}
+
+function toUserSummary(user: DemoUserRecord): UserSummary {
+  return {
+    id: user.id,
+    username: user.username,
+    fullName: user.fullName,
+    avatarPath: user.avatarPath,
+    isLocalOwner: user.isLocalOwner,
+    role: user.role,
+    lastLoginAt: null,
+  };
+}
+
+function buildLinkedChannelSummary(
+  store: DemoStoreData,
+  channelId: string | null
+): LinkedChannelSummary | null {
+  if (!channelId) return null;
+  const channel = store.channels.find((c) => c.id === channelId);
+  if (!channel) return null;
+  const blockCount = store.connections.filter(
+    (c) => c.channelId === channel.id
+  ).length;
+  return {
+    id: channel.id,
+    slug: channel.slug,
+    title: channel.title,
+    visibility: channel.visibility,
+    ownerUsername: store.user.username,
+    blockCount,
+  };
+}
+
+function toBlockSummary(
+  store: DemoStoreData,
+  block: DemoBlockRecord
+): BlockSummary {
+  const connectionCount = store.connections.filter(
+    (c) => c.blockId === block.id
+  ).length;
+  const commentCount = store.comments.filter(
+    (c) => c.blockId === block.id
+  ).length;
+
+  return {
+    id: block.id,
+    authorId: block.authorId,
+    authorUsername: block.authorUsername || store.user.username,
+    authorFullName: block.authorFullName ?? store.user.fullName,
+    type: block.type,
+    origin: block.origin,
+    title: block.title,
+    descriptionMd: block.descriptionMd,
+    contentMd: block.contentMd,
+    sourceUrl: block.sourceUrl,
+    embedHtml: block.embedHtml,
+    altText: block.altText,
+    localFilePath: block.localFilePath,
+    thumbFilePath: block.thumbFilePath,
+    mimeType: block.mimeType,
+    fileSizeBytes: block.fileSizeBytes,
+    width: block.width,
+    height: block.height,
+    linkedChannelId: block.linkedChannelId,
+    linkedChannel: buildLinkedChannelSummary(store, block.linkedChannelId),
+    arenaBlockId: block.arenaBlockId ?? null,
+    arenaSourceUrl: block.arenaSourceUrl ?? null,
+    remoteChannels: [],
+    syncState: block.syncState ?? (block.arenaBlockId ? "synced" : "local_only"),
+    localVerifiedSha256: null,
+    onlinePrunedAt: null,
+    protectFromPrune: false,
+    createdAt: block.createdAt,
+    updatedAt: block.updatedAt,
+    connectionCount,
+    commentCount,
+  };
+}
+
+function toChannelSummary(
+  store: DemoStoreData,
+  channel: DemoChannelRecord,
+  includePreviews = false
+): ChannelSummary {
+  const channelConns = store.connections
+    .filter((c) => c.channelId === channel.id)
+    .sort((a, b) => {
+      if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+      if (a.position !== b.position) return a.position - b.position;
+      return b.connectedAt.localeCompare(a.connectedAt);
+    });
+
+  let previewBlocks: BlockSummary[] | undefined;
+  if (includePreviews) {
+    previewBlocks = channelConns
+      .slice(0, 4)
+      .map((conn) => store.blocks.find((b) => b.id === conn.blockId))
+      .filter((b): b is DemoBlockRecord => Boolean(b))
+      .map((b) => toBlockSummary(store, b));
+  }
+
+  return {
+    id: channel.id,
+    ownerId: channel.ownerId,
+    ownerUsername: store.user.username,
+    ownerFullName: store.user.fullName,
+    slug: channel.slug,
+    title: channel.title,
+    descriptionMd: channel.descriptionMd,
+    visibility: channel.visibility,
+    arenaChannelId: channel.arenaChannelId ?? null,
+    arenaSlug: channel.arenaSlug ?? null,
+    bridgeSyncMode: channel.bridgeSyncMode ?? "none",
+    protectFromPrune: false,
+    lastSyncedAt: channel.lastSyncedAt ?? null,
+    createdAt: channel.createdAt,
+    updatedAt: channel.updatedAt,
+    blockCount: channelConns.length,
+    archivedCount: 0,
+    pendingPushCount: 0,
+    previewBlocks,
+  };
+}
+
+export async function getDemoAuthMe() {
+  const store = await ensureDemoStoreLoaded();
+  const arenaConnection = getDemoArenaConnectionSummary();
+  return {
+    authenticated: true,
+    user: toUserSummary(store.user),
+    preferences: { ...store.preferences },
+    arenaConnection,
+    capabilities: {
+      hasRegisteredUsers: false,
+      registrationOpen: true,
+      arenaOAuthConfigured: false,
+      serverArenaTokenConfigured: Boolean(process.env.ARENA_ACCESS_TOKEN?.trim()),
+    },
+  };
+}
+
+export async function updateDemoPreferences(
+  patch: Partial<UserPreferencesSummary>
+): Promise<UserPreferencesSummary> {
+  const store = await ensureDemoStoreLoaded();
+  store.preferences = {
+    ...store.preferences,
+    ...patch,
+  };
+  await persistDemoStore(store);
+  return { ...store.preferences };
+}
+
+export async function getDemoFeed(maxGroups = 24): Promise<FeedResponse> {
+  const store = await ensureDemoStoreLoaded();
+  const sorted = [...store.connections]
+    .sort((a, b) => b.connectedAt.localeCompare(a.connectedAt))
+    .slice(0, Math.min(maxGroups * 6, 180));
+
+  const rawRows: RawFeedConnectionRow[] = [];
+  for (const conn of sorted) {
+    const channel = store.channels.find((c) => c.id === conn.channelId);
+    const block = store.blocks.find((b) => b.id === conn.blockId);
+    if (!channel || !block) continue;
+
+    const channelBlockCount = store.connections.filter(
+      (c) => c.channelId === channel.id
+    ).length;
+
+    rawRows.push({
+      connectionId: conn.id,
+      connectedAt: conn.connectedAt,
+      actorUsername: store.user.username,
+      actorFullName: store.user.fullName,
+      channelId: channel.id,
+      channelSlug: channel.slug,
+      channelTitle: channel.title,
+      channelVisibility: channel.visibility,
+      channelOwnerUsername: store.user.username,
+      channelBlockCount,
+      channelArenaId: null,
+      block: toBlockSummary(store, block),
+    });
+  }
+
+  return {
+    groups: groupFeedEntries(rawRows, maxGroups),
+    owner: toUserSummary(store.user),
+    totalConnections: rawRows.length,
+  };
+}
+
+export async function listDemoChannels(options?: {
+  includePreviews?: boolean;
+  sort?: "updated" | "alpha" | "connections";
+}): Promise<{ channels: ChannelSummary[]; owner: UserSummary }> {
+  const store = await ensureDemoStoreLoaded();
+  const includePreviews = Boolean(options?.includePreviews);
+  const summaries = store.channels.map((c) =>
+    toChannelSummary(store, c, includePreviews)
+  );
+
+  if (options?.sort === "alpha") {
+    summaries.sort((a, b) => a.title.localeCompare(b.title));
+  } else if (options?.sort === "connections") {
+    summaries.sort((a, b) => b.blockCount - a.blockCount);
+  } else {
+    summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  return {
+    channels: summaries,
+    owner: toUserSummary(store.user),
+  };
+}
+
+export async function getDemoChannelDetail(
+  slugOrId: string,
+  sort: ChannelSortMode = "manual"
+): Promise<ChannelDetail | null> {
+  const store = await ensureDemoStoreLoaded();
+  const channel = store.channels.find(
+    (c) => c.slug === slugOrId || c.id === slugOrId
+  );
+  if (!channel) return null;
+
+  const conns = store.connections.filter((c) => c.channelId === channel.id);
+  conns.sort((a, b) => {
+    if (sort === "newest") {
+      return b.connectedAt.localeCompare(a.connectedAt);
+    }
+    if (sort === "oldest") {
+      return a.connectedAt.localeCompare(b.connectedAt);
+    }
+    if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+    if (a.position !== b.position) return a.position - b.position;
+    return b.connectedAt.localeCompare(a.connectedAt);
+  });
+
+  const connectionItems: ConnectionWithBlock[] = [];
+  for (const conn of conns) {
+    const block = store.blocks.find((b) => b.id === conn.blockId);
+    if (!block) continue;
+    connectionItems.push({
+      connectionId: conn.id,
+      channelId: conn.channelId,
+      blockId: conn.blockId,
+      position: conn.position,
+      isPinned: conn.isPinned,
+      syncState: "local_only",
+      localVerifiedSha256: null,
+      onlinePrunedAt: null,
+      protectFromPrune: false,
+      connectedAt: conn.connectedAt,
+      block: toBlockSummary(store, block),
+    });
+  }
+
+  return {
+    ...toChannelSummary(store, channel, false),
+    connections: connectionItems,
+  };
+}
+
+export async function createDemoChannel(input: {
+  title: string;
+  descriptionMd?: string | null;
+  visibility?: ChannelVisibility;
+}): Promise<ChannelSummary> {
+  const store = await ensureDemoStoreLoaded();
+  if (store.channels.length >= DEMO_MAX_CHANNELS) {
+    throw new Error(
+      `Preview demo mode is capped at ${DEMO_MAX_CHANNELS} channels to stay fast and stable.`
+    );
+  }
+
+  const baseSlug = slugifyTitle(input.title);
+  let candidateSlug = baseSlug;
+  let suffix = 2;
+  while (store.channels.some((c) => c.slug === candidateSlug)) {
+    candidateSlug = `${baseSlug}-${suffix}`;
+    suffix += 1;
+  }
+
+  const nowIso = new Date().toISOString();
+  const created: DemoChannelRecord = {
+    id: randomUUID(),
+    ownerId: store.user.id,
+    slug: candidateSlug,
+    title: input.title.trim(),
+    descriptionMd: input.descriptionMd?.trim() || null,
+    visibility: input.visibility ?? "open",
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  store.channels.unshift(created);
+  await persistDemoStore(store);
+  return toChannelSummary(store, created, false);
+}
+
+export async function updateDemoChannel(
+  slugOrId: string,
+  patch: {
+    title?: string;
+    descriptionMd?: string | null;
+    visibility?: ChannelVisibility;
+  }
+): Promise<ChannelSummary | null> {
+  const store = await ensureDemoStoreLoaded();
+  const channel = store.channels.find(
+    (c) => c.slug === slugOrId || c.id === slugOrId
+  );
+  if (!channel) return null;
+
+  if (typeof patch.title === "string" && patch.title.trim()) {
+    channel.title = patch.title.trim();
+  }
+  if (patch.descriptionMd !== undefined) {
+    channel.descriptionMd = patch.descriptionMd?.trim() || null;
+  }
+  if (patch.visibility) {
+    channel.visibility = patch.visibility;
+  }
+  channel.updatedAt = new Date().toISOString();
+
+  await persistDemoStore(store);
+  return toChannelSummary(store, channel, false);
+}
+
+export async function deleteDemoChannel(slugOrId: string): Promise<boolean> {
+  const store = await ensureDemoStoreLoaded();
+  const idx = store.channels.findIndex(
+    (c) => c.slug === slugOrId || c.id === slugOrId
+  );
+  if (idx === -1) return false;
+  const [removed] = store.channels.splice(idx, 1);
+  store.connections = store.connections.filter(
+    (c) => c.channelId !== removed.id
+  );
+  store.blocks = store.blocks.filter((b) => b.linkedChannelId !== removed.id);
+  await persistDemoStore(store);
+  return true;
+}
+
+export async function listDemoBlocks(options?: {
+  limit?: number;
+  offset?: number;
+  type?: BlockType;
+}): Promise<{ blocks: BlockSummary[]; total: number }> {
+  const store = await ensureDemoStoreLoaded();
+  const filtered = options?.type
+    ? store.blocks.filter((b) => b.type === options.type)
+    : store.blocks;
+
+  const sorted = [...filtered].sort((a, b) =>
+    b.createdAt.localeCompare(a.createdAt)
+  );
+  const offset = Math.max(0, options?.offset ?? 0);
+  const limit = Math.max(1, Math.min(100, options?.limit ?? 48));
+
+  return {
+    blocks: sorted.slice(offset, offset + limit).map((b) => toBlockSummary(store, b)),
+    total: sorted.length,
+  };
+}
+
+export async function getDemoBlockDetail(blockId: string): Promise<BlockDetail | null> {
+  const store = await ensureDemoStoreLoaded();
+  const block = store.blocks.find((b) => b.id === blockId);
+  if (!block) return null;
+
+  const backlinks: BlockConnectionBacklink[] = [];
+  for (const conn of store.connections) {
+    if (conn.blockId !== block.id) continue;
+    const channel = store.channels.find((c) => c.id === conn.channelId);
+    if (!channel) continue;
+    const blockCount = store.connections.filter(
+      (c) => c.channelId === channel.id
+    ).length;
+    backlinks.push({
+      connectionId: conn.id,
+      channelId: channel.id,
+      slug: channel.slug,
+      title: channel.title,
+      visibility: channel.visibility,
+      ownerUsername: store.user.username,
+      position: conn.position,
+      isPinned: conn.isPinned,
+      connectedAt: conn.connectedAt,
+      blockCount,
+    });
+  }
+
+  backlinks.sort((a, b) => b.connectedAt.localeCompare(a.connectedAt));
+
+  const comments: CommentWithAuthor[] = store.comments
+    .filter((c) => c.blockId === block.id)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .map((c) => ({
+      id: c.id,
+      blockId: c.blockId,
+      authorId: c.authorId,
+      authorUsername: store.user.username,
+      authorFullName: store.user.fullName,
+      bodyMd: c.bodyMd,
+      createdAt: c.createdAt,
+    }));
+
+  return {
+    ...toBlockSummary(store, block),
+    connections: backlinks,
+    comments,
+  };
+}
+
+export async function createDemoBlock(input: {
+  type: BlockType;
+  title?: string | null;
+  descriptionMd?: string | null;
+  contentMd?: string | null;
+  sourceUrl?: string | null;
+  embedHtml?: string | null;
+  altText?: string | null;
+  localFilePath?: string | null;
+  thumbFilePath?: string | null;
+  mimeType?: string | null;
+  fileSizeBytes?: number | null;
+  width?: number | null;
+  height?: number | null;
+  linkedChannelId?: string | null;
+  channelId?: string | null;
+  channelSlug?: string | null;
+}): Promise<{ block: BlockSummary; connection: ConnectionWithBlock | null }> {
+  const store = await ensureDemoStoreLoaded();
+  if (store.blocks.length >= DEMO_MAX_BLOCKS) {
+    throw new Error(
+      `Preview demo mode is capped at ${DEMO_MAX_BLOCKS} blocks to stay fast and stable.`
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const block: DemoBlockRecord = {
+    id: randomUUID(),
+    authorId: store.user.id,
+    type: input.type,
+    origin: "local",
+    title: input.title?.trim() || null,
+    descriptionMd: input.descriptionMd?.trim() || null,
+    contentMd: input.contentMd ?? null,
+    sourceUrl: input.sourceUrl ?? null,
+    embedHtml: input.embedHtml ?? null,
+    altText: input.altText ?? null,
+    localFilePath: input.localFilePath ?? null,
+    thumbFilePath: input.thumbFilePath ?? null,
+    mimeType: input.mimeType ?? null,
+    fileSizeBytes: input.fileSizeBytes ?? null,
+    width: input.width ?? null,
+    height: input.height ?? null,
+    linkedChannelId: input.linkedChannelId ?? null,
+    discoveryLastShownAt: null,
+    discoverySeenCount: 0,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  store.blocks.unshift(block);
+
+  let createdConnection: ConnectionWithBlock | null = null;
+  const targetChannel = input.channelId
+    ? store.channels.find((c) => c.id === input.channelId)
+    : input.channelSlug
+      ? store.channels.find((c) => c.slug === input.channelSlug)
+      : null;
+
+  if (targetChannel) {
+    // Shift existing positions down so new block appears first (position 0)
+    for (const existing of store.connections) {
+      if (existing.channelId === targetChannel.id) {
+        existing.position += 1;
+      }
+    }
+    const conn: DemoConnectionRecord = {
+      id: randomUUID(),
+      channelId: targetChannel.id,
+      blockId: block.id,
+      connectedById: store.user.id,
+      position: 0,
+      isPinned: false,
+      connectedAt: nowIso,
+    };
+    store.connections.unshift(conn);
+    targetChannel.updatedAt = nowIso;
+
+    createdConnection = {
+      connectionId: conn.id,
+      channelId: conn.channelId,
+      blockId: conn.blockId,
+      position: conn.position,
+      isPinned: conn.isPinned,
+      syncState: "local_only",
+      localVerifiedSha256: null,
+      onlinePrunedAt: null,
+      protectFromPrune: false,
+      connectedAt: conn.connectedAt,
+      block: toBlockSummary(store, block),
+    };
+  }
+
+  await persistDemoStore(store);
+  return { block: toBlockSummary(store, block), connection: createdConnection };
+}
+
+export async function updateDemoBlock(
+  blockId: string,
+  patch: {
+    title?: string | null;
+    descriptionMd?: string | null;
+    contentMd?: string | null;
+    sourceUrl?: string | null;
+    altText?: string | null;
+  }
+): Promise<BlockDetail | null> {
+  const store = await ensureDemoStoreLoaded();
+  const block = store.blocks.find((b) => b.id === blockId);
+  if (!block) return null;
+
+  if (patch.title !== undefined) {
+    block.title = patch.title?.trim() || null;
+  }
+  if (patch.descriptionMd !== undefined) {
+    block.descriptionMd = patch.descriptionMd?.trim() || null;
+  }
+  if (patch.contentMd !== undefined) {
+    block.contentMd = patch.contentMd;
+  }
+  if (patch.sourceUrl !== undefined) {
+    block.sourceUrl = patch.sourceUrl?.trim() || null;
+  }
+  if (patch.altText !== undefined) {
+    block.altText = patch.altText?.trim() || null;
+  }
+  block.updatedAt = new Date().toISOString();
+
+  await persistDemoStore(store);
+  return getDemoBlockDetail(blockId);
+}
+
+export async function deleteDemoBlock(blockId: string): Promise<boolean> {
+  const store = await ensureDemoStoreLoaded();
+  const idx = store.blocks.findIndex((b) => b.id === blockId);
+  if (idx === -1) return false;
+  store.blocks.splice(idx, 1);
+  store.connections = store.connections.filter((c) => c.blockId !== blockId);
+  store.comments = store.comments.filter((c) => c.blockId !== blockId);
+  await persistDemoStore(store);
+  return true;
+}
+
+export async function createDemoConnection(input: {
+  channelId: string;
+  blockId?: string;
+  linkedChannelId?: string;
+}): Promise<{ connection: ConnectionWithBlock; alreadyConnected: boolean }> {
+  const store = await ensureDemoStoreLoaded();
+  const targetChannel = store.channels.find((c) => c.id === input.channelId);
+  if (!targetChannel) {
+    throw new Error("Target channel not found.");
+  }
+
+  let blockId = input.blockId;
+
+  if (!blockId && input.linkedChannelId) {
+    if (input.linkedChannelId === targetChannel.id) {
+      throw new Error("A channel cannot be connected to itself.");
+    }
+    const linked = store.channels.find((c) => c.id === input.linkedChannelId);
+    if (!linked) {
+      throw new Error("Channel to connect was not found.");
+    }
+    let existingChannelBlock = store.blocks.find(
+      (b) => b.type === "Channel" && b.linkedChannelId === linked.id
+    );
+    if (!existingChannelBlock) {
+      const nowIso = new Date().toISOString();
+      existingChannelBlock = {
+        id: randomUUID(),
+        authorId: store.user.id,
+        type: "Channel",
+        origin: "local",
+        title: linked.title,
+        descriptionMd: linked.descriptionMd,
+        contentMd: null,
+        sourceUrl: null,
+        embedHtml: null,
+        altText: null,
+        localFilePath: null,
+        thumbFilePath: null,
+        mimeType: null,
+        fileSizeBytes: null,
+        width: null,
+        height: null,
+        linkedChannelId: linked.id,
+        discoveryLastShownAt: null,
+        discoverySeenCount: 0,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      store.blocks.unshift(existingChannelBlock);
+    }
+    blockId = existingChannelBlock.id;
+  }
+
+  if (!blockId) {
+    throw new Error("Either blockId or linkedChannelId is required.");
+  }
+
+  const block = store.blocks.find((b) => b.id === blockId);
+  if (!block) {
+    throw new Error("Block not found.");
+  }
+
+  const existing = store.connections.find(
+    (c) => c.channelId === targetChannel.id && c.blockId === block.id
+  );
+  if (existing) {
+    return {
+      alreadyConnected: true,
+      connection: {
+        connectionId: existing.id,
+        channelId: existing.channelId,
+        blockId: existing.blockId,
+        position: existing.position,
+        isPinned: existing.isPinned,
+        syncState: "local_only",
+        localVerifiedSha256: null,
+        onlinePrunedAt: null,
+        protectFromPrune: false,
+        connectedAt: existing.connectedAt,
+        block: toBlockSummary(store, block),
+      },
+    };
+  }
+
+  for (const c of store.connections) {
+    if (c.channelId === targetChannel.id) {
+      c.position += 1;
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const conn: DemoConnectionRecord = {
+    id: randomUUID(),
+    channelId: targetChannel.id,
+    blockId: block.id,
+    connectedById: store.user.id,
+    position: 0,
+    isPinned: false,
+    connectedAt: nowIso,
+  };
+  store.connections.unshift(conn);
+  targetChannel.updatedAt = nowIso;
+  await persistDemoStore(store);
+
+  return {
+    alreadyConnected: false,
+    connection: {
+      connectionId: conn.id,
+      channelId: conn.channelId,
+      blockId: conn.blockId,
+      position: conn.position,
+      isPinned: conn.isPinned,
+      syncState: "local_only",
+      localVerifiedSha256: null,
+      onlinePrunedAt: null,
+      protectFromPrune: false,
+      connectedAt: conn.connectedAt,
+      block: toBlockSummary(store, block),
+    },
+  };
+}
+
+export async function updateDemoConnection(input: {
+  connectionId?: string;
+  channelId?: string;
+  orderedConnectionIds?: string[];
+  isPinned?: boolean;
+  position?: number;
+}): Promise<{ updated: boolean }> {
+  const store = await ensureDemoStoreLoaded();
+
+  if (
+    input.channelId &&
+    Array.isArray(input.orderedConnectionIds) &&
+    input.orderedConnectionIds.length > 0
+  ) {
+    input.orderedConnectionIds.forEach((connId, idx) => {
+      const conn = store.connections.find(
+        (c) => c.id === connId && c.channelId === input.channelId
+      );
+      if (conn) {
+        conn.position = idx;
+      }
+    });
+    const channel = store.channels.find((c) => c.id === input.channelId);
+    if (channel) channel.updatedAt = new Date().toISOString();
+    await persistDemoStore(store);
+    return { updated: true };
+  }
+
+  if (input.connectionId) {
+    const conn = store.connections.find((c) => c.id === input.connectionId);
+    if (!conn) return { updated: false };
+    if (typeof input.isPinned === "boolean") {
+      conn.isPinned = input.isPinned;
+    }
+    if (typeof input.position === "number" && Number.isFinite(input.position)) {
+      conn.position = Math.max(0, Math.floor(input.position));
+    }
+    await persistDemoStore(store);
+    return { updated: true };
+  }
+
+  return { updated: false };
+}
+
+export async function deleteDemoConnection(input: {
+  connectionId?: string | null;
+  channelId?: string | null;
+  blockId?: string | null;
+}): Promise<boolean> {
+  const store = await ensureDemoStoreLoaded();
+  const before = store.connections.length;
+
+  if (input.connectionId) {
+    store.connections = store.connections.filter(
+      (c) => c.id !== input.connectionId
+    );
+  } else if (input.channelId && input.blockId) {
+    store.connections = store.connections.filter(
+      (c) => !(c.channelId === input.channelId && c.blockId === input.blockId)
+    );
+  }
+
+  if (store.connections.length === before) return false;
+  await persistDemoStore(store);
+  return true;
+}
+
+export async function createDemoComment(input: {
+  blockId: string;
+  bodyMd: string;
+}): Promise<CommentWithAuthor> {
+  const store = await ensureDemoStoreLoaded();
+  const block = store.blocks.find((b) => b.id === input.blockId);
+  if (!block) {
+    throw new Error("Block not found.");
+  }
+
+  const existingForBlock = store.comments.filter(
+    (c) => c.blockId === block.id
+  ).length;
+  if (existingForBlock >= DEMO_MAX_COMMENTS_PER_BLOCK) {
+    throw new Error(
+      `Preview demo mode is capped at ${DEMO_MAX_COMMENTS_PER_BLOCK} comments per block.`
+    );
+  }
+
+  const record: DemoCommentRecord = {
+    id: randomUUID(),
+    blockId: block.id,
+    authorId: store.user.id,
+    bodyMd: input.bodyMd.trim(),
+    createdAt: new Date().toISOString(),
+  };
+  store.comments.push(record);
+  await persistDemoStore(store);
+
+  return {
+    id: record.id,
+    blockId: record.blockId,
+    authorId: record.authorId,
+    authorUsername: store.user.username,
+    authorFullName: store.user.fullName,
+    bodyMd: record.bodyMd,
+    createdAt: record.createdAt,
+  };
+}
+
+export async function deleteDemoComment(commentId: string): Promise<boolean> {
+  const store = await ensureDemoStoreLoaded();
+  const before = store.comments.length;
+  store.comments = store.comments.filter((c) => c.id !== commentId);
+  if (store.comments.length === before) return false;
+  await persistDemoStore(store);
+  return true;
+}
+
+export async function searchDemoVault(options: {
+  query: string;
+  type: SearchTypeFilter;
+  origin: SearchOriginFilter;
+}): Promise<SearchResponse> {
+  const store = await ensureDemoStoreLoaded();
+  const q = options.query.trim().toLowerCase();
+
+  const matchedChannels = store.channels
+    .filter((c) => {
+      if (!q) return true;
+      return (
+        c.title.toLowerCase().includes(q) ||
+        c.slug.toLowerCase().includes(q) ||
+        (c.descriptionMd?.toLowerCase().includes(q) ?? false)
+      );
+    })
+    .map((c) => toChannelSummary(store, c, true));
+
+  const matchedBlocks = store.blocks
+    .filter((b) => {
+      if (options.type !== "All" && b.type !== options.type) return false;
+      if (options.origin !== "All" && b.origin !== options.origin) return false;
+      if (!q) return true;
+      return (
+        (b.title?.toLowerCase().includes(q) ?? false) ||
+        (b.descriptionMd?.toLowerCase().includes(q) ?? false) ||
+        (b.contentMd?.toLowerCase().includes(q) ?? false) ||
+        (b.sourceUrl?.toLowerCase().includes(q) ?? false)
+      );
+    })
+    .map((b) => toBlockSummary(store, b));
+
+  const matchedComments: SearchCommentResult[] = [];
+  for (const comment of store.comments) {
+    if (q && !comment.bodyMd.toLowerCase().includes(q)) continue;
+    const block = store.blocks.find((b) => b.id === comment.blockId);
+    if (!block) continue;
+    if (options.type !== "All" && block.type !== options.type) continue;
+    if (options.origin !== "All" && block.origin !== options.origin) continue;
+    matchedComments.push({
+      id: comment.id,
+      blockId: block.id,
+      blockTitle: block.title,
+      blockType: block.type,
+      blockOrigin: block.origin,
+      authorId: comment.authorId,
+      authorUsername: store.user.username,
+      authorFullName: store.user.fullName,
+      bodyMd: comment.bodyMd,
+      createdAt: comment.createdAt,
+    });
+  }
+
+  return {
+    query: options.query,
+    type: options.type,
+    origin: options.origin,
+    trigramEnabled: false,
+    channels: matchedChannels,
+    blocks: matchedBlocks,
+    comments: matchedComments,
+    counts: {
+      channels: matchedChannels.length,
+      blocks: matchedBlocks.length,
+      comments: matchedComments.length,
+      total:
+        matchedChannels.length + matchedBlocks.length + matchedComments.length,
+    },
+  };
+}
+
+export async function getDemoProfile(
+  username?: string,
+  sort: "updated" | "alpha" | "connections" = "updated"
+): Promise<ProfileResponse | null> {
+  const store = await ensureDemoStoreLoaded();
+  if (
+    username &&
+    username.toLowerCase() !== store.user.username.toLowerCase()
+  ) {
+    return null;
+  }
+
+  const { channels } = await listDemoChannels({ includePreviews: true, sort });
+  const blocks = [...store.blocks]
+    .filter((b) => b.type !== "Channel")
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map((b) => toBlockSummary(store, b));
+
+  return {
+    user: {
+      ...toUserSummary(store.user),
+      createdAt: store.user.createdAt,
+    },
+    channels,
+    blocks,
+    counts: {
+      channels: channels.length,
+      blocks: blocks.length,
+    },
+  };
+}
+
+interface RawDemoDiscoveryCandidate extends DiscoveryRankCandidate {
+  source: DiscoveryItemSource;
+  localBlockId: string | null;
+  discoveryItemId: string | null;
+  arenaBlockId: number | null;
+  type: BlockType;
+  title: string | null;
+  descriptionMd: string | null;
+  contentMd: string | null;
+  sourceUrl: string | null;
+  authorName: string | null;
+  authorSlug: string | null;
+  thumbPath: string | null;
+  remoteThumbUrl: string | null;
+}
+
+export async function getDemoDiscoveryFeed(options: {
+  seed?: number;
+  cursor?: number;
+  limit?: number;
+}): Promise<DiscoveryFeedResponse> {
+  const store = await ensureDemoStoreLoaded();
+  const seed =
+    options.seed && Number.isFinite(options.seed) && options.seed > 0
+      ? options.seed
+      : generateDiscoverySeed();
+  const cursor = Math.max(0, options.cursor ?? 0);
+  const limit = Math.max(1, Math.min(48, options.limit ?? 24));
+  const halfLifeDays = normalizeHalfLifeDays(
+    store.preferences.discoveryHalfLifeDays
+  );
+  const minifluxIncluded = Boolean(store.preferences.minifluxEnabled);
+
+  const candidates: RawDemoDiscoveryCandidate[] = [];
+
+  for (const block of store.blocks) {
+    if (block.type === "Channel") continue;
+    const connectionsCount = store.connections.filter(
+      (c) => c.blockId === block.id
+    ).length;
+    candidates.push({
+      id: `vault:${block.id}`,
+      source: "local_vault",
+      localBlockId: block.id,
+      discoveryItemId: null,
+      arenaBlockId: null,
+      type: block.type,
+      title: block.title,
+      descriptionMd: block.descriptionMd,
+      contentMd: block.contentMd,
+      sourceUrl: block.sourceUrl,
+      authorName: store.user.fullName || store.user.username,
+      authorSlug: store.user.username,
+      thumbPath: block.thumbFilePath || block.localFilePath,
+      remoteThumbUrl: null,
+      connectionsCount,
+      publishedAt: new Date(block.createdAt),
+      lastShownAt: block.discoveryLastShownAt
+        ? new Date(block.discoveryLastShownAt)
+        : null,
+      seenCount: block.discoverySeenCount,
+    });
+  }
+
+  for (const item of store.discoveryItems) {
+    if (item.source === "miniflux_rss" && !minifluxIncluded) continue;
+    candidates.push({
+      id: `ephemeral:${item.id}`,
+      source: item.source,
+      localBlockId: null,
+      discoveryItemId: item.id,
+      arenaBlockId: item.arenaBlockId,
+      type: item.type,
+      title: item.title,
+      descriptionMd: item.descriptionMd,
+      contentMd: item.contentMd,
+      sourceUrl: item.sourceUrl,
+      authorName: item.authorName,
+      authorSlug: item.authorSlug,
+      thumbPath: item.thumbPath,
+      remoteThumbUrl: item.remoteThumbUrl,
+      connectionsCount: item.connectionsCount,
+      publishedAt: new Date(item.publishedAt),
+      lastShownAt: item.lastShownAt ? new Date(item.lastShownAt) : null,
+      seenCount: item.seenCount,
+    });
+  }
+
+  const ranked = rankDiscoveryCandidates(candidates, { seed, halfLifeDays });
+  const page = paginateRankedCandidates(ranked, cursor, limit);
+
+  const items: DiscoveryFeedItem[] = page.items.map((entry) => ({
+    id: entry.item.id,
+    source: entry.item.source,
+    localBlockId: entry.item.localBlockId,
+    discoveryItemId: entry.item.discoveryItemId,
+    arenaBlockId: entry.item.arenaBlockId,
+    type: entry.item.type,
+    title: entry.item.title,
+    descriptionMd: entry.item.descriptionMd,
+    contentMd: entry.item.contentMd,
+    sourceUrl: entry.item.sourceUrl,
+    authorName: entry.item.authorName,
+    authorSlug: entry.item.authorSlug,
+    thumbPath: entry.item.thumbPath,
+    remoteThumbUrl: entry.item.remoteThumbUrl,
+    connectionsCount: entry.item.connectionsCount,
+    publishedAt:
+      entry.item.publishedAt instanceof Date
+        ? entry.item.publishedAt.toISOString()
+        : String(entry.item.publishedAt),
+    lastShownAt:
+      entry.item.lastShownAt instanceof Date
+        ? entry.item.lastShownAt.toISOString()
+        : entry.item.lastShownAt
+          ? String(entry.item.lastShownAt)
+          : null,
+    seenCount: entry.item.seenCount,
+    score: Math.round(entry.score * 10000) / 10000,
+  }));
+
+  const sourceCounts = {
+    localVault: 0,
+    arenaCache: 0,
+    minifluxRss: 0,
+    localFolder: 0,
+  };
+  for (const c of candidates) {
+    if (c.source === "local_vault") sourceCounts.localVault += 1;
+    else if (c.source === "arena_view_cache") sourceCounts.arenaCache += 1;
+    else if (c.source === "miniflux_rss") sourceCounts.minifluxRss += 1;
+    else if (c.source === "local_folder") sourceCounts.localFolder += 1;
+  }
+
+  return {
+    seed,
+    cursor: page.cursor,
+    nextCursor: page.nextCursor,
+    hasMore: page.hasMore,
+    totalPoolCount: page.totalPoolCount,
+    halfLifeDays,
+    minifluxIncluded,
+    sourceCounts,
+    items,
+  };
+}
+
+export async function promoteDemoDiscoveryItem(input: {
+  discoveryItemId?: string;
+  blockId?: string;
+  channelIds: string[];
+}): Promise<{ blockId: string; connectedChannelIds: string[] }> {
+  const store = await ensureDemoStoreLoaded();
+  let blockId = input.blockId ?? null;
+
+  if (!blockId && input.discoveryItemId) {
+    const discIdx = store.discoveryItems.findIndex(
+      (d) => d.id === input.discoveryItemId
+    );
+    if (discIdx === -1) {
+      throw new Error("Discovery item not found.");
+    }
+    const item = store.discoveryItems[discIdx];
+    const imageRef = item.thumbPath || item.remoteThumbUrl || null;
+    const created = await createDemoBlock({
+      type: item.type,
+      title: item.title,
+      descriptionMd: item.descriptionMd,
+      contentMd: item.contentMd,
+      sourceUrl: item.sourceUrl,
+      localFilePath: imageRef,
+      thumbFilePath: item.remoteThumbUrl && item.thumbPath ? item.thumbPath : imageRef,
+      mimeType: item.thumbPath?.endsWith(".svg") ? "image/svg+xml" : null,
+      fileSizeBytes: item.thumbSizeBytes || null,
+    });
+    blockId = created.block.id;
+    store.discoveryItems.splice(discIdx, 1);
+    await persistDemoStore(store);
+  }
+
+  if (!blockId) {
+    throw new Error("Either discoveryItemId or blockId is required.");
+  }
+
+  const connectedChannelIds: string[] = [];
+  for (const channelId of input.channelIds) {
+    try {
+      await createDemoConnection({ channelId, blockId });
+      connectedChannelIds.push(channelId);
+    } catch {
+      // Skip invalid channel IDs gracefully
+    }
+  }
+
+  return { blockId, connectedChannelIds };
+}
+
+export async function getDemoDiscoveryCacheStats(): Promise<DiscoveryCacheStatsResponse> {
+  const store = await ensureDemoStoreLoaded();
+  const maxGb = store.preferences.discoveryCacheMaxGb ?? 5;
+  const maxBytes = Math.round(maxGb * 1024 * 1024 * 1024);
+  const countsBySource = {
+    arena_view_cache: 0,
+    miniflux_rss: 0,
+    local_folder: 0,
+  };
+  let usedBytes = 0;
+
+  for (const item of store.discoveryItems) {
+    countsBySource[item.source] += 1;
+    usedBytes += item.thumbSizeBytes || 0;
+  }
+
+  return {
+    usedBytes,
+    maxBytes,
+    maxGb,
+    percentUsed: maxBytes > 0 ? Math.min(100, (usedBytes / maxBytes) * 100) : 0,
+    itemCount: store.discoveryItems.length,
+    countsBySource,
+    halfLifeDays: store.preferences.discoveryHalfLifeDays,
+    minifluxEnabled: store.preferences.minifluxEnabled,
+    minifluxEffectiveUrl: "http://127.0.0.1:8080",
+    minifluxCustomUrl: null,
+    minifluxHasUserApiKey: false,
+    minifluxHasEnvApiKey: false,
+    minifluxConfigured: false,
+    minifluxLastSyncedAt: null,
+  };
+}
+
+export async function clearDemoDiscoveryCache(): Promise<{
+  clearedRows: number;
+  clearedBytes: number;
+}> {
+  const store = await ensureDemoStoreLoaded();
+  const clearedRows = store.discoveryItems.length;
+  const clearedBytes = store.discoveryItems.reduce(
+    (sum, item) => sum + (item.thumbSizeBytes || 0),
+    0
+  );
+  store.discoveryItems = [];
+  await persistDemoStore(store);
+  return { clearedRows, clearedBytes };
+}
+
+export function getDemoDirectorySummary(): {
+  baseDir: string;
+  storePath: string;
+} {
+  return {
+    baseDir: getDemoBaseDir(),
+    storePath: getDemoStorePath(),
+  };
+}
+
+/**
+ * Idempotently upserts a synced Are.na channel and its blocks into the local demo store.
+ * Preserves local edits where appropriate and respects preview memory/size caps.
+ */
+export async function upsertDemoArenaChannelAndBlocks(input: {
+  channel: BridgeRemoteChannelPreview;
+  blocks: BridgeRemoteBlockPreview[];
+  syncMode?: BridgeSyncMode;
+}): Promise<{
+  channel: ChannelSummary;
+  blocksUpserted: number;
+  connectionsUpserted: number;
+}> {
+  const store = await ensureDemoStoreLoaded();
+  const nowIso = new Date().toISOString();
+
+  let demoChannel = store.channels.find(
+    (c) =>
+      c.arenaChannelId === input.channel.arenaChannelId ||
+      (input.channel.slug && c.arenaSlug === input.channel.slug)
+  );
+
+  if (demoChannel) {
+    demoChannel.title = input.channel.title;
+    demoChannel.descriptionMd = input.channel.descriptionMd;
+    demoChannel.visibility = input.channel.visibility;
+    demoChannel.arenaChannelId = input.channel.arenaChannelId;
+    demoChannel.arenaSlug = input.channel.slug;
+    demoChannel.bridgeSyncMode = input.syncMode ?? demoChannel.bridgeSyncMode ?? "pull_mirror";
+    demoChannel.lastSyncedAt = nowIso;
+    demoChannel.updatedAt = input.channel.updatedAt || nowIso;
+  } else {
+    if (store.channels.length >= DEMO_MAX_CHANNELS) {
+      throw new Error(
+        `Preview demo mode is capped at ${DEMO_MAX_CHANNELS} channels.`
+      );
+    }
+    const baseSlug = slugifyTitle(input.channel.slug || input.channel.title);
+    let candidateSlug = baseSlug;
+    let suffix = 2;
+    while (store.channels.some((c) => c.slug === candidateSlug)) {
+      candidateSlug = `${baseSlug}-${suffix}`;
+      suffix += 1;
+    }
+
+    demoChannel = {
+      id: randomUUID(),
+      ownerId: store.user.id,
+      slug: candidateSlug,
+      title: input.channel.title,
+      descriptionMd: input.channel.descriptionMd,
+      visibility: input.channel.visibility,
+      arenaChannelId: input.channel.arenaChannelId,
+      arenaSlug: input.channel.slug,
+      bridgeSyncMode: input.syncMode ?? "pull_mirror",
+      lastSyncedAt: nowIso,
+      createdAt: input.channel.updatedAt || nowIso,
+      updatedAt: input.channel.updatedAt || nowIso,
+    };
+    store.channels.unshift(demoChannel);
+  }
+
+  let blocksUpserted = 0;
+  let connectionsUpserted = 0;
+
+  for (let idx = 0; idx < input.blocks.length; idx += 1) {
+    const remote = input.blocks[idx];
+    let demoBlock = store.blocks.find(
+      (b) => b.arenaBlockId === remote.arenaBlockId
+    );
+
+    const fileRef = remote.previewImageUrl || remote.thumbnailUrl || null;
+    const thumbRef = remote.thumbnailUrl || remote.previewImageUrl || null;
+
+    if (demoBlock) {
+      demoBlock.title = remote.title ?? demoBlock.title;
+      demoBlock.descriptionMd = remote.descriptionMd ?? demoBlock.descriptionMd;
+      demoBlock.contentMd = remote.contentMd ?? demoBlock.contentMd;
+      demoBlock.sourceUrl = remote.sourceUrl ?? demoBlock.sourceUrl;
+      demoBlock.embedHtml = remote.embedHtml ?? demoBlock.embedHtml;
+      demoBlock.localFilePath = demoBlock.localFilePath || fileRef;
+      demoBlock.thumbFilePath = demoBlock.thumbFilePath || thumbRef;
+      demoBlock.arenaSourceUrl = remote.arenaUrl;
+      demoBlock.syncState = "synced";
+      demoBlock.updatedAt = remote.updatedAt || nowIso;
+    } else {
+      if (store.blocks.length >= DEMO_MAX_BLOCKS) {
+        break;
+      }
+      demoBlock = {
+        id: randomUUID(),
+        authorId: store.user.id,
+        authorUsername: remote.authorSlug || store.user.username,
+        authorFullName: remote.authorName || store.user.fullName,
+        type: remote.type,
+        origin: "arena_bridged",
+        title: remote.title,
+        descriptionMd: remote.descriptionMd,
+        contentMd: remote.contentMd,
+        sourceUrl: remote.sourceUrl,
+        embedHtml: remote.embedHtml,
+        altText: remote.title,
+        localFilePath: fileRef,
+        thumbFilePath: thumbRef,
+        mimeType: remote.attachmentContentType,
+        fileSizeBytes: remote.attachmentFileSize,
+        width: null,
+        height: null,
+        linkedChannelId: null,
+        arenaBlockId: remote.arenaBlockId,
+        arenaSourceUrl: remote.arenaUrl,
+        syncState: "synced",
+        discoveryLastShownAt: null,
+        discoverySeenCount: 0,
+        createdAt: remote.updatedAt || nowIso,
+        updatedAt: remote.updatedAt || nowIso,
+      };
+      store.blocks.unshift(demoBlock);
+    }
+    blocksUpserted += 1;
+
+    const existingConn = store.connections.find(
+      (c) => c.channelId === demoChannel.id && c.blockId === demoBlock.id
+    );
+    if (!existingConn) {
+      store.connections.push({
+        id: randomUUID(),
+        channelId: demoChannel.id,
+        blockId: demoBlock.id,
+        connectedById: store.user.id,
+        position: remote.position ?? idx,
+        isPinned: Boolean(remote.pinned),
+        connectedAt: remote.updatedAt || nowIso,
+      });
+      connectionsUpserted += 1;
+    }
+  }
+
+  await persistDemoStore(store);
+
+  return {
+    channel: toChannelSummary(store, demoChannel, false),
+    blocksUpserted,
+    connectionsUpserted,
+  };
+}
+
+/**
+ * Caches live Are.na blocks into the demo discovery pool (idempotent by arenaBlockId,
+ * bounded to 120 ephemeral items to keep preview lightweight).
+ */
+export async function cacheDemoDiscoveryBlocks(
+  blocks: BridgeRemoteBlockPreview[]
+): Promise<number> {
+  if (blocks.length === 0) return 0;
+  const store = await ensureDemoStoreLoaded();
+  let added = 0;
+
+  for (const remote of blocks) {
+    if (!remote.arenaBlockId) continue;
+    const alreadyInVault = store.blocks.some(
+      (b) => b.arenaBlockId === remote.arenaBlockId
+    );
+    if (alreadyInVault) continue;
+
+    const existing = store.discoveryItems.find(
+      (d) => d.arenaBlockId === remote.arenaBlockId
+    );
+    if (existing) {
+      existing.title = remote.title ?? existing.title;
+      existing.descriptionMd = remote.descriptionMd ?? existing.descriptionMd;
+      existing.contentMd = remote.contentMd ?? existing.contentMd;
+      existing.remoteThumbUrl =
+        remote.previewImageUrl || remote.thumbnailUrl || existing.remoteThumbUrl;
+      existing.sourceUrl = remote.sourceUrl || remote.arenaUrl || existing.sourceUrl;
+      continue;
+    }
+
+    store.discoveryItems.unshift({
+      id: randomUUID(),
+      source: "arena_view_cache",
+      arenaBlockId: remote.arenaBlockId,
+      type: remote.type,
+      title: remote.title,
+      descriptionMd: remote.descriptionMd,
+      contentMd: remote.contentMd,
+      sourceUrl: remote.sourceUrl || remote.arenaUrl,
+      authorName: remote.authorName || null,
+      authorSlug: remote.authorSlug || null,
+      thumbPath: null,
+      remoteThumbUrl: remote.previewImageUrl || remote.thumbnailUrl || null,
+      thumbSizeBytes: 0,
+      connectionsCount: 1,
+      publishedAt: remote.updatedAt || new Date().toISOString(),
+      lastShownAt: null,
+      seenCount: 0,
+    });
+    added += 1;
+  }
+
+  if (store.discoveryItems.length > 120) {
+    store.discoveryItems = store.discoveryItems.slice(0, 120);
+  }
+
+  await persistDemoStore(store);
+  return added;
+}
+
+/**
+ * Connects a single remote Are.na block preview into one or more local demo channels.
+ */
+export async function connectDemoBridgedBlock(input: {
+  block: BridgeRemoteBlockPreview;
+  channelIds: string[];
+}): Promise<{ block: BlockSummary; connectedChannelIds: string[] }> {
+  const store = await ensureDemoStoreLoaded();
+  const nowIso = new Date().toISOString();
+
+  let demoBlock = store.blocks.find(
+    (b) => b.arenaBlockId === input.block.arenaBlockId
+  );
+
+  if (!demoBlock) {
+    if (store.blocks.length >= DEMO_MAX_BLOCKS) {
+      throw new Error(
+        `Preview demo mode is capped at ${DEMO_MAX_BLOCKS} blocks.`
+      );
+    }
+    const fileRef =
+      input.block.previewImageUrl || input.block.thumbnailUrl || null;
+    const thumbRef =
+      input.block.thumbnailUrl || input.block.previewImageUrl || null;
+
+    demoBlock = {
+      id: randomUUID(),
+      authorId: store.user.id,
+      authorUsername: input.block.authorSlug || store.user.username,
+      authorFullName: input.block.authorName || store.user.fullName,
+      type: input.block.type,
+      origin: "arena_bridged",
+      title: input.block.title,
+      descriptionMd: input.block.descriptionMd,
+      contentMd: input.block.contentMd,
+      sourceUrl: input.block.sourceUrl,
+      embedHtml: input.block.embedHtml,
+      altText: input.block.title,
+      localFilePath: fileRef,
+      thumbFilePath: thumbRef,
+      mimeType: input.block.attachmentContentType,
+      fileSizeBytes: input.block.attachmentFileSize,
+      width: null,
+      height: null,
+      linkedChannelId: null,
+      arenaBlockId: input.block.arenaBlockId,
+      arenaSourceUrl: input.block.arenaUrl,
+      syncState: "synced",
+      discoveryLastShownAt: null,
+      discoverySeenCount: 0,
+      createdAt: input.block.updatedAt || nowIso,
+      updatedAt: input.block.updatedAt || nowIso,
+    };
+    store.blocks.unshift(demoBlock);
+    await persistDemoStore(store);
+  }
+
+  const connectedChannelIds: string[] = [];
+  for (const channelId of input.channelIds) {
+    try {
+      await createDemoConnection({ channelId, blockId: demoBlock.id });
+      connectedChannelIds.push(channelId);
+    } catch {
+      // Skip invalid channels
+    }
+  }
+
+  const refreshedStore = await ensureDemoStoreLoaded();
+  const finalBlock =
+    refreshedStore.blocks.find((b) => b.id === demoBlock.id) ?? demoBlock;
+  return {
+    block: toBlockSummary(refreshedStore, finalBlock),
+    connectedChannelIds,
+  };
+}
+
+export async function getDemoSyncStatsAndChannels(): Promise<{
+  stats: {
+    totalChannels: number;
+    pullMirrorChannels: number;
+    bidirectionalChannels: number;
+    syncedBlocks: number;
+    pendingPushCount: number;
+    archivedLocalOnlyCount: number;
+    conflictCount: number;
+    verifiedMediaCount: number;
+  };
+  channels: ChannelSummary[];
+}> {
+  const store = await ensureDemoStoreLoaded();
+  const channels = store.channels
+    .map((c) => toChannelSummary(store, c, false))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+  let pullMirrorChannels = 0;
+  let bidirectionalChannels = 0;
+  for (const c of store.channels) {
+    if (c.bridgeSyncMode === "pull_mirror") pullMirrorChannels += 1;
+    if (c.bridgeSyncMode === "bidirectional") bidirectionalChannels += 1;
+  }
+
+  const syncedBlocks = store.blocks.filter(
+    (b) => b.origin === "arena_bridged" || Boolean(b.arenaBlockId)
+  ).length;
+
+  return {
+    stats: {
+      totalChannels: store.channels.length,
+      pullMirrorChannels,
+      bidirectionalChannels,
+      syncedBlocks,
+      pendingPushCount: 0,
+      archivedLocalOnlyCount: 0,
+      conflictCount: 0,
+      verifiedMediaCount: store.blocks.filter((b) => Boolean(b.localFilePath)).length,
+    },
+    channels,
+  };
+}
+

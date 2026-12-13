@@ -1,0 +1,389 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import Link from "next/link";
+import Markdown from "react-markdown";
+import {
+  ArrowLeft,
+  ArrowRight,
+  ExternalLink,
+  FileText,
+  Info,
+  Maximize2,
+  Paperclip,
+  X,
+} from "lucide-react";
+import { isSafeHttpUrl, toMediaUrl } from "@/lib/media-url";
+import type { BlockSummary, ConnectionWithBlock } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+export interface PresentationModeProps {
+  channelTitle: string;
+  connections: ConnectionWithBlock[];
+  initialIndex?: number;
+  onExit: () => void;
+  onInspectBlock: (block: BlockSummary) => void;
+}
+
+export function PresentationMode({
+  channelTitle,
+  connections,
+  initialIndex = 0,
+  onExit,
+  onInspectBlock,
+}: PresentationModeProps) {
+  const [index, setIndex] = useState(initialIndex);
+  const [showInfo, setShowInfo] = useState(true);
+
+  const safeIndex =
+    connections.length === 0
+      ? 0
+      : ((index % connections.length) + connections.length) % connections.length;
+  const activeConnection = connections[safeIndex] ?? null;
+  const activeBlock = activeConnection?.block ?? null;
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const isInputFocused =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable);
+      if (isInputFocused) return;
+
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onExit();
+        return;
+      }
+
+      if (event.key === "i" || event.key === "I") {
+        event.preventDefault();
+        setShowInfo((prev) => !prev);
+        return;
+      }
+
+      if (connections.length === 0) return;
+
+      if (event.key === "ArrowRight" || event.key === " ") {
+        event.preventDefault();
+        setIndex((prev) => (prev + 1) % connections.length);
+      } else if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        setIndex((prev) => (prev - 1 + connections.length) % connections.length);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [connections.length, onExit]);
+
+  const mediaUrl = activeBlock
+    ? toMediaUrl(activeBlock.localFilePath || activeBlock.thumbFilePath)
+    : null;
+  const safeSourceUrl = activeBlock && isSafeHttpUrl(activeBlock.sourceUrl)
+    ? activeBlock.sourceUrl
+    : null;
+  const safeArenaUrl = activeBlock && isSafeHttpUrl(activeBlock.arenaSourceUrl)
+    ? activeBlock.arenaSourceUrl
+    : null;
+
+  const isVisualImage =
+    Boolean(mediaUrl) &&
+    activeBlock !== null &&
+    (activeBlock.type === "Image" ||
+      activeBlock.type === "Link" ||
+      activeBlock.type === "Media" ||
+      activeBlock.mimeType?.startsWith("image/"));
+  const isVideo =
+    Boolean(mediaUrl) && activeBlock?.mimeType?.startsWith("video/");
+  const isAudio =
+    Boolean(mediaUrl) && activeBlock?.mimeType?.startsWith("audio/");
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Presentation mode for ${channelTitle}`}
+      className="fixed inset-0 z-50 flex flex-col bg-arena-bg text-arena-fg"
+    >
+      {/* Minimal Top Controls */}
+      <header className="flex shrink-0 items-center justify-between gap-4 border-b border-arena-border px-6 py-3.5">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="truncate text-sm font-medium text-arena-fg">
+            {channelTitle}
+          </span>
+          {connections.length > 0 && (
+            <span className="arena-mono-axis shrink-0 text-xs text-arena-fg-muted">
+              {safeIndex + 1} / {connections.length}
+            </span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowInfo((prev) => !prev)}
+            aria-pressed={showInfo}
+            title="Toggle caption overlay (I)"
+            className={cn(
+              "inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border px-2.5 py-1.5 text-xs font-medium transition-colors",
+              showInfo
+                ? "border-arena-fg bg-arena-fg text-arena-bg"
+                : "border-arena-border bg-arena-bg text-arena-fg hover:border-arena-border-strong"
+            )}
+          >
+            <Info className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Info</span>
+            <kbd className="arena-mono-axis text-[10px] opacity-70">I</kbd>
+          </button>
+
+          {activeBlock && (
+            <button
+              type="button"
+              onClick={() => onInspectBlock(activeBlock)}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
+            >
+              <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Inspect</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onExit}
+            aria-label="Exit presentation mode"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Exit</span>
+            <kbd className="arena-mono-axis text-[10px] opacity-70">Esc</kbd>
+          </button>
+        </div>
+      </header>
+
+      {/* Main Centered Stage */}
+      <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-12 py-8">
+        {!activeBlock ? (
+          <div className="max-w-md rounded-[3px] border border-arena-border bg-arena-surface p-10 text-center">
+            <p className="text-sm text-arena-fg-muted">
+              No blocks in this channel yet.
+            </p>
+            <button
+              type="button"
+              onClick={onExit}
+              className="mt-4 cursor-pointer rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-1.5 text-xs font-medium text-arena-bg"
+            >
+              Return to channel
+            </button>
+          </div>
+        ) : (
+          <>
+            {/* Left Step Hit Target */}
+            {connections.length > 1 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setIndex(
+                    (prev) => (prev - 1 + connections.length) % connections.length
+                  )
+                }
+                aria-label="Previous block"
+                className="absolute left-4 z-10 inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-[3px] border border-arena-border bg-arena-bg/90 text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface"
+              >
+                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+
+            {/* Centered Asset Canvas */}
+            <div className="flex h-full w-full max-w-5xl items-center justify-center">
+              {isVideo && mediaUrl ? (
+                <video
+                  key={activeBlock.id}
+                  src={mediaUrl}
+                  controls
+                  className="max-h-full max-w-full rounded-[3px] border border-arena-border bg-arena-surface"
+                />
+              ) : isAudio && mediaUrl ? (
+                <div className="w-full max-w-lg rounded-[3px] border border-arena-border bg-arena-surface p-8 text-center">
+                  <p className="text-xs uppercase tracking-wider text-arena-fg-muted">
+                    Audio Attachment
+                  </p>
+                  <h2 className="mt-2 text-lg font-medium text-arena-fg">
+                    {activeBlock.title || "Untitled Audio"}
+                  </h2>
+                  <audio
+                    key={activeBlock.id}
+                    src={mediaUrl}
+                    controls
+                    className="mt-5 w-full"
+                  />
+                </div>
+              ) : isVisualImage && mediaUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  key={activeBlock.id}
+                  src={mediaUrl}
+                  alt={activeBlock.altText || activeBlock.title || activeBlock.type}
+                  referrerPolicy="no-referrer"
+                  className="max-h-full max-w-full rounded-[2px] object-contain"
+                />
+              ) : activeBlock.type === "Text" ? (
+                <article className="max-h-full w-full max-w-2xl overflow-y-auto rounded-[3px] border border-arena-border bg-arena-surface p-10">
+                  {activeBlock.title && (
+                    <h2 className="mb-4 text-xl font-medium tracking-tight text-arena-fg">
+                      {activeBlock.title}
+                    </h2>
+                  )}
+                  <div className="prose prose-sm max-w-none text-arena-fg">
+                    <Markdown>{activeBlock.contentMd || ""}</Markdown>
+                  </div>
+                </article>
+              ) : activeBlock.type === "Channel" && activeBlock.linkedChannel ? (
+                <div className="w-full max-w-lg rounded-[3px] border border-arena-border bg-arena-surface p-10 text-center">
+                  <p className="text-xs uppercase tracking-wider text-arena-fg-muted">
+                    Linked Channel
+                  </p>
+                  <h2 className="mt-2 text-2xl font-medium text-arena-fg">
+                    {activeBlock.linkedChannel.title}
+                  </h2>
+                  <p className="arena-mono-axis mt-2 text-xs text-arena-fg-muted">
+                    {activeBlock.linkedChannel.blockCount} blocks ·{" "}
+                    {activeBlock.linkedChannel.visibility}
+                  </p>
+                  <Link
+                    href={`/${activeBlock.linkedChannel.ownerUsername}/${activeBlock.linkedChannel.slug}`}
+                    className="mt-6 inline-flex items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
+                  >
+                    <span>Open channel</span>
+                  </Link>
+                </div>
+              ) : (
+                <div className="w-full max-w-xl rounded-[3px] border border-arena-border bg-arena-surface p-10 text-center">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-[3px] border border-arena-border bg-arena-bg text-arena-fg-muted">
+                    {activeBlock.type === "Attachment" ? (
+                      <Paperclip className="h-5 w-5" aria-hidden="true" />
+                    ) : (
+                      <FileText className="h-5 w-5" aria-hidden="true" />
+                    )}
+                  </div>
+                  <p className="mt-4 text-xs text-arena-fg-muted">
+                    {activeBlock.type}
+                    {activeBlock.mimeType ? ` · ${activeBlock.mimeType}` : ""}
+                  </p>
+                  <h2 className="mt-2 text-xl font-medium text-arena-fg">
+                    {activeBlock.title || `Untitled ${activeBlock.type}`}
+                  </h2>
+                  {activeBlock.contentMd && (
+                    <p className="mt-3 whitespace-pre-wrap text-sm leading-relaxed text-arena-fg-secondary">
+                      {activeBlock.contentMd.slice(0, 600)}
+                    </p>
+                  )}
+                  <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                    {mediaUrl && (
+                      <a
+                        href={mediaUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-3.5 py-1.5 text-xs font-medium text-arena-bg"
+                      >
+                        <span>Open local file</span>
+                        <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                      </a>
+                    )}
+                    {safeSourceUrl && (
+                      <a
+                        href={safeSourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-[3px] border border-arena-border bg-arena-bg px-3.5 py-1.5 text-xs font-medium text-arena-fg"
+                      >
+                        <span>Open source</span>
+                        <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Right Step Hit Target */}
+            {connections.length > 1 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setIndex((prev) => (prev + 1) % connections.length)
+                }
+                aria-label="Next block"
+                className="absolute right-4 z-10 inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-[3px] border border-arena-border bg-arena-bg/90 text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface"
+              >
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+          </>
+        )}
+
+        {/* Toggleable Caption / Description Overlay (`I`) */}
+        {showInfo && activeBlock && (
+          <aside className="absolute right-6 bottom-5 left-6 z-20 mx-auto max-w-3xl rounded-[3px] border border-arena-border-strong bg-arena-bg/95 px-5 py-3.5 backdrop-blur-sm">
+            <div className="flex flex-wrap items-baseline justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="truncate text-sm font-medium text-arena-fg">
+                  {activeBlock.title ||
+                    activeBlock.linkedChannel?.title ||
+                    `Untitled ${activeBlock.type}`}
+                </h3>
+                {activeBlock.descriptionMd && (
+                  <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-arena-fg-secondary">
+                    {activeBlock.descriptionMd}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-3 text-[11px] text-arena-fg-muted">
+                <span>{activeBlock.type}</span>
+                {activeBlock.origin === "arena_bridged" && (
+                  safeArenaUrl ? (
+                    <a
+                      href={safeArenaUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-medium text-arena-fg underline underline-offset-2"
+                    >
+                      ↗ Are.na
+                    </a>
+                  ) : (
+                    <span className="font-medium text-arena-fg">↗ Are.na</span>
+                  )
+                )}
+                {safeSourceUrl && (
+                  <a
+                    href={safeSourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 hover:text-arena-fg hover:underline"
+                  >
+                    <span>Source</span>
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                )}
+              </div>
+            </div>
+          </aside>
+        )}
+      </div>
+
+      {/* Subtle Keyboard Hint Footer */}
+      <footer className="flex shrink-0 items-center justify-between border-t border-arena-border px-6 py-2.5 text-[11px] text-arena-fg-subtle">
+        <span>← / → navigate · I toggle info · Esc exit</span>
+        {activeConnection && (
+          <span className="arena-mono-axis">
+            Connected{" "}
+            {new Date(activeConnection.connectedAt).toLocaleDateString()}
+          </span>
+        )}
+      </footer>
+    </div>
+  );
+}

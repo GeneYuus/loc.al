@@ -1,0 +1,461 @@
+import { eq } from "drizzle-orm";
+import { db, pool } from "./index";
+import { users, type User } from "./schema";
+
+/**
+ * Idempotent PostgreSQL 17 startup DDL aligned 1:1 with src/db/schema.ts.
+ * Enables zero-manual-step boot inside Docker Compose while remaining fully
+ * compatible with `drizzle-kit` migrations.
+ */
+const STARTUP_DDL_STATEMENTS: readonly string[] = [
+  `CREATE EXTENSION IF NOT EXISTS pgcrypto;`,
+
+  `DO $$ BEGIN
+    CREATE TYPE channel_visibility AS ENUM ('open', 'closed', 'private');
+  EXCEPTION
+    WHEN duplicate_object THEN NULL;
+  END $$;`,
+
+  `DO $$ BEGIN
+    CREATE TYPE bridge_sync_mode AS ENUM ('none', 'pull_mirror', 'bidirectional');
+  EXCEPTION
+    WHEN duplicate_object THEN NULL;
+  END $$;`,
+
+  `DO $$ BEGIN
+    CREATE TYPE block_type AS ENUM ('Image', 'Text', 'Link', 'Attachment', 'Media', 'Channel');
+  EXCEPTION
+    WHEN duplicate_object THEN NULL;
+  END $$;`,
+
+  `DO $$ BEGIN
+    CREATE TYPE block_origin AS ENUM ('local', 'arena_bridged');
+  EXCEPTION
+    WHEN duplicate_object THEN NULL;
+  END $$;`,
+
+  `DO $$ BEGIN
+    CREATE TYPE user_role AS ENUM ('admin', 'member');
+  EXCEPTION
+    WHEN duplicate_object THEN NULL;
+  END $$;`,
+
+  `DO $$ BEGIN
+    CREATE TYPE user_theme AS ENUM ('light', 'dark', 'dawn', 'dusk', 'twilight', 'system');
+  EXCEPTION
+    WHEN duplicate_object THEN NULL;
+  END $$;`,
+
+  `ALTER TYPE user_theme ADD VALUE IF NOT EXISTS 'dawn';`,
+  `ALTER TYPE user_theme ADD VALUE IF NOT EXISTS 'dusk';`,
+  `ALTER TYPE user_theme ADD VALUE IF NOT EXISTS 'twilight';`,
+
+  `DO $$ BEGIN
+    CREATE TYPE default_channel_view AS ENUM ('grid', 'table');
+  EXCEPTION
+    WHEN duplicate_object THEN NULL;
+  END $$;`,
+
+  `DO $$ BEGIN
+    CREATE TYPE grid_density AS ENUM ('compact', 'comfortable');
+  EXCEPTION
+    WHEN duplicate_object THEN NULL;
+  END $$;`,
+
+  `DO $$ BEGIN
+    CREATE TYPE arena_auth_method AS ENUM ('pat', 'oauth2');
+  EXCEPTION
+    WHEN duplicate_object THEN NULL;
+  END $$;`,
+
+  `DO $$ BEGIN
+    CREATE TYPE arena_token_scope AS ENUM ('read', 'write');
+  EXCEPTION
+    WHEN duplicate_object THEN NULL;
+  END $$;`,
+
+  `DO $$ BEGIN
+    CREATE TYPE arena_user_tier AS ENUM ('free', 'premium', 'supporter');
+  EXCEPTION
+    WHEN duplicate_object THEN NULL;
+  END $$;`,
+
+  `DO $$ BEGIN
+    CREATE TYPE sync_state AS ENUM ('local_only', 'synced', 'pending_push', 'archived_local_only', 'conflict');
+  EXCEPTION
+    WHEN duplicate_object THEN NULL;
+  END $$;`,
+
+  `DO $$ BEGIN
+    CREATE TYPE sync_direction AS ENUM ('pull', 'push', 'bidirectional');
+  EXCEPTION
+    WHEN duplicate_object THEN NULL;
+  END $$;`,
+
+  `DO $$ BEGIN
+    CREATE TYPE sync_run_status AS ENUM ('queued', 'running', 'completed', 'failed');
+  EXCEPTION
+    WHEN duplicate_object THEN NULL;
+  END $$;`,
+
+  `DO $$ BEGIN
+    CREATE TYPE discovery_source AS ENUM ('arena_view_cache', 'miniflux_rss', 'local_folder');
+  EXCEPTION
+    WHEN duplicate_object THEN NULL;
+  END $$;`,
+
+  `CREATE TABLE IF NOT EXISTS users (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    username text NOT NULL UNIQUE,
+    full_name text,
+    avatar_path text,
+    is_local_owner boolean NOT NULL DEFAULT false,
+    arena_user_id bigint UNIQUE,
+    password_hash text,
+    role user_role NOT NULL DEFAULT 'member',
+    last_login_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now()
+  );`,
+
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash text;`,
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS role user_role NOT NULL DEFAULT 'member';`,
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at timestamptz;`,
+
+  `CREATE TABLE IF NOT EXISTS user_sessions (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash text NOT NULL UNIQUE,
+    expires_at timestamptz NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+  );`,
+
+  `CREATE INDEX IF NOT EXISTS user_sessions_user_id_idx ON user_sessions(user_id);`,
+  `CREATE INDEX IF NOT EXISTS user_sessions_expires_at_idx ON user_sessions(expires_at);`,
+
+  `CREATE TABLE IF NOT EXISTS user_preferences (
+    user_id uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    theme user_theme NOT NULL DEFAULT 'system',
+    default_channel_view default_channel_view NOT NULL DEFAULT 'grid',
+    grid_density grid_density NOT NULL DEFAULT 'comfortable',
+    auto_prune_enabled boolean NOT NULL DEFAULT false,
+    online_block_cap integer NOT NULL DEFAULT 200,
+    prune_high_water integer NOT NULL DEFAULT 185,
+    prune_low_water integer NOT NULL DEFAULT 160,
+    updated_at timestamptz NOT NULL DEFAULT now()
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS arena_credentials (
+    user_id uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    auth_method arena_auth_method NOT NULL,
+    access_token_enc text NOT NULL,
+    scope arena_token_scope NOT NULL DEFAULT 'read',
+    arena_user_id bigint,
+    arena_username text,
+    arena_tier arena_user_tier,
+    connected_at timestamptz NOT NULL DEFAULT now(),
+    last_verified_at timestamptz NOT NULL DEFAULT now()
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS channels (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    owner_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    slug text NOT NULL UNIQUE,
+    title text NOT NULL,
+    description_md text,
+    visibility channel_visibility NOT NULL DEFAULT 'closed',
+    arena_channel_id bigint UNIQUE,
+    arena_slug text,
+    bridge_sync_mode bridge_sync_mode NOT NULL DEFAULT 'none',
+    last_synced_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+  );`,
+
+  `CREATE INDEX IF NOT EXISTS channels_owner_id_idx ON channels(owner_id);`,
+  `CREATE INDEX IF NOT EXISTS channels_visibility_idx ON channels(visibility);`,
+
+  `CREATE TABLE IF NOT EXISTS blocks (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    author_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    type block_type NOT NULL,
+    origin block_origin NOT NULL DEFAULT 'local',
+    title text,
+    description_md text,
+    content_md text,
+    source_url text,
+    embed_html text,
+    alt_text text,
+    local_file_path text,
+    thumb_file_path text,
+    mime_type text,
+    file_size_bytes bigint,
+    width integer,
+    height integer,
+    linked_channel_id uuid REFERENCES channels(id) ON DELETE SET NULL,
+    arena_block_id bigint UNIQUE,
+    arena_source_url text,
+    arena_snapshot_json jsonb,
+    search_tsv tsvector GENERATED ALWAYS AS (
+      setweight(to_tsvector('english', coalesce(title, '')), 'A') ||
+      setweight(to_tsvector('english', coalesce(description_md, '')), 'B') ||
+      setweight(to_tsvector('english', coalesce(content_md, '')), 'C') ||
+      setweight(to_tsvector('english', coalesce(alt_text, '')), 'D')
+    ) STORED,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+  );`,
+
+  `CREATE INDEX IF NOT EXISTS blocks_author_id_idx ON blocks(author_id);`,
+  `CREATE INDEX IF NOT EXISTS blocks_type_idx ON blocks(type);`,
+  `CREATE INDEX IF NOT EXISTS blocks_linked_channel_id_idx ON blocks(linked_channel_id);`,
+  `CREATE INDEX IF NOT EXISTS blocks_search_tsv_gin_idx ON blocks USING GIN (search_tsv);`,
+
+  `CREATE TABLE IF NOT EXISTS connections (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    channel_id uuid NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    block_id uuid NOT NULL REFERENCES blocks(id) ON DELETE CASCADE,
+    connected_by_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    position double precision NOT NULL DEFAULT 0,
+    is_pinned boolean NOT NULL DEFAULT false,
+    arena_connection_id bigint UNIQUE,
+    connected_at timestamptz NOT NULL DEFAULT now()
+  );`,
+
+  `CREATE UNIQUE INDEX IF NOT EXISTS connections_channel_block_unique_idx ON connections(channel_id, block_id);`,
+  `CREATE INDEX IF NOT EXISTS connections_channel_position_idx ON connections(channel_id, position);`,
+  `CREATE INDEX IF NOT EXISTS connections_block_id_idx ON connections(block_id);`,
+
+  `CREATE TABLE IF NOT EXISTS comments (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    block_id uuid NOT NULL REFERENCES blocks(id) ON DELETE CASCADE,
+    author_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    body_md text NOT NULL,
+    arena_comment_id bigint UNIQUE,
+    created_at timestamptz NOT NULL DEFAULT now()
+  );`,
+
+  `CREATE INDEX IF NOT EXISTS comments_block_id_idx ON comments(block_id);`,
+  `CREATE INDEX IF NOT EXISTS comments_author_id_idx ON comments(author_id);`,
+
+  `ALTER TABLE channels ADD COLUMN IF NOT EXISTS protect_from_prune boolean NOT NULL DEFAULT false;`,
+
+  `ALTER TABLE blocks ADD COLUMN IF NOT EXISTS sync_state sync_state NOT NULL DEFAULT 'local_only';`,
+  `ALTER TABLE blocks ADD COLUMN IF NOT EXISTS local_verified_sha256 text;`,
+  `ALTER TABLE blocks ADD COLUMN IF NOT EXISTS online_pruned_at timestamptz;`,
+  `ALTER TABLE blocks ADD COLUMN IF NOT EXISTS protect_from_prune boolean NOT NULL DEFAULT false;`,
+  `CREATE INDEX IF NOT EXISTS blocks_sync_state_idx ON blocks(sync_state);`,
+
+  `ALTER TABLE connections ADD COLUMN IF NOT EXISTS sync_state sync_state NOT NULL DEFAULT 'local_only';`,
+  `ALTER TABLE connections ADD COLUMN IF NOT EXISTS local_verified_sha256 text;`,
+  `ALTER TABLE connections ADD COLUMN IF NOT EXISTS online_pruned_at timestamptz;`,
+  `ALTER TABLE connections ADD COLUMN IF NOT EXISTS protect_from_prune boolean NOT NULL DEFAULT false;`,
+  `CREATE INDEX IF NOT EXISTS connections_sync_state_idx ON connections(sync_state);`,
+
+  `ALTER TABLE comments ADD COLUMN IF NOT EXISTS sync_state sync_state NOT NULL DEFAULT 'local_only';`,
+
+  `CREATE TABLE IF NOT EXISTS arena_http_cache (
+    cache_key text PRIMARY KEY,
+    etag text,
+    status_code integer NOT NULL DEFAULT 200,
+    body_json jsonb NOT NULL,
+    expires_at timestamptz NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+  );`,
+
+  `CREATE INDEX IF NOT EXISTS arena_http_cache_expires_at_idx ON arena_http_cache(expires_at);`,
+
+  `CREATE TABLE IF NOT EXISTS sync_runs (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    direction sync_direction NOT NULL,
+    status sync_run_status NOT NULL DEFAULT 'queued',
+    channels_synced integer NOT NULL DEFAULT 0,
+    blocks_pulled integer NOT NULL DEFAULT 0,
+    blocks_pushed integer NOT NULL DEFAULT 0,
+    media_archived integer NOT NULL DEFAULT 0,
+    error_summary text,
+    started_at timestamptz NOT NULL DEFAULT now(),
+    finished_at timestamptz
+  );`,
+
+  `CREATE INDEX IF NOT EXISTS sync_runs_user_started_idx ON sync_runs(user_id, started_at DESC);`,
+  `CREATE INDEX IF NOT EXISTS sync_runs_status_idx ON sync_runs(status);`,
+
+  `CREATE TABLE IF NOT EXISTS prune_audit_log (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    block_id uuid NOT NULL REFERENCES blocks(id) ON DELETE CASCADE,
+    channel_id uuid NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    arena_block_id bigint,
+    arena_connection_id bigint,
+    verified_sha256 text,
+    online_count_before integer NOT NULL,
+    online_count_after integer NOT NULL,
+    pruned_at timestamptz NOT NULL DEFAULT now(),
+    restored_at timestamptz
+  );`,
+
+  `CREATE INDEX IF NOT EXISTS prune_audit_log_user_pruned_idx ON prune_audit_log(user_id, pruned_at DESC);`,
+  `CREATE INDEX IF NOT EXISTS prune_audit_log_block_channel_idx ON prune_audit_log(block_id, channel_id);`,
+
+  `ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS discovery_half_life_days integer NOT NULL DEFAULT 14;`,
+  `ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS discovery_cache_max_gb double precision NOT NULL DEFAULT 10;`,
+  `ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS miniflux_enabled boolean NOT NULL DEFAULT false;`,
+  `ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS miniflux_url text;`,
+  `ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS miniflux_api_key_enc text;`,
+  `ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS miniflux_last_synced_at timestamptz;`,
+
+  `ALTER TABLE blocks ADD COLUMN IF NOT EXISTS discovery_last_shown_at timestamptz;`,
+  `ALTER TABLE blocks ADD COLUMN IF NOT EXISTS discovery_seen_count integer NOT NULL DEFAULT 0;`,
+
+  `CREATE TABLE IF NOT EXISTS discovery_items (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    source discovery_source NOT NULL,
+    external_id text NOT NULL,
+    type block_type NOT NULL DEFAULT 'Link',
+    title text,
+    description_md text,
+    content_md text,
+    source_url text,
+    author_name text,
+    author_slug text,
+    arena_block_id bigint,
+    remote_thumb_url text,
+    thumb_path text,
+    thumb_bytes bigint NOT NULL DEFAULT 0,
+    connections_count integer NOT NULL DEFAULT 0,
+    published_at timestamptz NOT NULL DEFAULT now(),
+    fetched_at timestamptz NOT NULL DEFAULT now(),
+    last_shown_at timestamptz,
+    seen_count integer NOT NULL DEFAULT 0,
+    metadata_json jsonb
+  );`,
+
+  `CREATE UNIQUE INDEX IF NOT EXISTS discovery_items_source_external_unique_idx ON discovery_items(source, external_id);`,
+  `CREATE INDEX IF NOT EXISTS discovery_items_source_published_idx ON discovery_items(source, published_at DESC);`,
+  `CREATE INDEX IF NOT EXISTS discovery_items_lru_idx ON discovery_items(last_shown_at ASC NULLS FIRST, fetched_at ASC);`,
+
+  `DO $$ BEGIN
+    CREATE EXTENSION IF NOT EXISTS pg_trgm;
+  EXCEPTION
+    WHEN insufficient_privilege OR undefined_file OR feature_not_supported THEN NULL;
+  END $$;`,
+
+  `DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm') THEN
+      EXECUTE 'CREATE INDEX IF NOT EXISTS channels_title_trgm_idx ON channels USING GIN (title gin_trgm_ops)';
+      EXECUTE 'CREATE INDEX IF NOT EXISTS blocks_title_trgm_idx ON blocks USING GIN (title gin_trgm_ops)';
+      EXECUTE 'CREATE INDEX IF NOT EXISTS comments_body_trgm_idx ON comments USING GIN (body_md gin_trgm_ops)';
+    END IF;
+  END $$;`,
+];
+
+/**
+ * Ensures an idempotent default local owner user (`is_local_owner = true`) exists
+ * so single-user self-hosting works immediately on first boot.
+ */
+export async function ensureDefaultLocalOwner(): Promise<User> {
+  const existing = await db
+    .select()
+    .from(users)
+    .where(eq(users.isLocalOwner, true))
+    .limit(1);
+
+  if (existing[0]) {
+    return existing[0];
+  }
+
+  const rawUsername = process.env.LOCAL_OWNER_USERNAME?.trim() || "local";
+  const username = rawUsername
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, "")
+    .slice(0, 64) || "local";
+  const fullName =
+    process.env.LOCAL_OWNER_FULL_NAME?.trim() || "Local Owner";
+
+  await db
+    .insert(users)
+    .values({
+      username,
+      fullName,
+      isLocalOwner: true,
+    })
+    .onConflictDoNothing();
+
+  const [owner] = await db
+    .select()
+    .from(users)
+    .where(eq(users.isLocalOwner, true))
+    .limit(1);
+
+  if (owner) {
+    return owner;
+  }
+
+  const [byUsername] = await db
+    .select()
+    .from(users)
+    .where(eq(users.username, username))
+    .limit(1);
+
+  if (!byUsername) {
+    throw new Error("Failed to seed or locate default local owner user.");
+  }
+
+  return byUsername;
+}
+
+let migrationPromise: Promise<User> | null = null;
+
+/**
+ * Runs idempotent PostgreSQL 17 schema setup + default local owner seed.
+ * Concurrent calls share the same in-flight promise.
+ */
+export async function runStartupMigration(): Promise<User> {
+  if (!migrationPromise) {
+    migrationPromise = (async () => {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        for (const statement of STARTUP_DDL_STATEMENTS) {
+          await client.query(statement);
+        }
+        await client.query("COMMIT");
+      } catch (err) {
+        await client.query("ROLLBACK");
+        migrationPromise = null;
+        throw err;
+      } finally {
+        client.release();
+      }
+
+      try {
+        return await ensureDefaultLocalOwner();
+      } catch (err) {
+        migrationPromise = null;
+        throw err;
+      }
+    })();
+  }
+  return migrationPromise;
+}
+
+const isDirectExecution =
+  typeof process !== "undefined" &&
+  Array.isArray(process.argv) &&
+  typeof process.argv[1] === "string" &&
+  /(?:^|[/\\])migrate\.(?:ts|cjs|mjs|js)$/.test(process.argv[1]);
+
+if (isDirectExecution) {
+  runStartupMigration()
+    .then((owner) => {
+      console.log(
+        `[loc.al] PostgreSQL 17 migration complete. Local owner: @${owner.username} (${owner.id})`
+      );
+      return pool.end();
+    })
+    .catch((error) => {
+      console.error("[loc.al] Migration failed:", error);
+      process.exitCode = 1;
+    });
+}

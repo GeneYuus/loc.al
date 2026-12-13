@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>loc.al Web Clipper</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #ffffff;
+      --surface: #f7f7f7;
+      --fg: #111111;
+      --fg-muted: #585858;
+      --border: #d9d9d9;
+      --border-strong: #999999;
+      --danger: #b91c1c;
+      --danger-bg: #fef2f2;
+      --open: #16794c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      width: 360px;
+      min-height: 440px;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      font-size: 14px;
+    }
+    .btn-ghost {
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--fg-muted);
+      border-radius: 3px;
+      padding: 4px 8px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .btn-ghost:hover {
+      border-color: var(--border-strong);
+      color: var(--fg);
+    }
+    main {
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .panel {
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      background: var(--surface);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .hidden { display: none !important; }
+    label {
+      display: block;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--fg-muted);
+      margin-bottom: 3px;
+    }
+    input, textarea, select {
+      width: 100%;
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      background: var(--bg);
+      color: var(--fg);
+      padding: 7px 9px;
+      font-family: inherit;
+      font-size: 12px;
+    }
+    input:focus, textarea:focus, select:focus {
+      outline: none;
+      border-color: var(--fg);
+    }
+    textarea {
+      resize: vertical;
+      min-height: 68px;
+    }
+    .tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      padding: 3px;
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      background: var(--surface);
+    }
+    .tab-btn {
+      border: 1px solid transparent;
+      border-radius: 2px;
+      background: transparent;
+      color: var(--fg-muted);
+      padding: 5px 8px;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      border-color: var(--border);
+      background: var(--bg);
+      color: var(--fg);
+    }
+    .btn-primary {
+      width: 100%;
+      border: 1px solid var(--fg);
+      background: var(--fg);
+      color: var(--bg);
+      border-radius: 3px;
+      padding: 9px 12px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .btn-primary:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .meta-hint {
+      font-size: 11px;
+      color: var(--fg-muted);
+    }
+    .status {
+      border-radius: 3px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      padding: 8px 10px;
+      font-size: 11px;
+      color: var(--fg);
+      word-break: break-word;
+    }
+    .status.error {
+      border-color: var(--danger);
+      background: var(--danger-bg);
+      color: var(--danger);
+    }
+    .status.success {
+      border-color: var(--open);
+      color: var(--open);
+    }
+    .status a {
+      color: inherit;
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <span class="brand">loc.al Clipper</span>
+    <button id="toggle-settings" type="button" class="btn-ghost">Server Settings</button>
+  </header>
+
+  <main>
+    <section id="settings-panel" class="panel hidden" aria-label="Server configuration">
+      <div>
+        <label for="server-url">loc.al Server URL</label>
+        <input id="server-url" type="url" placeholder="http://100.78.162.22:3080" />
+      </div>
+      <div>
+        <label for="api-key">X-Local-Api-Key (optional)</label>
+        <input id="api-key" type="password" placeholder="Matches LOCAL_API_KEY on server" autocomplete="off" />
+      </div>
+      <div class="row">
+        <button id="save-settings" type="button" class="btn-primary">Save &amp; Refresh Channels</button>
+      </div>
+    </section>
+
+    <div class="row">
+      <span id="clip-context" class="meta-hint">Ready to save</span>
+      <button id="refresh-channels" type="button" class="btn-ghost">Refresh</button>
+    </div>
+
+    <div class="tabs" role="tablist" aria-label="Clip type">
+      <button id="tab-url" type="button" role="tab" aria-selected="true" class="tab-btn active">URL / Image</button>
+      <button id="tab-text" type="button" role="tab" aria-selected="false" class="tab-btn">Text Note</button>
+    </div>
+
+    <form id="clip-form">
+      <div id="url-field-group" style="margin-bottom: 10px;">
+        <label for="clip-url">Source URL or Image URL</label>
+        <input id="clip-url" type="url" placeholder="https://..." />
+      </div>
+
+      <div id="text-field-group" class="hidden" style="margin-bottom: 10px;">
+        <label for="clip-content">Text / Markdown Content</label>
+        <textarea id="clip-content" placeholder="Highlighted quote or note..."></textarea>
+      </div>
+
+      <div style="margin-bottom: 10px;">
+        <label for="clip-title">Title (optional)</label>
+        <input id="clip-title" type="text" placeholder="Auto-filled from page or metadata" />
+      </div>
+
+      <div style="margin-bottom: 10px;">
+        <label for="clip-description">Description / Note (optional)</label>
+        <textarea id="clip-description" style="min-height: 48px;" placeholder="Add context..."></textarea>
+      </div>
+
+      <div style="margin-bottom: 12px;">
+        <label for="channel-select">Destination Channel</label>
+        <select id="channel-select">
+          <option value="">Loading channels...</option>
+        </select>
+      </div>
+
+      <button id="save-btn" type="submit" class="btn-primary">Save to loc.al</button>
+    </form>
+
+    <div id="status-box" class="status hidden" role="status"></div>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,468 @@
+import { createHash, randomBytes } from "node:crypto";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import sharp from "sharp";
+import { isDemoModeEnabled, resolveEffectiveMediaRoot } from "@/lib/demo-mode";
+
+export type AllowedMimeType =
+  | "image/png"
+  | "image/jpeg"
+  | "image/webp"
+  | "image/gif"
+  | "image/svg+xml"
+  | "application/pdf"
+  | "video/mp4"
+  | "audio/mpeg"
+  | "text/plain"
+  | "text/markdown";
+
+export interface DetectedFileType {
+  mimeType: AllowedMimeType;
+  extension: string;
+  isThumbnailable: boolean;
+}
+
+export interface StoredMediaResult {
+  sha256: string;
+  /** Relative path within MEDIA_ROOT, e.g. `sha256/ab/<sha256>.png` */
+  localFilePath: string;
+  /** Relative thumbnail path within MEDIA_ROOT, e.g. `thumbs/ab/<sha256>.webp`, or null */
+  thumbFilePath: string | null;
+  mimeType: AllowedMimeType;
+  extension: string;
+  fileSizeBytes: number;
+  width: number | null;
+  height: number | null;
+  deduplicated: boolean;
+}
+
+const THUMB_MAX_EDGE_PX = 600;
+
+export function getMediaRoot(): string {
+  return resolveEffectiveMediaRoot();
+}
+
+/**
+ * Resolves a relative media path strictly inside MEDIA_ROOT, preventing path traversal.
+ */
+export function resolveMediaPath(relativePath: string): string {
+  const root = getMediaRoot();
+  const normalizedRelative = relativePath.replace(/\\/g, "/").replace(/^\/+/, "");
+  const resolved = path.resolve(root, normalizedRelative);
+
+  if (resolved !== root && !resolved.startsWith(root + path.sep)) {
+    throw new Error("Resolved media path escapes configured MEDIA_ROOT.");
+  }
+
+  return resolved;
+}
+
+function startsWithBytes(buffer: Buffer, signature: readonly number[], offset = 0): boolean {
+  if (buffer.length < offset + signature.length) {
+    return false;
+  }
+  for (let i = 0; i < signature.length; i++) {
+    if (buffer[offset + i] !== signature[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isLikelyMp3(buffer: Buffer): boolean {
+  // ID3v2 container tag ("ID3")
+  if (startsWithBytes(buffer, [0x49, 0x44, 0x33])) {
+    return true;
+  }
+  // Raw MPEG-1/2 Layer III frame sync header
+  if (buffer.length >= 2) {
+    const b0 = buffer[0];
+    const b1 = buffer[1];
+    const syncValid = b0 === 0xff && (b1 & 0xe0) === 0xe0;
+    const mpegVersion = (b1 >> 3) & 0x03; // 0x01 is reserved
+    const layer = (b1 >> 1) & 0x03; // 0x01 is Layer III (MP3)
+    if (syncValid && mpegVersion !== 0x01 && layer === 0x01) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isValidUtf8Text(buffer: Buffer): boolean {
+  if (buffer.length === 0) {
+    return false;
+  }
+
+  // Reject NUL bytes (binary content)
+  for (let i = 0; i < buffer.length; i++) {
+    const byte = buffer[i];
+    if (byte === 0x00) {
+      return false;
+    }
+  }
+
+  let decoded: string;
+  try {
+    decoded = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+  } catch {
+    return false;
+  }
+
+  // Reject buffers dominated by non-whitespace control characters
+  let suspiciousControls = 0;
+  const sampleLength = Math.min(decoded.length, 4096);
+  for (let i = 0; i < sampleLength; i++) {
+    const code = decoded.charCodeAt(i);
+    const isControl =
+      (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) ||
+      code === 0x7f;
+    if (isControl) {
+      suspiciousControls++;
+    }
+  }
+
+  return suspiciousControls === 0;
+}
+
+function looksLikeSvg(text: string): boolean {
+  const cleaned = text
+    .replace(/^\uFEFF/, "")
+    .trimStart()
+    .replace(/^<\?xml[\s\S]*?\?>\s*/i, "")
+    .replace(/^(?:<!--[\s\S]*?-->\s*)+/g, "")
+    .replace(/^<!DOCTYPE\s+svg[^>]*>\s*/i, "")
+    .trimStart();
+
+  return /^<svg(?:\s|>|\/)/i.test(cleaned);
+}
+
+function looksLikeUnsafeHtml(text: string): boolean {
+  const head = text.replace(/^\uFEFF/, "").trimStart().slice(0, 512).toLowerCase();
+  return (
+    head.startsWith("<!doctype html") ||
+    head.startsWith("<html") ||
+    head.startsWith("<script")
+  );
+}
+
+/**
+ * Sanitizes an SVG document to strip active content, XXE declarations,
+ * inline event handlers, and executable URI schemes before persistence.
+ */
+export function sanitizeSvg(rawSvg: string): string {
+  let sanitized = rawSvg.replace(/^\uFEFF/, "");
+
+  // Strip DOCTYPE and ENTITY declarations (prevents XXE / billion laughs)
+  sanitized = sanitized.replace(/<!DOCTYPE[\s\S]*?(?:\[[\s\S]*?\]\s*)?>/gi, "");
+  sanitized = sanitized.replace(/<!ENTITY[\s\S]*?>/gi, "");
+
+  // Remove active or embedded elements completely
+  const forbiddenElements = [
+    "script",
+    "foreignObject",
+    "iframe",
+    "object",
+    "embed",
+    "applet",
+    "audio",
+    "video",
+    "link",
+    "meta",
+    "base",
+  ];
+
+  for (const tag of forbiddenElements) {
+    const pairedRegex = new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, "gi");
+    const selfClosingRegex = new RegExp(`<${tag}\\b[^>]*\\/?>`, "gi");
+    sanitized = sanitized.replace(pairedRegex, "").replace(selfClosingRegex, "");
+  }
+
+  // Strip inline event handlers (onload=, onclick=, etc.)
+  sanitized = sanitized.replace(
+    /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
+    ""
+  );
+
+  // Strip dangerous URI schemes in href / xlink:href / src / action / formaction
+  sanitized = sanitized.replace(
+    /\s+((?:xlink:)?href|src|action|formaction)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi,
+    (fullMatch, attrName: string, doubleVal?: string, singleVal?: string) => {
+      const value = (doubleVal ?? singleVal ?? "").trim();
+      const normalized = value.replace(/[\u0000-\u0020]+/g, "").toLowerCase();
+
+      if (
+        normalized.startsWith("javascript:") ||
+        normalized.startsWith("vbscript:") ||
+        normalized.startsWith("file:") ||
+        (normalized.startsWith("data:") &&
+          !/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(normalized))
+      ) {
+        return "";
+      }
+
+      // Block external network fetches from SVG <use> / <image> references
+      if (normalized.startsWith("http:") || normalized.startsWith("https:") || normalized.startsWith("//")) {
+        return "";
+      }
+
+      return ` ${attrName}="${value.replace(/"/g, "&quot;")}"`;
+    }
+  );
+
+  // Strip CSS expressions / javascript: / external url() inside style attributes or <style> blocks
+  sanitized = sanitized.replace(/expression\s*\(/gi, "");
+  sanitized = sanitized.replace(/javascript\s*:/gi, "");
+  sanitized = sanitized.replace(/@import\b[^;]*;?/gi, "");
+
+  sanitized = sanitized.trim();
+
+  if (!looksLikeSvg(sanitized)) {
+    throw new Error("Sanitized payload is no longer a valid SVG document.");
+  }
+
+  return sanitized;
+}
+
+/**
+ * Validates file magic bytes before writing to disk.
+ * Allowed: PNG, JPEG, WebP, GIF, SVG, PDF, MP4, MP3, plain text / Markdown.
+ */
+export function detectAllowedFileType(
+  buffer: Buffer,
+  originalFilename?: string
+): DetectedFileType {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    throw new Error("Cannot store an empty file.");
+  }
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (startsWithBytes(buffer, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
+    return { mimeType: "image/png", extension: "png", isThumbnailable: true };
+  }
+
+  // JPEG: FF D8 FF
+  if (startsWithBytes(buffer, [0xff, 0xd8, 0xff])) {
+    return { mimeType: "image/jpeg", extension: "jpg", isThumbnailable: true };
+  }
+
+  // WebP: RIFF....WEBP
+  if (
+    startsWithBytes(buffer, [0x52, 0x49, 0x46, 0x46], 0) &&
+    startsWithBytes(buffer, [0x57, 0x45, 0x42, 0x50], 8)
+  ) {
+    return { mimeType: "image/webp", extension: "webp", isThumbnailable: true };
+  }
+
+  // GIF87a / GIF89a
+  if (
+    startsWithBytes(buffer, [0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) ||
+    startsWithBytes(buffer, [0x47, 0x49, 0x46, 0x38, 0x39, 0x61])
+  ) {
+    return { mimeType: "image/gif", extension: "gif", isThumbnailable: true };
+  }
+
+  // PDF: %PDF-
+  if (startsWithBytes(buffer, [0x25, 0x50, 0x44, 0x46, 0x2d])) {
+    return {
+      mimeType: "application/pdf",
+      extension: "pdf",
+      isThumbnailable: false,
+    };
+  }
+
+  // MP4: ISO BMFF ("ftyp" at offset 4)
+  if (startsWithBytes(buffer, [0x66, 0x74, 0x79, 0x70], 4)) {
+    return { mimeType: "video/mp4", extension: "mp4", isThumbnailable: false };
+  }
+
+  // MP3: ID3 tag or MPEG Layer III frame sync
+  if (isLikelyMp3(buffer)) {
+    return { mimeType: "audio/mpeg", extension: "mp3", isThumbnailable: false };
+  }
+
+  // Text-based formats: SVG, Markdown, or plain text
+  if (isValidUtf8Text(buffer)) {
+    const text = buffer.toString("utf8");
+
+    if (looksLikeSvg(text)) {
+      return {
+        mimeType: "image/svg+xml",
+        extension: "svg",
+        isThumbnailable: true,
+      };
+    }
+
+    if (looksLikeUnsafeHtml(text)) {
+      throw new Error(
+        "Unsupported file type: HTML documents are not permitted in the media store."
+      );
+    }
+
+    const lowerName = originalFilename?.toLowerCase() ?? "";
+    if (lowerName.endsWith(".md") || lowerName.endsWith(".markdown")) {
+      return {
+        mimeType: "text/markdown",
+        extension: "md",
+        isThumbnailable: false,
+      };
+    }
+
+    return { mimeType: "text/plain", extension: "txt", isThumbnailable: false };
+  }
+
+  throw new Error(
+    "Unsupported file signature. Allowed formats: PNG, JPEG, WebP, GIF, SVG, PDF, MP4, MP3, plain text, or Markdown."
+  );
+}
+
+async function fileExists(absolutePath: string): Promise<boolean> {
+  try {
+    await fs.access(absolutePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function writeFileAtomically(
+  absolutePath: string,
+  data: Buffer
+): Promise<void> {
+  const dir = path.dirname(absolutePath);
+  await fs.mkdir(dir, { recursive: true });
+  const tempPath = `${absolutePath}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+  try {
+    await fs.writeFile(tempPath, data);
+    await fs.rename(tempPath, absolutePath);
+  } catch (err) {
+    await fs.unlink(tempPath).catch(() => undefined);
+    throw err;
+  }
+}
+
+/**
+ * Stores a file buffer into the SHA-256 content-addressed media store:
+ * - Validates magic bytes (and sanitizes SVG payloads before hashing/writing)
+ * - Writes original to `<MEDIA_ROOT>/sha256/<2-char>/<sha256>.<ext>` (deduplicated)
+ * - Generates WebP thumbnail (max 600px longest edge) via sharp into
+ *   `<MEDIA_ROOT>/thumbs/<2-char>/<sha256>.webp` for supported image types.
+ */
+export async function storeMediaBuffer(
+  inputBuffer: Buffer,
+  options?: { originalFilename?: string }
+): Promise<StoredMediaResult> {
+  const detected = detectAllowedFileType(
+    inputBuffer,
+    options?.originalFilename
+  );
+
+  // Sanitize SVG before hashing so deduplication hashes the clean canonical asset
+  const finalBuffer =
+    detected.mimeType === "image/svg+xml"
+      ? Buffer.from(sanitizeSvg(inputBuffer.toString("utf8")), "utf8")
+      : inputBuffer;
+
+  const sha256 = createHash("sha256").update(finalBuffer).digest("hex");
+  const prefix = sha256.slice(0, 2);
+
+  const localFilePath = path.posix.join(
+    "sha256",
+    prefix,
+    `${sha256}.${detected.extension}`
+  );
+  const absoluteOriginalPath = resolveMediaPath(localFilePath);
+
+  const alreadyExists = await fileExists(absoluteOriginalPath);
+  if (!alreadyExists) {
+    await writeFileAtomically(absoluteOriginalPath, finalBuffer);
+  }
+
+  let width: number | null = null;
+  let height: number | null = null;
+  let thumbFilePath: string | null = null;
+
+  const shouldSkipRasterThumb =
+    isDemoModeEnabled() && detected.mimeType === "image/svg+xml";
+
+  if (detected.isThumbnailable && !shouldSkipRasterThumb) {
+    try {
+      const image = sharp(finalBuffer, {
+        animated: false,
+        failOn: "none",
+      });
+      const metadata = await image.metadata();
+      width = metadata.width ?? null;
+      height = metadata.height ?? null;
+
+      const candidateThumbRelative = path.posix.join(
+        "thumbs",
+        prefix,
+        `${sha256}.webp`
+      );
+      const absoluteThumbPath = resolveMediaPath(candidateThumbRelative);
+
+      if (!(await fileExists(absoluteThumbPath))) {
+        const thumbBuffer = await sharp(finalBuffer, {
+          animated: false,
+          failOn: "none",
+        })
+          .rotate()
+          .resize({
+            width: THUMB_MAX_EDGE_PX,
+            height: THUMB_MAX_EDGE_PX,
+            fit: "inside",
+            withoutEnlargement: true,
+          })
+          .webp({ quality: 82 })
+          .toBuffer();
+
+        await writeFileAtomically(absoluteThumbPath, thumbBuffer);
+      }
+
+      thumbFilePath = candidateThumbRelative;
+    } catch {
+      // If sharp cannot rasterize an edge-case image/SVG, preserve the original safely.
+      thumbFilePath = null;
+    }
+  } else if (detected.mimeType === "image/svg+xml") {
+    width = 800;
+    height = 800;
+  }
+
+  return {
+    sha256,
+    localFilePath,
+    thumbFilePath,
+    mimeType: detected.mimeType,
+    extension: detected.extension,
+    fileSizeBytes: finalBuffer.byteLength,
+    width,
+    height,
+    deduplicated: alreadyExists,
+  };
+}
+
+/**
+ * Reads a stored media file by relative path with strict MEDIA_ROOT confinement.
+ */
+export async function readMediaFile(relativePath: string): Promise<Buffer> {
+  const absolutePath = resolveMediaPath(relativePath);
+  return fs.readFile(absolutePath);
+}
+
+/**
+ * Verifies a stored file exists inside MEDIA_ROOT and computes its current SHA-256 hex digest.
+ * Returns null if the file is missing or unreadable.
+ */
+export async function verifyMediaFileSha256(
+  relativePath: string | null | undefined
+): Promise<string | null> {
+  if (!relativePath) return null;
+  try {
+    const buffer = await readMediaFile(relativePath);
+    if (buffer.byteLength === 0) return null;
+    return createHash("sha256").update(buffer).digest("hex");
+  } catch {
+    return null;
+  }
+}

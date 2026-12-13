@@ -1,0 +1,1514 @@
+import path from "node:path";
+import {
+  ArenaApiError,
+  ArenaAuthError,
+  ArenaForbiddenError,
+  ArenaNotFoundError,
+  ArenaRateLimitError,
+  type Arena,
+  type Block as ArenaBlock,
+  type Channel as ArenaChannel,
+  type User as ArenaUser,
+} from "@aredotna/sdk";
+import { eq, sql } from "drizzle-orm";
+import { db } from "@/db";
+import { ensureDefaultLocalOwner } from "@/db/migrate";
+import { blocks, channels, connections, users } from "@/db/schema";
+import { slugifyTitle } from "@/lib/api-helpers";
+import { resolveArenaTokenForUser } from "@/lib/arena-credentials";
+import {
+  buildArenaBlockUrl,
+  buildArenaChannelUrl,
+  mapArenaBlockType,
+  mapArenaVisibility,
+  parseArenaInput,
+} from "@/lib/arena-bridge-parser";
+import {
+  getRedisUrl,
+  getSharedArenaRateLimiter,
+  InMemoryTokenBucket,
+  resolveRateLimitIdentity,
+} from "@/lib/arena-ratelimit";
+import {
+  createArenaV3Client,
+  createArenaV3ClientForUser,
+  DEFAULT_INTERACTIVE_PER,
+  type ArenaV3Client,
+} from "@/lib/arena-v3-client";
+import { sanitizeEmbedHtml, ssrfSafeFetch } from "@/lib/scraper";
+import { readMediaFile, storeMediaBuffer } from "@/lib/storage";
+import type {
+  ArenaRemoteUserProfile,
+  BridgeInspectResponse,
+  BridgeJobProgress,
+  BridgeRemoteBlockPreview,
+  BridgeRemoteChannelPreview,
+  BridgeSyncMode,
+  RemoteArenaChannelRef,
+} from "@/lib/types";
+
+if (typeof window !== "undefined") {
+  throw new Error("arena-bridge-core must never be imported in client code.");
+}
+
+const MAX_RETRY_ATTEMPTS = 3;
+const MAX_IMAGE_MIRROR_BYTES = 25 * 1024 * 1024;
+const MAX_ATTACHMENT_MIRROR_BYTES = 50 * 1024 * 1024;
+
+export { getRedisUrl, InMemoryTokenBucket };
+
+export function isArenaWriteEnabled(): boolean {
+  return Boolean(process.env.ARENA_ACCESS_TOKEN?.trim());
+}
+
+function getArenaToken(): string | undefined {
+  const token = process.env.ARENA_ACCESS_TOKEN?.trim();
+  return token && token.length > 0 ? token : undefined;
+}
+
+/**
+ * Returns an `@aredotna/sdk` instance backed by Pass 9's `createArenaV3Fetch`
+ * middleware (mandatory `User-Agent`, dual-bucket Redis rate limiter, and
+ * PostgreSQL/memory `ETag` + `Cache-Control` caching).
+ */
+export function createServerArenaClient(tokenOverride?: string | null): Arena {
+  const token = tokenOverride?.trim() || getArenaToken();
+  return createArenaV3Client({ token }).sdk;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function getDefaultLimiterIdentity() {
+  const hasToken = Boolean(getArenaToken());
+  return resolveRateLimitIdentity({
+    source: hasToken ? "server" : "none",
+    hasToken,
+  });
+}
+
+export async function acquireArenaRateLimitSlot(
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" = "GET"
+): Promise<void> {
+  await getSharedArenaRateLimiter().acquireSlot(
+    getDefaultLimiterIdentity(),
+    method
+  );
+}
+
+export async function recordArenaRateLimitPause(waitMs: number): Promise<void> {
+  await getSharedArenaRateLimiter().recordPause(
+    getDefaultLimiterIdentity(),
+    "read-minute",
+    waitMs
+  );
+}
+
+export function computeRetryDelayMs(
+  error: ArenaRateLimitError,
+  attempt: number
+): number {
+  if (error.retryAfter instanceof Date) {
+    const delta = error.retryAfter.getTime() - Date.now();
+    if (delta > 0) {
+      return Math.min(delta + 250, 60_000);
+    }
+  }
+
+  const reset = error.rateLimit?.reset;
+  if (reset instanceof Date) {
+    const delta = reset.getTime() - Date.now();
+    if (delta > 0) {
+      return Math.min(delta + 250, 60_000);
+    }
+  }
+
+  // Exponential backoff with small jitter
+  const base = 1500 * Math.pow(2, attempt);
+  const jitter = Math.floor(Math.random() * 400);
+  return Math.min(base + jitter, 60_000);
+}
+
+/**
+ * Backwards-compatible wrapper for legacy callers invoking raw SDK functions
+ * outside `createArenaV3Client`.
+ */
+export async function withArenaRateLimit<T>(fn: () => Promise<T>): Promise<T> {
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt <= MAX_RETRY_ATTEMPTS; attempt++) {
+    await acquireArenaRateLimitSlot();
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+      if (error instanceof ArenaRateLimitError && attempt < MAX_RETRY_ATTEMPTS) {
+        const waitMs = computeRetryDelayMs(error, attempt);
+        await recordArenaRateLimitPause(waitMs);
+        await sleep(waitMs);
+        continue;
+      }
+      throw error;
+    }
+  }
+
+  throw lastError;
+}
+
+function getChannelOwnerSlug(channel: ArenaChannel): string {
+  return channel.owner.slug || "arena";
+}
+
+function getChannelOwnerName(channel: ArenaChannel): string {
+  return channel.owner.name || channel.owner.slug || "Are.na";
+}
+
+export function normalizeRemoteChannel(
+  channel: ArenaChannel
+): BridgeRemoteChannelPreview {
+  const ownerSlug = getChannelOwnerSlug(channel);
+  return {
+    arenaChannelId: channel.id,
+    slug: channel.slug,
+    title: channel.title,
+    descriptionMd: channel.description?.markdown ?? null,
+    visibility: mapArenaVisibility(channel.visibility),
+    ownerName: getChannelOwnerName(channel),
+    ownerSlug,
+    blockCount: channel.counts?.blocks ?? 0,
+    totalContents: channel.counts?.contents ?? 0,
+    arenaUrl: buildArenaChannelUrl(channel.slug, ownerSlug),
+    updatedAt: channel.updated_at,
+  };
+}
+
+export function normalizeRemoteChannelRef(
+  channel: ArenaChannel
+): RemoteArenaChannelRef {
+  const ownerSlug = getChannelOwnerSlug(channel);
+  return {
+    id: channel.id,
+    slug: channel.slug,
+    title: channel.title,
+    ownerUsername: ownerSlug,
+    visibility: mapArenaVisibility(channel.visibility),
+    url: buildArenaChannelUrl(channel.slug, ownerSlug),
+  };
+}
+
+export function normalizeRemoteBlock(
+  block: ArenaBlock
+): BridgeRemoteBlockPreview {
+  const mappedType = mapArenaBlockType(block.type);
+  const title = block.title ?? block.source?.title ?? null;
+  const descriptionMd = block.description?.markdown ?? null;
+  const sourceUrl =
+    block.source?.url ??
+    (block.type === "Embed" ? block.embed?.source_url ?? block.embed?.url ?? null : null);
+
+  let contentMd: string | null = null;
+  let previewImageUrl: string | null = null;
+  let thumbnailUrl: string | null = null;
+  let attachmentFilename: string | null = null;
+  let attachmentContentType: string | null = null;
+  let attachmentFileSize: number | null = null;
+  let embedHtml: string | null = null;
+
+  if (block.type === "Text") {
+    contentMd = block.content?.markdown ?? null;
+  } else if (block.type === "Image") {
+    previewImageUrl =
+      block.image?.large?.src ??
+      block.image?.medium?.src ??
+      block.image?.src ??
+      null;
+    thumbnailUrl =
+      block.image?.square?.src ??
+      block.image?.medium?.src ??
+      block.image?.small?.src ??
+      previewImageUrl;
+  } else if (block.type === "Link") {
+    contentMd = block.content?.markdown ?? null;
+    previewImageUrl =
+      block.image?.large?.src ??
+      block.image?.medium?.src ??
+      block.image?.src ??
+      null;
+    thumbnailUrl =
+      block.image?.square?.src ??
+      block.image?.medium?.src ??
+      block.image?.small?.src ??
+      previewImageUrl;
+  } else if (block.type === "Attachment") {
+    attachmentFilename = block.attachment?.filename ?? null;
+    attachmentContentType = block.attachment?.content_type ?? null;
+    attachmentFileSize = block.attachment?.file_size ?? null;
+    previewImageUrl =
+      block.image?.large?.src ??
+      block.image?.medium?.src ??
+      block.image?.src ??
+      null;
+    thumbnailUrl =
+      block.image?.square?.src ??
+      block.image?.medium?.src ??
+      block.image?.small?.src ??
+      previewImageUrl;
+  } else if (block.type === "Embed") {
+    embedHtml = block.embed?.html ? sanitizeEmbedHtml(block.embed.html) : null;
+    previewImageUrl =
+      block.image?.large?.src ??
+      block.image?.medium?.src ??
+      block.embed?.thumbnail_url ??
+      null;
+    thumbnailUrl =
+      block.image?.square?.src ??
+      block.image?.medium?.src ??
+      block.embed?.thumbnail_url ??
+      previewImageUrl;
+  }
+
+  return {
+    arenaBlockId: block.id,
+    type: mappedType,
+    rawArenaType: block.type,
+    title,
+    descriptionMd,
+    contentMd,
+    sourceUrl,
+    previewImageUrl,
+    thumbnailUrl,
+    attachmentFilename,
+    attachmentContentType,
+    attachmentFileSize,
+    embedHtml,
+    authorName: block.user?.name || block.user?.slug || "Are.na",
+    authorSlug: block.user?.slug || "arena",
+    arenaUrl: buildArenaBlockUrl(block.id),
+    state: block.state,
+    position: block.connection?.position ?? null,
+    pinned: Boolean(block.connection?.pinned),
+    updatedAt: block.updated_at,
+  };
+}
+
+async function fetchRemoteBlockConnectionsSafe(
+  client: ArenaV3Client,
+  blockId: number
+): Promise<RemoteArenaChannelRef[]> {
+  try {
+    const response = await client.blocks.connections(blockId, {
+      per: DEFAULT_INTERACTIVE_PER,
+    });
+    return (response.data ?? []).map(normalizeRemoteChannelRef);
+  } catch {
+    return [];
+  }
+}
+
+async function inspectChannelBySlugOrId(
+  client: ArenaV3Client,
+  slugOrId: string | number,
+  rawQuery: string,
+  page: number,
+  per: number,
+  writeEnabled: boolean
+): Promise<BridgeInspectResponse> {
+  const channel = await client.channels.get(slugOrId);
+  const contents = await client.channels.contents(channel.slug, {
+    page,
+    per,
+    sort: "position_desc",
+  });
+
+  const blocksList: BridgeRemoteBlockPreview[] = [];
+  const nestedChannels: BridgeRemoteChannelPreview[] = [];
+
+  for (const item of contents.data ?? []) {
+    if (item.type === "Channel") {
+      nestedChannels.push(normalizeRemoteChannel(item));
+    } else {
+      blocksList.push(normalizeRemoteBlock(item));
+    }
+  }
+
+  return {
+    kind: "channel",
+    query: rawQuery,
+    writeEnabled,
+    channel: normalizeRemoteChannel(channel),
+    blocks: blocksList,
+    channels: nestedChannels,
+    meta: {
+      page: contents.meta?.current_page ?? page,
+      per: contents.meta?.per_page ?? per,
+      totalCount: contents.meta?.total_count ?? blocksList.length,
+      hasMorePages: Boolean(contents.meta?.has_more_pages),
+    },
+  };
+}
+
+async function inspectBlockById(
+  client: ArenaV3Client,
+  blockId: number,
+  rawQuery: string,
+  writeEnabled: boolean
+): Promise<BridgeInspectResponse> {
+  const block = await client.blocks.get(blockId);
+  const remoteConnections = await fetchRemoteBlockConnectionsSafe(client, block.id);
+
+  return {
+    kind: "block",
+    query: rawQuery,
+    writeEnabled,
+    channel: null,
+    blocks: [normalizeRemoteBlock(block)],
+    channels: [],
+    remoteConnections,
+    meta: {
+      page: 1,
+      per: 1,
+      totalCount: 1,
+      hasMorePages: false,
+    },
+  };
+}
+
+function normalizeBridgeUser(user: ArenaUser): ArenaRemoteUserProfile {
+  const slug = user.slug || String(user.id);
+  const avatarUrl =
+    typeof user.avatar === "string" && /^https?:\/\//i.test(user.avatar)
+      ? user.avatar
+      : null;
+  return {
+    arenaUserId: user.id,
+    slug,
+    name: user.name || slug,
+    initials: user.initials || (user.name || slug).slice(0, 2).toUpperCase(),
+    avatarUrl,
+    bioMd: user.bio?.markdown?.trim() || user.bio?.plain?.trim() || null,
+    bioPlain: user.bio?.plain?.trim() || user.bio?.markdown?.trim() || null,
+    badge: user.badge ?? null,
+    tier: user.tier ?? null,
+    channelCount: user.counts?.channels ?? 0,
+    followerCount: user.counts?.followers ?? 0,
+    followingCount: user.counts?.following ?? 0,
+    arenaUrl: `https://www.are.na/${encodeURIComponent(slug)}`,
+  };
+}
+
+async function inspectUserBySlug(
+  client: ArenaV3Client,
+  slug: string,
+  rawQuery: string,
+  page: number,
+  per: number,
+  writeEnabled: boolean
+): Promise<BridgeInspectResponse> {
+  const user = await client.users.get(slug);
+  const contents = await client.users.contents(user.slug || user.id, {
+    page,
+    per,
+    type: "Channel",
+  });
+
+  const blocksList: BridgeRemoteBlockPreview[] = [];
+  const channelsList: BridgeRemoteChannelPreview[] = [];
+
+  for (const item of contents.data ?? []) {
+    if (item.type === "Channel") {
+      channelsList.push(normalizeRemoteChannel(item));
+    } else {
+      blocksList.push(normalizeRemoteBlock(item));
+    }
+  }
+
+  return {
+    kind: "user",
+    query: rawQuery,
+    writeEnabled,
+    channel: null,
+    user: normalizeBridgeUser(user),
+    blocks: blocksList,
+    channels: channelsList,
+    meta: {
+      page: contents.meta?.current_page ?? page,
+      per: contents.meta?.per_page ?? per,
+      totalCount: contents.meta?.total_count ?? channelsList.length,
+      hasMorePages: Boolean(contents.meta?.has_more_pages),
+    },
+  };
+}
+
+/**
+ * Inspects any Are.na channel URL, block URL, user URL/@handle, slug, bare numeric ID, or search query
+ * via Pass 9's `ArenaV3Client` (dual-bucket limiter + ETag/Cache-Control cache + User-Agent).
+ * Handles HTTP 403 on `/v3/search` (Premium-gated) cleanly.
+ */
+export async function inspectArenaTarget(
+  rawInput: string,
+  options?: { page?: number; per?: number; actorUserId?: string | null }
+): Promise<BridgeInspectResponse> {
+  const page = Math.max(1, Math.min(options?.page ?? 1, 100));
+  const per = Math.max(1, Math.min(options?.per ?? DEFAULT_INTERACTIVE_PER, 50));
+  const parsed = parseArenaInput(rawInput);
+  const client = await createArenaV3ClientForUser(options?.actorUserId ?? null);
+  const writeEnabled = client.writeEnabled;
+
+  if (parsed.kind === "block") {
+    return inspectBlockById(client, parsed.blockId, parsed.raw, writeEnabled);
+  }
+
+  if (parsed.kind === "user") {
+    return inspectUserBySlug(
+      client,
+      parsed.slug,
+      parsed.raw,
+      page,
+      per,
+      writeEnabled
+    );
+  }
+
+  if (parsed.kind === "channel") {
+    try {
+      return await inspectChannelBySlugOrId(
+        client,
+        parsed.slug,
+        parsed.raw,
+        page,
+        per,
+        writeEnabled
+      );
+    } catch (error) {
+      // Single-segment URLs like are.na/charles-broskoski may be user profiles rather than channels
+      if (error instanceof ArenaNotFoundError && !parsed.ownerSlug) {
+        return inspectUserBySlug(
+          client,
+          parsed.slug,
+          parsed.raw,
+          page,
+          per,
+          writeEnabled
+        );
+      }
+      throw error;
+    }
+  }
+
+  if (parsed.kind === "numeric") {
+    try {
+      return await inspectBlockById(client, parsed.id, parsed.raw, writeEnabled);
+    } catch (error) {
+      if (error instanceof ArenaNotFoundError) {
+        return inspectChannelBySlugOrId(
+          client,
+          parsed.id,
+          parsed.raw,
+          page,
+          per,
+          writeEnabled
+        );
+      }
+      throw error;
+    }
+  }
+
+  // Search query path with graceful HTTP 403 fallback to direct slug lookup
+  if (!parsed.query) {
+    return {
+      kind: "search",
+      query: "",
+      writeEnabled,
+      channel: null,
+      blocks: [],
+      channels: [],
+      users: [],
+    };
+  }
+
+  const searchRes = await client.search.querySafe({
+    query: parsed.query,
+    page,
+    per,
+  });
+
+  if (!searchRes.restricted) {
+    const blocksList: BridgeRemoteBlockPreview[] = [];
+    const channelsList: BridgeRemoteChannelPreview[] = [];
+    const usersList: ArenaRemoteUserProfile[] = [];
+
+    for (const item of searchRes.data) {
+      if (item.type === "Channel") {
+        channelsList.push(normalizeRemoteChannel(item));
+      } else if (item.type === "User") {
+        usersList.push(normalizeBridgeUser(item));
+      } else if (
+        item.type === "Image" ||
+        item.type === "Text" ||
+        item.type === "Link" ||
+        item.type === "Attachment" ||
+        item.type === "Embed"
+      ) {
+        blocksList.push(normalizeRemoteBlock(item));
+      }
+    }
+
+    return {
+      kind: "search",
+      query: parsed.raw,
+      writeEnabled,
+      channel: null,
+      blocks: blocksList,
+      channels: channelsList,
+      users: usersList,
+      meta: {
+        page: searchRes.meta.current_page,
+        per: searchRes.meta.per_page,
+        totalCount: searchRes.meta.total_count,
+        hasMorePages: searchRes.meta.has_more_pages,
+      },
+    };
+  }
+
+  // Graceful fallback: try direct slug lookup for the entered query before returning restricted notice
+  const candidateSlug = slugifyTitle(parsed.query);
+  if (candidateSlug && candidateSlug !== "channel") {
+    try {
+      const directChannel = await inspectChannelBySlugOrId(
+        client,
+        candidateSlug,
+        parsed.raw,
+        page,
+        per,
+        writeEnabled
+      );
+      return {
+        ...directChannel,
+        searchRestricted: true,
+        notice:
+          "Are.na v3 search requires a Premium token. Matched channel directly by slug instead.",
+      };
+    } catch {
+      // Not a direct channel slug; return calm guidance below.
+    }
+  }
+
+  return {
+    kind: "search",
+    query: parsed.raw,
+    writeEnabled,
+    searchRestricted: true,
+    notice:
+      searchRes.notice ??
+      "Are.na v3 full-text search requires an Are.na Premium token (HTTP 403). Paste a direct Are.na channel URL (are.na/user/slug), block URL (are.na/block/12345), channel slug, or numeric ID instead.",
+    channel: null,
+    blocks: [],
+    channels: [],
+    meta: {
+      page: 1,
+      per,
+      totalCount: 0,
+      hasMorePages: false,
+    },
+  };
+}
+
+/**
+ * Downloads a remote asset through the SSRF-safe fetcher and mirrors it into
+ * `/data/media` via SHA-256 deduplicated storage.
+ */
+async function mirrorRemoteAsset(
+  url: string,
+  options?: { originalFilename?: string; maxBytes?: number; accept?: string }
+) {
+  const fetched = await ssrfSafeFetch(url, {
+    accept: options?.accept ?? "*/*",
+    maxBytes: options?.maxBytes ?? MAX_IMAGE_MIRROR_BYTES,
+    timeoutMs: 25_000,
+  });
+
+  return storeMediaBuffer(fetched.body, {
+    originalFilename: options?.originalFilename,
+  });
+}
+
+async function upsertArenaUser(embeddedUser?: {
+  id?: number;
+  name?: string;
+  slug?: string;
+  username?: string | null;
+} | null): Promise<string> {
+  const owner = await ensureDefaultLocalOwner();
+  if (!embeddedUser?.id) {
+    return owner.id;
+  }
+
+  const existing = await db
+    .select()
+    .from(users)
+    .where(eq(users.arenaUserId, embeddedUser.id))
+    .limit(1);
+
+  if (existing[0]) {
+    return existing[0].id;
+  }
+
+  const baseUsername = slugifyTitle(
+    embeddedUser.username || embeddedUser.slug || embeddedUser.name || `arena-${embeddedUser.id}`
+  );
+
+  // Avoid colliding with existing local username
+  const usernameTaken = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.username, baseUsername))
+    .limit(1);
+
+  const safeUsername = usernameTaken[0]
+    ? `${baseUsername}-arena-${embeddedUser.id}`
+    : baseUsername;
+
+  const [created] = await db
+    .insert(users)
+    .values({
+      username: safeUsername,
+      fullName: embeddedUser.name || embeddedUser.slug || null,
+      isLocalOwner: false,
+      arenaUserId: embeddedUser.id,
+    })
+    .onConflictDoNothing({ target: users.arenaUserId })
+    .returning();
+
+  if (created) {
+    return created.id;
+  }
+
+  const reloaded = await db
+    .select()
+    .from(users)
+    .where(eq(users.arenaUserId, embeddedUser.id))
+    .limit(1);
+
+  return reloaded[0]?.id ?? owner.id;
+}
+
+async function ensureUniqueChannelSlug(baseSlug: string): Promise<string> {
+  const clean = slugifyTitle(baseSlug);
+  const existing = await db
+    .select({ id: channels.id })
+    .from(channels)
+    .where(eq(channels.slug, clean))
+    .limit(1);
+
+  if (!existing[0]) return clean;
+
+  for (let i = 2; i <= 50; i++) {
+    const candidate = `${clean}-${i}`;
+    const taken = await db
+      .select({ id: channels.id })
+      .from(channels)
+      .where(eq(channels.slug, candidate))
+      .limit(1);
+    if (!taken[0]) return candidate;
+  }
+
+  return `${clean}-${Date.now().toString(36)}`;
+}
+
+export interface MirrorBlockOptions {
+  localChannelIds?: string[];
+  position?: number;
+  isPinned?: boolean;
+  arenaConnectionId?: number | null;
+  includeRemoteConnections?: boolean;
+  prefetchedBlock?: ArenaBlock;
+  actorUserId?: string | null;
+}
+
+export interface MirrorBlockResult {
+  localBlockId: string;
+  arenaBlockId: number;
+  type: string;
+  mirroredMedia: boolean;
+  connectedChannelIds: string[];
+}
+
+/**
+ * Fetches a remote Are.na block via `@aredotna/sdk`, mirrors its image/attachment
+ * from `images.are.na` into `/data/media`, upserts into `blocks`, and connects it
+ * to the chosen local channel(s). Idempotent by `arena_block_id`.
+ */
+export async function mirrorAndUpsertArenaBlock(
+  arenaBlockId: number,
+  options: MirrorBlockOptions = {}
+): Promise<MirrorBlockResult> {
+  const client = await createArenaV3ClientForUser(options.actorUserId ?? null);
+  const localOwner = await ensureDefaultLocalOwner();
+  const connectedById = options.actorUserId ?? localOwner.id;
+
+  const remoteBlock =
+    options.prefetchedBlock ?? (await client.blocks.get(arenaBlockId));
+
+  const mappedType = mapArenaBlockType(remoteBlock.type);
+  const authorId = await upsertArenaUser(remoteBlock.user);
+  const remoteConnections =
+    options.includeRemoteConnections !== false
+      ? await fetchRemoteBlockConnectionsSafe(client, remoteBlock.id)
+      : [];
+
+  let localFilePath: string | null = null;
+  let thumbFilePath: string | null = null;
+  let mimeType: string | null = null;
+  let fileSizeBytes: number | null = null;
+  let width: number | null = null;
+  let height: number | null = null;
+  let altText: string | null = null;
+  let contentMd: string | null = null;
+  let embedHtml: string | null = null;
+  let sourceUrl: string | null = remoteBlock.source?.url ?? null;
+
+  if (remoteBlock.type === "Text") {
+    contentMd = remoteBlock.content?.markdown ?? null;
+  } else if (remoteBlock.type === "Image") {
+    altText = remoteBlock.image?.alt_text ?? null;
+    const candidateUrl =
+      remoteBlock.image?.src ||
+      remoteBlock.image?.large?.src ||
+      remoteBlock.image?.medium?.src ||
+      remoteBlock.image?.small?.src;
+
+    if (candidateUrl) {
+      try {
+        const stored = await mirrorRemoteAsset(candidateUrl, {
+          originalFilename: remoteBlock.image?.filename ?? undefined,
+          maxBytes: MAX_IMAGE_MIRROR_BYTES,
+          accept: "image/*,*/*;q=0.8",
+        });
+        localFilePath = stored.localFilePath;
+        thumbFilePath = stored.thumbFilePath;
+        mimeType = stored.mimeType;
+        fileSizeBytes = stored.fileSizeBytes;
+        width = stored.width ?? remoteBlock.image?.width ?? null;
+        height = stored.height ?? remoteBlock.image?.height ?? null;
+      } catch {
+        // Fallback to medium/large variant if original URL failed
+        const fallbackUrl =
+          remoteBlock.image?.large?.src || remoteBlock.image?.medium?.src;
+        if (fallbackUrl && fallbackUrl !== candidateUrl) {
+          try {
+            const stored = await mirrorRemoteAsset(fallbackUrl, {
+              originalFilename: remoteBlock.image?.filename ?? undefined,
+              maxBytes: MAX_IMAGE_MIRROR_BYTES,
+              accept: "image/*,*/*;q=0.8",
+            });
+            localFilePath = stored.localFilePath;
+            thumbFilePath = stored.thumbFilePath;
+            mimeType = stored.mimeType;
+            fileSizeBytes = stored.fileSizeBytes;
+            width = stored.width ?? remoteBlock.image?.width ?? null;
+            height = stored.height ?? remoteBlock.image?.height ?? null;
+          } catch {
+            // Preserve metadata even if upstream CDN temporarily errors
+          }
+        }
+      }
+    }
+  } else if (remoteBlock.type === "Attachment") {
+    altText = remoteBlock.image?.alt_text ?? null;
+    const attachmentUrl = remoteBlock.attachment?.url;
+    if (attachmentUrl) {
+      try {
+        const stored = await mirrorRemoteAsset(attachmentUrl, {
+          originalFilename: remoteBlock.attachment?.filename ?? undefined,
+          maxBytes: MAX_ATTACHMENT_MIRROR_BYTES,
+        });
+        localFilePath = stored.localFilePath;
+        thumbFilePath = stored.thumbFilePath;
+        mimeType = stored.mimeType;
+        fileSizeBytes = stored.fileSizeBytes;
+        width = stored.width;
+        height = stored.height;
+      } catch {
+        // Keep remote metadata if attachment cannot be mirrored (e.g. unsupported binary signature)
+        mimeType = remoteBlock.attachment?.content_type ?? null;
+        fileSizeBytes = remoteBlock.attachment?.file_size ?? null;
+      }
+    }
+
+    // Mirror preview image for PDFs / non-image attachments so grid tiles stay offline-safe
+    if (!thumbFilePath) {
+      const previewUrl =
+        remoteBlock.image?.large?.src ||
+        remoteBlock.image?.medium?.src ||
+        remoteBlock.image?.small?.src;
+      if (previewUrl) {
+        try {
+          const previewStored = await mirrorRemoteAsset(previewUrl, {
+            maxBytes: MAX_IMAGE_MIRROR_BYTES,
+            accept: "image/*,*/*;q=0.8",
+          });
+          thumbFilePath = previewStored.thumbFilePath ?? previewStored.localFilePath;
+          if (!localFilePath) {
+            localFilePath = previewStored.localFilePath;
+          }
+          width = width ?? previewStored.width;
+          height = height ?? previewStored.height;
+        } catch {
+          // Non-fatal preview mirror failure
+        }
+      }
+    }
+  } else if (remoteBlock.type === "Link") {
+    contentMd = remoteBlock.content?.markdown ?? null;
+    altText = remoteBlock.image?.alt_text ?? null;
+    const previewUrl =
+      remoteBlock.image?.large?.src ||
+      remoteBlock.image?.medium?.src ||
+      remoteBlock.image?.small?.src;
+    if (previewUrl) {
+      try {
+        const stored = await mirrorRemoteAsset(previewUrl, {
+          maxBytes: MAX_IMAGE_MIRROR_BYTES,
+          accept: "image/*,*/*;q=0.8",
+        });
+        localFilePath = stored.localFilePath;
+        thumbFilePath = stored.thumbFilePath;
+        mimeType = stored.mimeType;
+        fileSizeBytes = stored.fileSizeBytes;
+        width = stored.width;
+        height = stored.height;
+      } catch {
+        // Non-fatal link thumbnail mirror failure
+      }
+    }
+  } else if (remoteBlock.type === "Embed") {
+    sourceUrl =
+      sourceUrl ?? remoteBlock.embed?.source_url ?? remoteBlock.embed?.url ?? null;
+    embedHtml = remoteBlock.embed?.html
+      ? sanitizeEmbedHtml(remoteBlock.embed.html)
+      : null;
+    altText = remoteBlock.image?.alt_text ?? null;
+    const previewUrl =
+      remoteBlock.image?.large?.src ||
+      remoteBlock.image?.medium?.src ||
+      remoteBlock.embed?.thumbnail_url;
+    if (previewUrl) {
+      try {
+        const stored = await mirrorRemoteAsset(previewUrl, {
+          maxBytes: MAX_IMAGE_MIRROR_BYTES,
+          accept: "image/*,*/*;q=0.8",
+        });
+        localFilePath = stored.localFilePath;
+        thumbFilePath = stored.thumbFilePath;
+        mimeType = stored.mimeType;
+        fileSizeBytes = stored.fileSizeBytes;
+        width = stored.width;
+        height = stored.height;
+      } catch {
+        // Non-fatal embed thumbnail mirror failure
+      }
+    }
+  }
+
+  const arenaSourceUrl = buildArenaBlockUrl(remoteBlock.id);
+  const snapshot: Record<string, unknown> = {
+    id: remoteBlock.id,
+    type: remoteBlock.type,
+    state: remoteBlock.state,
+    visibility: remoteBlock.visibility,
+    updated_at: remoteBlock.updated_at,
+    user: remoteBlock.user
+      ? {
+          id: remoteBlock.user.id,
+          name: remoteBlock.user.name,
+          slug: remoteBlock.user.slug,
+        }
+      : null,
+    source: remoteBlock.source ?? null,
+    remoteConnections,
+    mirroredAt: new Date().toISOString(),
+  };
+
+  const title =
+    remoteBlock.title ??
+    remoteBlock.source?.title ??
+    (remoteBlock.type === "Attachment" ? remoteBlock.attachment?.filename ?? null : null);
+  const descriptionMd = remoteBlock.description?.markdown ?? null;
+
+  // Preserve existing local media paths if a re-sync could not re-download
+  const existing = await db
+    .select()
+    .from(blocks)
+    .where(eq(blocks.arenaBlockId, remoteBlock.id))
+    .limit(1);
+
+  const now = new Date();
+  let localBlockId: string;
+
+  if (existing[0]) {
+    const mergedSnapshot: Record<string, unknown> = {
+      ...(existing[0].arenaSnapshotJson ?? {}),
+      ...snapshot,
+      remoteConnections:
+        remoteConnections.length > 0
+          ? remoteConnections
+          : ((existing[0].arenaSnapshotJson?.remoteConnections as unknown[]) ?? []),
+    };
+
+    const [updated] = await db
+      .update(blocks)
+      .set({
+        type: mappedType,
+        title: title ?? existing[0].title,
+        descriptionMd: descriptionMd ?? existing[0].descriptionMd,
+        contentMd: contentMd ?? existing[0].contentMd,
+        sourceUrl: sourceUrl ?? existing[0].sourceUrl,
+        embedHtml: embedHtml ?? existing[0].embedHtml,
+        altText: altText ?? existing[0].altText,
+        localFilePath: localFilePath ?? existing[0].localFilePath,
+        thumbFilePath: thumbFilePath ?? existing[0].thumbFilePath,
+        mimeType: mimeType ?? existing[0].mimeType,
+        fileSizeBytes: fileSizeBytes ?? existing[0].fileSizeBytes,
+        width: width ?? existing[0].width,
+        height: height ?? existing[0].height,
+        arenaSourceUrl,
+        arenaSnapshotJson: mergedSnapshot,
+        updatedAt: now,
+      })
+      .where(eq(blocks.id, existing[0].id))
+      .returning({ id: blocks.id });
+
+    localBlockId = updated.id;
+  } else {
+    const [inserted] = await db
+      .insert(blocks)
+      .values({
+        authorId,
+        type: mappedType,
+        origin: "arena_bridged",
+        title,
+        descriptionMd,
+        contentMd,
+        sourceUrl,
+        embedHtml,
+        altText,
+        localFilePath,
+        thumbFilePath,
+        mimeType,
+        fileSizeBytes,
+        width,
+        height,
+        arenaBlockId: remoteBlock.id,
+        arenaSourceUrl,
+        arenaSnapshotJson: snapshot,
+        createdAt: remoteBlock.created_at ? new Date(remoteBlock.created_at) : now,
+        updatedAt: now,
+      })
+      .returning({ id: blocks.id });
+
+    localBlockId = inserted.id;
+  }
+
+  const connectedChannelIds: string[] = [];
+  const channelIds = Array.from(new Set(options.localChannelIds ?? []));
+
+  for (const channelId of channelIds) {
+    let targetPosition = options.position;
+    if (targetPosition === undefined) {
+      const [minRow] = await db
+        .select({
+          minPos: sql<number | null>`min(${connections.position})`,
+        })
+        .from(connections)
+        .where(eq(connections.channelId, channelId));
+      targetPosition = minRow?.minPos !== null && minRow?.minPos !== undefined ? minRow.minPos - 1 : 0;
+    }
+
+    await db
+      .insert(connections)
+      .values({
+        channelId,
+        blockId: localBlockId,
+        connectedById,
+        position: targetPosition,
+        isPinned: Boolean(options.isPinned),
+        arenaConnectionId: options.arenaConnectionId ?? null,
+      })
+      .onConflictDoUpdate({
+        target: [connections.channelId, connections.blockId],
+        set: {
+          ...(options.position !== undefined ? { position: options.position } : {}),
+          ...(options.isPinned !== undefined ? { isPinned: options.isPinned } : {}),
+          ...(options.arenaConnectionId !== undefined
+            ? { arenaConnectionId: options.arenaConnectionId }
+            : {}),
+        },
+      });
+
+    await db
+      .update(channels)
+      .set({ updatedAt: now })
+      .where(eq(channels.id, channelId));
+
+    connectedChannelIds.push(channelId);
+  }
+
+  return {
+    localBlockId,
+    arenaBlockId: remoteBlock.id,
+    type: mappedType,
+    mirroredMedia: Boolean(localFilePath || thumbFilePath),
+    connectedChannelIds,
+  };
+}
+
+export interface SyncArenaChannelParams {
+  channelInput: string;
+  targetLocalChannelId?: string | null;
+  syncMode?: Exclude<BridgeSyncMode, "none">;
+  actorUserId?: string | null;
+  onProgress?: (progress: BridgeJobProgress) => Promise<void> | void;
+}
+
+export interface SyncArenaChannelResult {
+  localChannelId: string;
+  localChannelSlug: string;
+  ownerUsername: string;
+  arenaChannelId: number;
+  arenaSlug: string;
+  syncMode: Exclude<BridgeSyncMode, "none">;
+  syncedBlocks: number;
+  skippedItems: number;
+  lastSyncedAt: string;
+}
+
+/**
+ * Paginates through a watched Are.na channel's contents via `@aredotna/sdk`,
+ * mirrors every block and asset into `/data/media`, upserts the local channel
+ * preserving remote order, and updates `last_synced_at`.
+ */
+export async function syncArenaChannel(
+  params: SyncArenaChannelParams
+): Promise<SyncArenaChannelResult> {
+  const client = await createArenaV3ClientForUser(params.actorUserId ?? null);
+  const fallbackOwner = await ensureDefaultLocalOwner();
+  const actorRow = params.actorUserId
+    ? (
+        await db
+          .select()
+          .from(users)
+          .where(eq(users.id, params.actorUserId))
+          .limit(1)
+      )[0]
+    : undefined;
+  const localOwner = actorRow ?? fallbackOwner;
+  const syncMode: Exclude<BridgeSyncMode, "none"> =
+    params.syncMode === "bidirectional" ? "bidirectional" : "pull_mirror";
+
+  const parsed = parseArenaInput(params.channelInput);
+  const channelIdentifier: string | number =
+    parsed.kind === "channel"
+      ? parsed.slug
+      : parsed.kind === "numeric"
+        ? parsed.id
+        : params.channelInput.trim();
+
+  await params.onProgress?.({
+    phase: "fetching-channel",
+    processed: 0,
+    total: 0,
+    percent: 5,
+    message: `Fetching remote channel "${String(channelIdentifier)}"…`,
+  });
+
+  const remoteChannel = await client.channels.get(channelIdentifier);
+
+  // Upsert local channel linked to this remote Are.na channel
+  let localChannel = params.targetLocalChannelId
+    ? (
+        await db
+          .select()
+          .from(channels)
+          .where(eq(channels.id, params.targetLocalChannelId))
+          .limit(1)
+      )[0]
+    : undefined;
+
+  if (!localChannel) {
+    localChannel = (
+      await db
+        .select()
+        .from(channels)
+        .where(eq(channels.arenaChannelId, remoteChannel.id))
+        .limit(1)
+    )[0];
+  }
+
+  const mappedVisibility = mapArenaVisibility(remoteChannel.visibility);
+  const now = new Date();
+
+  if (localChannel) {
+    const [updated] = await db
+      .update(channels)
+      .set({
+        title: remoteChannel.title,
+        descriptionMd: remoteChannel.description?.markdown ?? localChannel.descriptionMd,
+        visibility: mappedVisibility,
+        arenaChannelId: remoteChannel.id,
+        arenaSlug: remoteChannel.slug,
+        bridgeSyncMode: syncMode,
+        updatedAt: now,
+      })
+      .where(eq(channels.id, localChannel.id))
+      .returning();
+    localChannel = updated;
+  } else {
+    const uniqueSlug = await ensureUniqueChannelSlug(remoteChannel.slug);
+    const [created] = await db
+      .insert(channels)
+      .values({
+        ownerId: localOwner.id,
+        slug: uniqueSlug,
+        title: remoteChannel.title,
+        descriptionMd: remoteChannel.description?.markdown ?? null,
+        visibility: mappedVisibility,
+        arenaChannelId: remoteChannel.id,
+        arenaSlug: remoteChannel.slug,
+        bridgeSyncMode: syncMode,
+        createdAt: remoteChannel.created_at
+          ? new Date(remoteChannel.created_at)
+          : now,
+        updatedAt: now,
+      })
+      .returning();
+    localChannel = created;
+  }
+
+  const totalExpected = remoteChannel.counts?.contents ?? 0;
+  let processed = 0;
+  let syncedBlocks = 0;
+  let skippedItems = 0;
+  let page = 1;
+  const per = 50;
+  let hasMore = true;
+
+  while (hasMore) {
+    const pageData = await client.channels.contents(remoteChannel.slug, {
+      page,
+      per,
+      sort: "position_asc",
+    });
+
+    const items = pageData.data ?? [];
+    for (const item of items) {
+      processed += 1;
+      if (item.type === "Channel") {
+        skippedItems += 1;
+        continue;
+      }
+
+      const remotePosition = item.connection?.position ?? processed;
+      const remotePinned = Boolean(item.connection?.pinned);
+      const remoteConnId = item.connection?.id ?? null;
+
+      await mirrorAndUpsertArenaBlock(item.id, {
+        prefetchedBlock: item,
+        localChannelIds: [localChannel.id],
+        position: remotePosition,
+        isPinned: remotePinned,
+        arenaConnectionId: remoteConnId,
+        actorUserId: params.actorUserId ?? localOwner.id,
+        // Fetch remote connections for small/medium channels; stay budget-friendly on huge boards
+        includeRemoteConnections: totalExpected <= 40,
+      });
+
+      syncedBlocks += 1;
+
+      const denominator = Math.max(totalExpected, processed, 1);
+      await params.onProgress?.({
+        phase: "mirroring-blocks",
+        processed,
+        total: denominator,
+        percent: Math.min(95, Math.round((processed / denominator) * 90) + 5),
+        message: `Mirrored ${syncedBlocks} of ${denominator} items…`,
+      });
+    }
+
+    hasMore = Boolean(pageData.meta?.has_more_pages && items.length > 0);
+    page = pageData.meta?.next_page ?? page + 1;
+    if (page > 200) break; // Defensive pagination ceiling (10,000 blocks)
+  }
+
+  const syncedAt = new Date();
+  await db
+    .update(channels)
+    .set({
+      lastSyncedAt: syncedAt,
+      updatedAt: syncedAt,
+    })
+    .where(eq(channels.id, localChannel.id));
+
+  await params.onProgress?.({
+    phase: "completed",
+    processed,
+    total: processed,
+    percent: 100,
+    message: `Synced ${syncedBlocks} blocks into ${localChannel.title}.`,
+  });
+
+  return {
+    localChannelId: localChannel.id,
+    localChannelSlug: localChannel.slug,
+    ownerUsername: localOwner.username,
+    arenaChannelId: remoteChannel.id,
+    arenaSlug: remoteChannel.slug,
+    syncMode,
+    syncedBlocks,
+    skippedItems,
+    lastSyncedAt: syncedAt.toISOString(),
+  };
+}
+
+export interface PushBlockToArenaParams {
+  localBlockId: string;
+  targetArenaChannel: string;
+  actorUserId?: string | null;
+  onProgress?: (progress: BridgeJobProgress) => Promise<void> | void;
+}
+
+export interface PushBlockToArenaResult {
+  localBlockId: string;
+  arenaBlockId: number;
+  arenaSourceUrl: string;
+  remoteState: string;
+  targetArenaChannel: string;
+}
+
+/**
+ * Pushes a local block (URL, Markdown text, or local file via `@aredotna/sdk`
+ * presigned upload flow) to a target Are.na channel, polling async URL
+ * processing until ready and persisting the returned `arena_block_id`.
+ */
+export async function pushLocalBlockToArena(
+  params: PushBlockToArenaParams
+): Promise<PushBlockToArenaResult> {
+  const resolved = await resolveArenaTokenForUser(params.actorUserId ?? null);
+  if (!resolved.token || resolved.scope !== "write") {
+    throw new Error(
+      resolved.token && resolved.scope === "read"
+        ? "Your connected Are.na token is read-only. Reconnect with a write-scoped token in /setup to push blocks to Are.na."
+        : "No write-scoped Are.na token is available. Connect your Are.na account in /setup or configure ARENA_ACCESS_TOKEN on the server."
+    );
+  }
+
+  const [localBlock] = await db
+    .select()
+    .from(blocks)
+    .where(eq(blocks.id, params.localBlockId))
+    .limit(1);
+
+  if (!localBlock) {
+    throw new Error("Local block not found.");
+  }
+
+  if (localBlock.type === "Channel") {
+    throw new Error("Nested local channel blocks cannot be pushed as Are.na blocks.");
+  }
+
+  const parsedTarget = parseArenaInput(params.targetArenaChannel);
+  const channelIdOrSlug: string | number =
+    parsedTarget.kind === "channel"
+      ? parsedTarget.slug
+      : parsedTarget.kind === "numeric"
+        ? parsedTarget.id
+        : params.targetArenaChannel.trim();
+
+  if (!channelIdOrSlug) {
+    throw new Error("Target Are.na channel slug, ID, or URL is required.");
+  }
+
+  const client = createArenaV3Client({ resolved });
+
+  await params.onProgress?.({
+    phase: "pushing",
+    processed: 0,
+    total: 3,
+    percent: 15,
+    message: `Sending "${localBlock.title || localBlock.type}" to Are.na…`,
+  });
+
+  let created: ArenaBlock;
+
+  if (
+    localBlock.localFilePath &&
+    (localBlock.type === "Image" || localBlock.type === "Attachment")
+  ) {
+    const fileBuffer = await readMediaFile(localBlock.localFilePath);
+    const filename =
+      (localBlock.title && /\.[a-z0-9]{1,8}$/i.test(localBlock.title)
+        ? localBlock.title
+        : path.basename(localBlock.localFilePath)) || "upload.bin";
+    const contentType = localBlock.mimeType || "application/octet-stream";
+
+    created = await client.uploadFileToArena({
+      filename,
+      contentType,
+      data: new Uint8Array(fileBuffer),
+      channels: [{ id: channelIdOrSlug }],
+      ...(localBlock.title ? { title: localBlock.title } : {}),
+      ...(localBlock.descriptionMd ? { description: localBlock.descriptionMd } : {}),
+      ...(localBlock.altText ? { altText: localBlock.altText } : {}),
+    });
+  } else if (
+    localBlock.sourceUrl &&
+    (localBlock.type === "Link" || localBlock.type === "Media")
+  ) {
+    const sourceUrlValue = localBlock.sourceUrl;
+    created = await client.blocks.create({
+      value: sourceUrlValue,
+      ...(localBlock.title ? { title: localBlock.title } : {}),
+      ...(localBlock.descriptionMd ? { description: localBlock.descriptionMd } : {}),
+      original_source_url: sourceUrlValue,
+      channels: [{ id: channelIdOrSlug }],
+    });
+  } else {
+    const textValue = (
+      localBlock.contentMd ||
+      localBlock.descriptionMd ||
+      localBlock.title ||
+      ""
+    ).trim();
+
+    if (!textValue) {
+      throw new Error("Local block has no text, URL, or file content to push.");
+    }
+
+    created = await client.blocks.create({
+      value: textValue,
+      ...(localBlock.title ? { title: localBlock.title } : {}),
+      ...(localBlock.descriptionMd ? { description: localBlock.descriptionMd } : {}),
+      channels: [{ id: channelIdOrSlug }],
+    });
+  }
+
+  await params.onProgress?.({
+    phase: "polling",
+    processed: 1,
+    total: 3,
+    percent: 55,
+    message: `Waiting for Are.na block #${created.id} to finish processing…`,
+  });
+
+  let finalRemote: ArenaBlock = created;
+  const pollDelaysMs = [1500, 2000, 3000, 4000, 5000, 6000];
+  for (const delayMs of pollDelaysMs) {
+    if (
+      finalRemote.state !== "processing" &&
+      finalRemote.type !== "PendingBlock"
+    ) {
+      break;
+    }
+    await sleep(delayMs);
+    finalRemote = await client.blocks.get(created.id);
+  }
+
+  const remoteConnections = await fetchRemoteBlockConnectionsSafe(
+    client,
+    finalRemote.id
+  );
+  const arenaSourceUrl = buildArenaBlockUrl(finalRemote.id);
+
+  await db
+    .update(blocks)
+    .set({
+      arenaBlockId: finalRemote.id,
+      arenaSourceUrl,
+      arenaSnapshotJson: {
+        ...(localBlock.arenaSnapshotJson ?? {}),
+        id: finalRemote.id,
+        type: finalRemote.type,
+        state: finalRemote.state,
+        remoteConnections,
+        pushedAt: new Date().toISOString(),
+      },
+      updatedAt: new Date(),
+    })
+    .where(eq(blocks.id, localBlock.id));
+
+  await params.onProgress?.({
+    phase: "completed",
+    processed: 3,
+    total: 3,
+    percent: 100,
+    message: `Published to Are.na as block #${finalRemote.id}.`,
+  });
+
+  return {
+    localBlockId: localBlock.id,
+    arenaBlockId: finalRemote.id,
+    arenaSourceUrl,
+    remoteState: finalRemote.state,
+    targetArenaChannel: String(channelIdOrSlug),
+  };
+}
+
+export function formatArenaBridgeError(error: unknown): {
+  status: number;
+  message: string;
+  retryAfterSeconds?: number;
+} {
+  if (error instanceof ArenaRateLimitError) {
+    const retryAfterSeconds =
+      error.retryAfter instanceof Date
+        ? Math.max(1, Math.ceil((error.retryAfter.getTime() - Date.now()) / 1000))
+        : 60;
+    return {
+      status: 429,
+      message: `Are.na rate limit reached. Retry in ${retryAfterSeconds}s.`,
+      retryAfterSeconds,
+    };
+  }
+
+  if (error instanceof ArenaNotFoundError) {
+    return {
+      status: 404,
+      message: "Are.na resource not found. Check the URL, slug, or block ID.",
+    };
+  }
+
+  if (error instanceof ArenaAuthError) {
+    return {
+      status: 401,
+      message:
+        "Are.na authentication failed. Verify your server ARENA_ACCESS_TOKEN.",
+    };
+  }
+
+  if (error instanceof ArenaForbiddenError) {
+    return {
+      status: 403,
+      message:
+        "Are.na denied access to this resource (private channel or Premium-only endpoint).",
+    };
+  }
+
+  if (error instanceof ArenaApiError) {
+    return {
+      status: error.status || 502,
+      message: error.message || "Are.na API returned an unexpected error.",
+    };
+  }
+
+  if (error instanceof Error) {
+    return {
+      status: 500,
+      message: error.message,
+    };
+  }
+
+  return {
+    status: 500,
+    message: "Unexpected error communicating with Are.na.",
+  };
+}

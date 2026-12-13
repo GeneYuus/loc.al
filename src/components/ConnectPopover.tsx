@@ -1,0 +1,473 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Check, Plus, Search, X } from "lucide-react";
+import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
+import { useAuth } from "@/components/AuthProvider";
+import { useKeyboardListNavigation } from "@/hooks/use-keyboard-list-navigation";
+import type { ChannelVisibility } from "@/lib/tokens";
+import type { ChannelSummary } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
+  open: "Open",
+  closed: "Closed",
+  private: "Private",
+};
+
+const VISIBILITY_TEXT: Record<ChannelVisibility, string> = {
+  open: "text-arena-open-fg",
+  closed: "text-arena-closed-fg",
+  private: "text-arena-private-fg",
+};
+
+export interface ConnectPopoverProps {
+  /** Connect an existing block into channels */
+  blockId?: string;
+  /** Or nest an existing channel inside other channels (type = 'Channel') */
+  linkedChannelId?: string;
+  blockTitle?: string | null;
+  open: boolean;
+  onClose: () => void;
+  onConnectionsChanged?: () => void;
+  className?: string;
+}
+
+export function ConnectPopover({
+  blockId,
+  linkedChannelId,
+  blockTitle,
+  open,
+  onClose,
+  onConnectionsChanged,
+  className,
+}: ConnectPopoverProps) {
+  const { authenticated, promptSignIn } = useAuth();
+  const isChannelNestMode = Boolean(linkedChannelId && !blockId);
+  const targetKey = isChannelNestMode
+    ? `channel:${linkedChannelId}`
+    : `block:${blockId ?? ""}`;
+
+  const [channels, setChannels] = useState<ChannelSummary[]>([]);
+  const [connectedIds, setConnectedIds] = useState<Set<string>>(new Set());
+  const [query, setQuery] = useState("");
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const [pendingId, setPendingId] = useState<string | null>(null);
+  const [creatingChannel, setCreatingChannel] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const loading = open && loadedKey !== targetKey;
+  const containerRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!open || (!blockId && !linkedChannelId)) return;
+    let cancelled = false;
+
+    const connQuery = isChannelNestMode
+      ? `/api/connections?linkedChannelId=${encodeURIComponent(
+          linkedChannelId!
+        )}`
+      : `/api/connections?blockId=${encodeURIComponent(blockId!)}`;
+
+    Promise.all([
+      fetch("/api/channels", { cache: "no-store" }).then((r) => r.json()),
+      fetch(connQuery, { cache: "no-store" }).then((r) => r.json()),
+    ])
+      .then(
+        ([channelsData, connData]: [
+          { channels?: ChannelSummary[]; error?: string },
+          { connections?: Array<{ channelId: string }>; error?: string },
+        ]) => {
+          if (cancelled) return;
+          if (channelsData.error) {
+            setError(channelsData.error);
+          } else {
+            setError(null);
+            const allChannels = channelsData.channels ?? [];
+            setChannels(
+              isChannelNestMode
+                ? allChannels.filter((c) => c.id !== linkedChannelId)
+                : allChannels
+            );
+          }
+          if (connData.connections) {
+            setConnectedIds(
+              new Set(connData.connections.map((c) => c.channelId))
+            );
+          }
+        }
+      )
+      .catch(() => {
+        if (!cancelled) {
+          setError("Unable to load channels.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadedKey(targetKey);
+          window.setTimeout(() => inputRef.current?.focus(), 0);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, blockId, linkedChannelId, isChannelNestMode, targetKey]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(event.target as Node)
+      ) {
+        onClose();
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    return () => document.removeEventListener("mousedown", handlePointerDown);
+  }, [open, onClose]);
+
+  const filteredChannels = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return channels;
+    return channels.filter(
+      (c) =>
+        c.title.toLowerCase().includes(q) || c.slug.toLowerCase().includes(q)
+    );
+  }, [channels, query]);
+
+  const toggleConnection = useCallback(
+    async (channel: ChannelSummary) => {
+      if (pendingId) return;
+      if (!blockId && !linkedChannelId) return;
+      if (!authenticated) {
+        onClose();
+        promptSignIn("connect blocks to channels");
+        return;
+      }
+
+      const isConnected = connectedIds.has(channel.id);
+      setPendingId(channel.id);
+      setError(null);
+
+      try {
+        if (isConnected) {
+          const deleteUrl = isChannelNestMode
+            ? `/api/connections?channelId=${encodeURIComponent(
+                channel.id
+              )}&linkedChannelId=${encodeURIComponent(linkedChannelId!)}`
+            : `/api/connections?channelId=${encodeURIComponent(
+                channel.id
+              )}&blockId=${encodeURIComponent(blockId!)}`;
+          const res = await fetch(deleteUrl, { method: "DELETE" });
+          if (res.status === 401) {
+            onClose();
+            promptSignIn("disconnect blocks from channels");
+            return;
+          }
+          if (!res.ok) {
+            const payload = (await res.json()) as { error?: string };
+            setError(payload.error ?? "Failed to disconnect.");
+            return;
+          }
+          setConnectedIds((prev) => {
+            const next = new Set(prev);
+            next.delete(channel.id);
+            return next;
+          });
+        } else if (isChannelNestMode) {
+          const res = await fetch("/api/blocks", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              kind: "channel",
+              linkedChannelId,
+              channelId: channel.id,
+            }),
+          });
+          if (res.status === 401) {
+            onClose();
+            promptSignIn("connect channels");
+            return;
+          }
+          if (!res.ok) {
+            const payload = (await res.json()) as { error?: string };
+            setError(payload.error ?? "Failed to nest channel.");
+            return;
+          }
+          setConnectedIds((prev) => new Set(prev).add(channel.id));
+        } else {
+          const res = await fetch("/api/connections", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ channelId: channel.id, blockId }),
+          });
+          if (res.status === 401) {
+            onClose();
+            promptSignIn("connect blocks to channels");
+            return;
+          }
+          if (!res.ok) {
+            const payload = (await res.json()) as { error?: string };
+            setError(payload.error ?? "Failed to connect.");
+            return;
+          }
+          setConnectedIds((prev) => new Set(prev).add(channel.id));
+        }
+        onConnectionsChanged?.();
+      } catch {
+        setError("Network error while updating connection.");
+      } finally {
+        setPendingId(null);
+      }
+    },
+    [
+      authenticated,
+      blockId,
+      connectedIds,
+      isChannelNestMode,
+      linkedChannelId,
+      onClose,
+      onConnectionsChanged,
+      pendingId,
+      promptSignIn,
+    ]
+  );
+
+  const handleCreateAndConnect = async () => {
+    const trimmed = query.trim();
+    if (!trimmed || creatingChannel) return;
+    if (!blockId && !linkedChannelId) return;
+    if (!authenticated) {
+      onClose();
+      promptSignIn("create a channel and connect");
+      return;
+    }
+
+    setCreatingChannel(true);
+    setError(null);
+
+    try {
+      const createRes = await fetch("/api/channels", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: trimmed, visibility: "closed" }),
+      });
+      if (createRes.status === 401) {
+        onClose();
+        promptSignIn("create a channel and connect");
+        return;
+      }
+      const createData = (await createRes.json()) as {
+        channel?: ChannelSummary;
+        error?: string;
+      };
+      if (!createRes.ok || !createData.channel) {
+        setError(createData.error ?? "Failed to create channel.");
+        return;
+      }
+
+      const newChannel = createData.channel;
+      const connRes = isChannelNestMode
+        ? await fetch("/api/blocks", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              kind: "channel",
+              linkedChannelId,
+              channelId: newChannel.id,
+            }),
+          })
+        : await fetch("/api/connections", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ channelId: newChannel.id, blockId }),
+          });
+
+      if (connRes.ok) {
+        setChannels((prev) => [newChannel, ...prev]);
+        setConnectedIds((prev) => new Set(prev).add(newChannel.id));
+        setQuery("");
+        onConnectionsChanged?.();
+      } else {
+        const errPayload = (await connRes.json()) as { error?: string };
+        setError(errPayload.error ?? "Channel created, but connect failed.");
+      }
+    } catch {
+      setError("Unable to create channel.");
+    } finally {
+      setCreatingChannel(false);
+    }
+  };
+
+  const { activeIndex, setActiveIndex, handleKeyDown } =
+    useKeyboardListNavigation({
+      items: filteredChannels,
+      onSelect: (channel) => {
+        void toggleConnection(channel);
+      },
+      onEscape: onClose,
+    });
+
+  if (!open) return null;
+
+  return (
+    <div
+      ref={containerRef}
+      role="dialog"
+      aria-label={
+        isChannelNestMode
+          ? `Connect channel ${blockTitle || ""} into other channels`
+          : `Connect ${blockTitle || "block"} to channels`
+      }
+      onKeyDown={handleKeyDown}
+      onClick={(e) => e.stopPropagation()}
+      className={cn(
+        "z-50 w-72 max-w-[calc(100vw-2rem)] border border-arena-border-strong bg-arena-bg shadow-sm",
+        className
+      )}
+    >
+      <div className="flex items-center justify-between gap-2 border-b border-arena-border px-3 py-2">
+        <span className="truncate text-xs font-medium text-arena-fg">
+          {isChannelNestMode ? "Connect channel to..." : "Connect to channel"}
+        </span>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close connect popover"
+          className="cursor-pointer rounded-[2px] p-0.5 text-arena-fg-muted hover:text-arena-fg"
+        >
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
+
+      <div className="relative border-b border-arena-border px-2.5 py-2">
+        <Search
+          className="pointer-events-none absolute top-1/2 left-4.5 h-3.5 w-3.5 -translate-y-1/2 text-arena-fg-muted"
+          aria-hidden="true"
+        />
+        <input
+          ref={inputRef}
+          type="text"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setActiveIndex(0);
+          }}
+          placeholder="Filter or create channel..."
+          aria-label="Filter channels"
+          className="w-full rounded-[2px] border border-arena-border bg-arena-surface py-1.5 pr-2.5 pl-7 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:bg-arena-bg focus:outline-none"
+        />
+      </div>
+
+      {error && (
+        <p className="border-b border-arena-private-border bg-arena-private-bg px-3 py-1.5 text-[11px] text-arena-private-fg">
+          {error}
+        </p>
+      )}
+
+      <div
+        role="listbox"
+        aria-multiselectable="true"
+        aria-label="Available channels"
+        className="max-h-60 overflow-y-auto py-1"
+      >
+        {loading ? (
+          <p className="px-3 py-4 text-center text-xs text-arena-fg-muted">
+            Loading channels...
+          </p>
+        ) : filteredChannels.length === 0 ? (
+          <div className="px-3 py-3 text-center">
+            <p className="text-xs text-arena-fg-muted">
+              {query.trim()
+                ? `No channels matching "${query.trim()}"`
+                : "No other channels yet."}
+            </p>
+          </div>
+        ) : (
+          filteredChannels.map((channel, idx) => {
+            const isConnected = connectedIds.has(channel.id);
+            const isHighlighted = idx === activeIndex;
+            const isBusy = pendingId === channel.id;
+
+            return (
+              <button
+                key={channel.id}
+                type="button"
+                role="option"
+                aria-selected={isConnected}
+                disabled={isBusy}
+                onMouseEnter={() => setActiveIndex(idx)}
+                onClick={() => void toggleConnection(channel)}
+                className={cn(
+                  "flex w-full cursor-pointer items-center justify-between gap-2.5 px-3 py-2 text-left text-xs transition-colors",
+                  isHighlighted ? "bg-arena-surface" : "bg-arena-bg",
+                  isBusy && "opacity-60"
+                )}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  {/* Multi-select checkbox */}
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[2px] border transition-colors",
+                      isConnected
+                        ? "border-arena-fg bg-arena-fg text-arena-bg"
+                        : "border-arena-border-strong bg-arena-bg text-transparent"
+                    )}
+                  >
+                    <Check className="h-2.5 w-2.5" />
+                  </span>
+
+                  <span className={VISIBILITY_TEXT[channel.visibility]}>
+                    <ArenaIcon
+                      name={VISIBILITY_ICON[channel.visibility]}
+                      size={12}
+                    />
+                  </span>
+                  <span
+                    className={cn(
+                      "truncate font-medium",
+                      VISIBILITY_TEXT[channel.visibility]
+                    )}
+                  >
+                    {channel.title}
+                  </span>
+                </span>
+
+                <span className="arena-mono-axis shrink-0 text-[11px] text-arena-fg-subtle">
+                  {channel.blockCount}
+                </span>
+              </button>
+            );
+          })
+        )}
+      </div>
+
+      {query.trim().length > 0 && (
+        <div className="border-t border-arena-border p-2">
+          <button
+            type="button"
+            disabled={creatingChannel}
+            onClick={() => void handleCreateAndConnect()}
+            className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[2px] border border-arena-border bg-arena-surface px-2.5 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="truncate">
+              {creatingChannel
+                ? "Creating..."
+                : `Create "${query.trim()}" & connect`}
+            </span>
+          </button>
+        </div>
+      )}
+
+      <div className="flex items-center justify-between border-t border-arena-border px-3 py-1.5 text-[11px] text-arena-fg-subtle">
+        <span>↑↓ navigate · Enter toggle</span>
+        <span>Esc close</span>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,412 @@
+import { NextRequest, NextResponse } from "next/server";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { z } from "zod";
+import { db } from "@/db";
+import { blocks, channels, connections, users } from "@/db/schema";
+import {
+  apiErrorResponse,
+  ensureDbAndOwner,
+  isValidUuid,
+  slugifyTitle,
+} from "@/lib/api-helpers";
+import { extractRemoteChannelsFromSnapshot } from "@/lib/arena-bridge-parser";
+import {
+  canEditOwnedResource,
+  canViewChannel,
+  getOptionalSession,
+  requireWriteActor,
+  visibleChannelSql,
+} from "@/lib/auth";
+import { isDemoModeEnabled } from "@/lib/demo-mode";
+import {
+  deleteDemoChannel,
+  getDemoChannelDetail,
+  updateDemoChannel,
+} from "@/lib/demo-store";
+import { scheduleDebouncedUserPush } from "@/lib/queue";
+import type {
+  ChannelDetail,
+  ChannelSummary,
+  ConnectionWithBlock,
+  LinkedChannelSummary,
+} from "@/lib/types";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const updateChannelSchema = z.object({
+  title: z.string().trim().min(1).max(160).optional(),
+  descriptionMd: z.string().max(10_000).nullable().optional(),
+  visibility: z.enum(["open", "closed", "private"]).optional(),
+  slug: z.string().trim().min(1).max(80).optional(),
+  bridgeSyncMode: z.enum(["none", "pull_mirror", "bidirectional"]).optional(),
+  protectFromPrune: z.boolean().optional(),
+});
+
+async function findChannelBySlugOrId(slugOrId: string) {
+  const condition = isValidUuid(slugOrId)
+    ? eq(channels.id, slugOrId)
+    : eq(channels.slug, slugOrId);
+
+  const [row] = await db
+    .select({
+      channel: channels,
+      ownerUsername: users.username,
+      ownerFullName: users.fullName,
+    })
+    .from(channels)
+    .innerJoin(users, eq(channels.ownerId, users.id))
+    .where(condition)
+    .limit(1);
+
+  return row ?? null;
+}
+
+export async function GET(
+  request: NextRequest,
+  context: { params: Promise<{ slug: string }> }
+) {
+  try {
+    const { slug } = await context.params;
+
+    if (isDemoModeEnabled()) {
+      const detail = await getDemoChannelDetail(slug);
+      if (!detail) {
+        return NextResponse.json(
+          { error: "Channel not found." },
+          { status: 404 }
+        );
+      }
+      return NextResponse.json({ channel: detail });
+    }
+
+    await ensureDbAndOwner();
+    const session = await getOptionalSession(request);
+    const viewerId = session?.user.id ?? null;
+    const found = await findChannelBySlugOrId(slug);
+
+    if (!found || !canViewChannel(found.channel, viewerId)) {
+      return NextResponse.json(
+        { error: "Channel not found." },
+        { status: 404 }
+      );
+    }
+
+    const connRows = await db
+      .select({
+        connectionId: connections.id,
+        channelId: connections.channelId,
+        blockId: connections.blockId,
+        position: connections.position,
+        isPinned: connections.isPinned,
+        syncState: connections.syncState,
+        onlinePrunedAt: connections.onlinePrunedAt,
+        protectFromPrune: connections.protectFromPrune,
+        connectedAt: connections.connectedAt,
+        block: blocks,
+        authorUsername: users.username,
+        authorFullName: users.fullName,
+        connectionCount: sql<number>`coalesce((select count(*)::int from connections c2 where c2.block_id = ${blocks.id}), 0)`,
+        commentCount: sql<number>`coalesce((select count(*)::int from comments cm where cm.block_id = ${blocks.id}), 0)`,
+      })
+      .from(connections)
+      .innerJoin(blocks, eq(connections.blockId, blocks.id))
+      .innerJoin(users, eq(blocks.authorId, users.id))
+      .where(eq(connections.channelId, found.channel.id))
+      .orderBy(
+        desc(connections.isPinned),
+        asc(connections.position),
+        desc(connections.connectedAt)
+      );
+
+    // Hydrate nested Channel blocks in one query
+    const linkedChannelIds = Array.from(
+      new Set(
+        connRows
+          .map((r) => r.block.linkedChannelId)
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+
+    const linkedMap = new Map<string, LinkedChannelSummary>();
+    if (linkedChannelIds.length > 0) {
+      const linkedRows = await db
+        .select({
+          id: channels.id,
+          slug: channels.slug,
+          title: channels.title,
+          visibility: channels.visibility,
+          ownerUsername: users.username,
+          blockCount: sql<number>`coalesce((select count(*)::int from connections c3 where c3.channel_id = ${channels.id}), 0)`,
+        })
+        .from(channels)
+        .innerJoin(users, eq(channels.ownerId, users.id))
+        .where(
+          and(
+            inArray(channels.id, linkedChannelIds),
+            visibleChannelSql(viewerId)
+          )
+        );
+
+      for (const lr of linkedRows) {
+        linkedMap.set(lr.id, {
+          id: lr.id,
+          slug: lr.slug,
+          title: lr.title,
+          visibility: lr.visibility,
+          ownerUsername: lr.ownerUsername,
+          blockCount: Number(lr.blockCount ?? 0),
+        });
+      }
+    }
+
+    const hydratedConnections: ConnectionWithBlock[] = connRows.map((row) => ({
+      connectionId: row.connectionId,
+      channelId: row.channelId,
+      blockId: row.blockId,
+      position: row.position,
+      isPinned: row.isPinned,
+      syncState: row.syncState,
+      onlinePrunedAt: row.onlinePrunedAt ? row.onlinePrunedAt.toISOString() : null,
+      protectFromPrune: row.protectFromPrune,
+      connectedAt: row.connectedAt.toISOString(),
+      block: {
+        id: row.block.id,
+        authorId: row.block.authorId,
+        authorUsername: row.authorUsername,
+        authorFullName: row.authorFullName,
+        type: row.block.type,
+        origin: row.block.origin,
+        title: row.block.title,
+        descriptionMd: row.block.descriptionMd,
+        contentMd: row.block.contentMd,
+        sourceUrl: row.block.sourceUrl,
+        embedHtml: row.block.embedHtml,
+        altText: row.block.altText,
+        localFilePath: row.block.localFilePath,
+        thumbFilePath: row.block.thumbFilePath,
+        mimeType: row.block.mimeType,
+        fileSizeBytes: row.block.fileSizeBytes,
+        width: row.block.width,
+        height: row.block.height,
+        linkedChannelId: row.block.linkedChannelId,
+        linkedChannel: row.block.linkedChannelId
+          ? (linkedMap.get(row.block.linkedChannelId) ?? null)
+          : null,
+        arenaBlockId: row.block.arenaBlockId,
+        arenaSourceUrl: row.block.arenaSourceUrl,
+        remoteChannels: extractRemoteChannelsFromSnapshot(row.block.arenaSnapshotJson),
+        syncState: row.block.syncState,
+        localVerifiedSha256: row.block.localVerifiedSha256,
+        onlinePrunedAt: row.block.onlinePrunedAt
+          ? row.block.onlinePrunedAt.toISOString()
+          : null,
+        protectFromPrune: row.block.protectFromPrune,
+        createdAt: row.block.createdAt.toISOString(),
+        updatedAt: row.block.updatedAt.toISOString(),
+        connectionCount: Number(row.connectionCount ?? 0),
+        commentCount: Number(row.commentCount ?? 0),
+      },
+    }));
+
+    const detail: ChannelDetail = {
+      id: found.channel.id,
+      ownerId: found.channel.ownerId,
+      ownerUsername: found.ownerUsername,
+      ownerFullName: found.ownerFullName,
+      slug: found.channel.slug,
+      title: found.channel.title,
+      descriptionMd: found.channel.descriptionMd,
+      visibility: found.channel.visibility,
+      arenaChannelId: found.channel.arenaChannelId,
+      arenaSlug: found.channel.arenaSlug,
+      bridgeSyncMode: found.channel.bridgeSyncMode,
+      protectFromPrune: found.channel.protectFromPrune,
+      lastSyncedAt: found.channel.lastSyncedAt
+        ? found.channel.lastSyncedAt.toISOString()
+        : null,
+      createdAt: found.channel.createdAt.toISOString(),
+      updatedAt: found.channel.updatedAt.toISOString(),
+      blockCount: hydratedConnections.length,
+      connections: hydratedConnections,
+    };
+
+    return NextResponse.json({ channel: detail });
+  } catch (error) {
+    return apiErrorResponse(error);
+  }
+}
+
+export async function PATCH(
+  request: NextRequest,
+  context: { params: Promise<{ slug: string }> }
+) {
+  try {
+    const { slug } = await context.params;
+
+    if (isDemoModeEnabled()) {
+      const json = await request.json();
+      const parsed = updateChannelSchema.safeParse(json);
+      if (!parsed.success) {
+        return NextResponse.json(
+          { error: parsed.error.issues[0]?.message ?? "Invalid update payload." },
+          { status: 400 }
+        );
+      }
+      const updated = await updateDemoChannel(slug, {
+        title: parsed.data.title,
+        descriptionMd: parsed.data.descriptionMd,
+        visibility: parsed.data.visibility,
+      });
+      if (!updated) {
+        return NextResponse.json(
+          { error: "Channel not found." },
+          { status: 404 }
+        );
+      }
+      return NextResponse.json({ channel: updated });
+    }
+
+    await ensureDbAndOwner();
+    const writeAuth = await requireWriteActor(request);
+    if (!writeAuth.ok) {
+      return writeAuth.response;
+    }
+
+    const found = await findChannelBySlugOrId(slug);
+
+    if (!found) {
+      return NextResponse.json(
+        { error: "Channel not found." },
+        { status: 404 }
+      );
+    }
+
+    if (!canEditOwnedResource(found.channel.ownerId, writeAuth.actor)) {
+      return NextResponse.json(
+        { error: "Only the channel owner can edit this channel." },
+        { status: 403 }
+      );
+    }
+
+    const json = await request.json();
+    const parsed = updateChannelSchema.safeParse(json);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message ?? "Invalid update payload." },
+        { status: 400 }
+      );
+    }
+
+    const updates: Partial<typeof channels.$inferInsert> = {
+      updatedAt: new Date(),
+    };
+
+    if (parsed.data.title !== undefined) {
+      updates.title = parsed.data.title;
+    }
+    if (parsed.data.descriptionMd !== undefined) {
+      updates.descriptionMd = parsed.data.descriptionMd?.trim() || null;
+    }
+    if (parsed.data.visibility !== undefined) {
+      updates.visibility = parsed.data.visibility;
+    }
+    if (parsed.data.slug !== undefined) {
+      updates.slug = slugifyTitle(parsed.data.slug);
+    }
+    if (parsed.data.bridgeSyncMode !== undefined) {
+      updates.bridgeSyncMode = parsed.data.bridgeSyncMode;
+    }
+    if (parsed.data.protectFromPrune !== undefined) {
+      updates.protectFromPrune = parsed.data.protectFromPrune;
+    }
+
+    const [updated] = await db
+      .update(channels)
+      .set(updates)
+      .where(eq(channels.id, found.channel.id))
+      .returning();
+
+    if (updated.bridgeSyncMode === "bidirectional") {
+      void scheduleDebouncedUserPush(updated.ownerId);
+    }
+
+    const [{ count }] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(connections)
+      .where(eq(connections.channelId, updated.id));
+
+    const summary: ChannelSummary = {
+      id: updated.id,
+      ownerId: updated.ownerId,
+      ownerUsername: found.ownerUsername,
+      ownerFullName: found.ownerFullName,
+      slug: updated.slug,
+      title: updated.title,
+      descriptionMd: updated.descriptionMd,
+      visibility: updated.visibility,
+      arenaChannelId: updated.arenaChannelId,
+      arenaSlug: updated.arenaSlug,
+      bridgeSyncMode: updated.bridgeSyncMode,
+      protectFromPrune: updated.protectFromPrune,
+      lastSyncedAt: updated.lastSyncedAt
+        ? updated.lastSyncedAt.toISOString()
+        : null,
+      createdAt: updated.createdAt.toISOString(),
+      updatedAt: updated.updatedAt.toISOString(),
+      blockCount: Number(count ?? 0),
+    };
+
+    return NextResponse.json({ channel: summary });
+  } catch (error) {
+    return apiErrorResponse(error);
+  }
+}
+
+export async function DELETE(
+  request: NextRequest,
+  context: { params: Promise<{ slug: string }> }
+) {
+  try {
+    const { slug } = await context.params;
+
+    if (isDemoModeEnabled()) {
+      const deleted = await deleteDemoChannel(slug);
+      if (!deleted) {
+        return NextResponse.json(
+          { error: "Channel not found." },
+          { status: 404 }
+        );
+      }
+      return NextResponse.json({ deleted: true, slug });
+    }
+
+    await ensureDbAndOwner();
+    const writeAuth = await requireWriteActor(request);
+    if (!writeAuth.ok) {
+      return writeAuth.response;
+    }
+
+    const found = await findChannelBySlugOrId(slug);
+
+    if (!found) {
+      return NextResponse.json(
+        { error: "Channel not found." },
+        { status: 404 }
+      );
+    }
+
+    if (!canEditOwnedResource(found.channel.ownerId, writeAuth.actor)) {
+      return NextResponse.json(
+        { error: "Only the channel owner can delete this channel." },
+        { status: 403 }
+      );
+    }
+
+    await db.delete(channels).where(eq(channels.id, found.channel.id));
+
+    return NextResponse.json({ deleted: true, slug: found.channel.slug });
+  } catch (error) {
+    return apiErrorResponse(error);
+  }
+}

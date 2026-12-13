@@ -1,0 +1,154 @@
+import { and, eq, isNull } from "drizzle-orm";
+import { NextResponse, type NextRequest } from "next/server";
+import { db } from "@/db";
+import { arenaCredentials, users } from "@/db/schema";
+import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
+import { verifyArenaTokenLive } from "@/lib/arena-oauth";
+import { getOptionalSession, isAllowedCookieOrigin } from "@/lib/auth";
+import { encryptSecret } from "@/lib/crypto";
+import { saveDemoArenaPat } from "@/lib/demo-arena-cred";
+import { isDemoModeEnabled } from "@/lib/demo-mode";
+import type { ArenaConnectionSummary } from "@/lib/types";
+
+export const runtime = "nodejs";
+
+export async function POST(request: NextRequest) {
+  try {
+    if (!isAllowedCookieOrigin(request)) {
+      return NextResponse.json(
+        { error: "Cross-origin credential update blocked." },
+        { status: 403 }
+      );
+    }
+
+    const body = (await request.json().catch(() => null)) as {
+      token?: unknown;
+    } | null;
+    const rawToken =
+      typeof body?.token === "string" ? body.token.trim() : "";
+
+    if (!rawToken || rawToken.length < 10) {
+      return NextResponse.json(
+        { error: "Paste a valid Are.na Personal Access Token." },
+        { status: 400 }
+      );
+    }
+
+    if (isDemoModeEnabled()) {
+      try {
+        const saved = await saveDemoArenaPat(rawToken);
+        return NextResponse.json(saved);
+      } catch (verifyErr) {
+        return NextResponse.json(
+          {
+            error:
+              verifyErr instanceof Error
+                ? verifyErr.message
+                : "Could not verify token with Are.na.",
+          },
+          { status: 400 }
+        );
+      }
+    }
+
+    await ensureDbAndOwner();
+    const session = await getOptionalSession(request);
+    if (!session) {
+      return NextResponse.json(
+        {
+          error: "Sign in to save an Are.na Personal Access Token.",
+          requiresAuth: true,
+        },
+        { status: 401 }
+      );
+    }
+
+    let verified;
+    try {
+      verified = await verifyArenaTokenLive(rawToken);
+    } catch (verifyErr) {
+      return NextResponse.json(
+        {
+          error:
+            verifyErr instanceof Error
+              ? verifyErr.message
+              : "Could not verify token with Are.na.",
+        },
+        { status: 400 }
+      );
+    }
+
+    const accessTokenEnc = encryptSecret(rawToken);
+    const now = new Date();
+
+    const [saved] = await db
+      .insert(arenaCredentials)
+      .values({
+        userId: session.user.id,
+        authMethod: "pat",
+        accessTokenEnc,
+        scope: verified.scope,
+        arenaUserId: verified.arenaUserId,
+        arenaUsername: verified.arenaUsername,
+        arenaTier: verified.arenaTier,
+        connectedAt: now,
+        lastVerifiedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: arenaCredentials.userId,
+        set: {
+          authMethod: "pat",
+          accessTokenEnc,
+          scope: verified.scope,
+          arenaUserId: verified.arenaUserId,
+          arenaUsername: verified.arenaUsername,
+          arenaTier: verified.arenaTier,
+          connectedAt: now,
+          lastVerifiedAt: now,
+        },
+      })
+      .returning({
+        authMethod: arenaCredentials.authMethod,
+        scope: arenaCredentials.scope,
+        arenaUserId: arenaCredentials.arenaUserId,
+        arenaUsername: arenaCredentials.arenaUsername,
+        arenaTier: arenaCredentials.arenaTier,
+        connectedAt: arenaCredentials.connectedAt,
+        lastVerifiedAt: arenaCredentials.lastVerifiedAt,
+      });
+
+    try {
+      await db
+        .update(users)
+        .set({ arenaUserId: verified.arenaUserId })
+        .where(
+          and(eq(users.id, session.user.id), isNull(users.arenaUserId))
+        );
+    } catch {
+      // Ignore if another local user already linked the same arena_user_id
+    }
+
+    const arenaConnection: ArenaConnectionSummary = {
+      connected: true,
+      authMethod: saved.authMethod,
+      scope: saved.scope,
+      arenaUserId: saved.arenaUserId ?? null,
+      arenaUsername: saved.arenaUsername ?? null,
+      arenaTier: saved.arenaTier ?? null,
+      connectedAt: saved.connectedAt.toISOString(),
+      lastVerifiedAt: saved.lastVerifiedAt.toISOString(),
+    };
+
+    const warning =
+      verified.scope === "read"
+        ? "Connected with read-only scope. Pull mirror and private channel browsing work, but pushing blocks back to Are.na requires a write-scoped token."
+        : null;
+
+    return NextResponse.json({
+      arenaConnection,
+      warning,
+    });
+  } catch (error) {
+    return apiErrorResponse(error);
+  }
+}
