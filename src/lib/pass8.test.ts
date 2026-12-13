@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  ARENA_OAUTH_NONCE_COOKIE,
   consumeArenaOAuthState,
   createArenaOAuthStart,
   renderArenaOAuthCallbackHtml,
@@ -12,6 +13,8 @@ import {
   canViewChannel,
   isAllowedCookieOrigin,
   isPublicRegistrationOpen,
+  LEGACY_SESSION_COOKIE_NAME,
+  SESSION_COOKIE_NAME,
 } from "./auth-policy";
 import {
   decryptSecret,
@@ -158,6 +161,10 @@ describe("Pass 8 — Guest-first channel visibility, ownership, registration & c
   });
 
   it("issues protocol-aware cookies (HTTPS -> SameSite=None; Secure, HTTP Tailscale -> SameSite=Lax)", () => {
+    assert.equal(SESSION_COOKIE_NAME, "loc_al_session");
+    assert.equal(LEGACY_SESSION_COOKIE_NAME, "localna_session");
+    assert.equal(ARENA_OAUTH_NONCE_COOKIE, "loc_al_arena_oauth_nonce");
+
     const httpsOpts = buildSessionCookieOptions({
       url: "https://ais-dev-example.run.app/api/auth/login",
       headers: new Headers({ "x-forwarded-proto": "https" }),

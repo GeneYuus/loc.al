@@ -10,7 +10,7 @@ import type {
   ArenaUserTier,
 } from "./types";
 
-export const ARENA_OAUTH_NONCE_COOKIE = "localna_arena_oauth_nonce";
+export const ARENA_OAUTH_NONCE_COOKIE = "loc_al_arena_oauth_nonce";
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const MAX_PENDING_STATES = 256;
 
@@ -35,16 +35,16 @@ export interface ArenaTokenVerificationResult {
 }
 
 declare global {
-  var __localnaArenaOAuthStates:
+  var __locAlArenaOAuthStates:
     | Map<string, PendingArenaOAuthState>
     | undefined;
 }
 
 function getStateStore(): Map<string, PendingArenaOAuthState> {
-  if (!globalThis.__localnaArenaOAuthStates) {
-    globalThis.__localnaArenaOAuthStates = new Map();
+  if (!globalThis.__locAlArenaOAuthStates) {
+    globalThis.__locAlArenaOAuthStates = new Map();
   }
-  return globalThis.__localnaArenaOAuthStates;
+  return globalThis.__locAlArenaOAuthStates;
 }
 
 function pruneExpiredStates(now = Date.now()): void {

@@ -130,11 +130,11 @@ export async function assertRedisAvailable(): Promise<void> {
 }
 
 const globalForQueue = globalThis as typeof globalThis & {
-  __localnaArenaBridgeQueue?: Queue;
+  __locAlArenaBridgeQueue?: Queue;
 };
 
 export function getArenaBridgeQueue(): Queue {
-  if (!globalForQueue.__localnaArenaBridgeQueue) {
+  if (!globalForQueue.__locAlArenaBridgeQueue) {
     const queue = new Queue(ARENA_BRIDGE_QUEUE_NAME, {
       connection: parseRedisConnectionOptions(),
       defaultJobOptions: {
@@ -156,9 +156,9 @@ export function getArenaBridgeQueue(): Queue {
     queue.on("error", () => {
       // Errors are surfaced cleanly via assertRedisAvailable() on route calls.
     });
-    globalForQueue.__localnaArenaBridgeQueue = queue;
+    globalForQueue.__locAlArenaBridgeQueue = queue;
   }
-  return globalForQueue.__localnaArenaBridgeQueue;
+  return globalForQueue.__locAlArenaBridgeQueue;
 }
 
 function normalizeJobProgress(raw: unknown): BridgeJobProgress | number {
@@ -320,11 +320,11 @@ export async function scheduleDebouncedUserPush(
   }
 }
 
-export const PERIODIC_SYNC_SCHEDULER_ID = "localna-periodic-sync-sweep";
+export const PERIODIC_SYNC_SCHEDULER_ID = "loc-al-periodic-sync-sweep";
 export const PERIODIC_SYNC_INTERVAL_MS = 30 * 60 * 1000;
-export const DISCOVERY_CACHE_GC_SCHEDULER_ID = "localna-discovery-cache-gc";
+export const DISCOVERY_CACHE_GC_SCHEDULER_ID = "loc-al-discovery-cache-gc";
 export const DISCOVERY_MINIFLUX_SYNC_SCHEDULER_ID =
-  "localna-discovery-miniflux-sync";
+  "loc-al-discovery-miniflux-sync";
 export const DAILY_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 /**

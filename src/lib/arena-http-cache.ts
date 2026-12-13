@@ -286,14 +286,14 @@ export class PostgresArenaHttpCacheStore implements ArenaHttpCacheStore {
 }
 
 declare global {
-  var __localnaArenaHttpCacheStore: PostgresArenaHttpCacheStore | undefined;
+  var __locAlArenaHttpCacheStore: PostgresArenaHttpCacheStore | undefined;
 }
 
 export function getSharedArenaHttpCacheStore(): ArenaHttpCacheStore {
-  if (!globalThis.__localnaArenaHttpCacheStore) {
-    globalThis.__localnaArenaHttpCacheStore = new PostgresArenaHttpCacheStore();
+  if (!globalThis.__locAlArenaHttpCacheStore) {
+    globalThis.__locAlArenaHttpCacheStore = new PostgresArenaHttpCacheStore();
   }
-  return globalThis.__localnaArenaHttpCacheStore;
+  return globalThis.__locAlArenaHttpCacheStore;
 }
 
 /**
@@ -305,7 +305,7 @@ export function buildCachedJsonResponse(
 ): Response {
   const headers = new Headers({
     "Content-Type": "application/json; charset=utf-8",
-    "X-Localna-Cache": cacheStatus,
+    "X-Loc-Al-Cache": cacheStatus,
   });
   if (record.etag) {
     headers.set("ETag", record.etag);

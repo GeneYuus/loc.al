@@ -17,10 +17,13 @@ function buildPoolConfig(): PoolConfig {
   return {
     host: process.env.PGHOST ?? "localhost",
     port: Number(process.env.PGPORT ?? 5432),
-    user: process.env.PGUSER ?? "arena",
+    user: process.env.PGUSER ?? "loc_al",
     password:
-      process.env.PGPASSWORD ?? process.env.ARENA_DB_PASSWORD ?? undefined,
-    database: process.env.PGDATABASE ?? "arena_local",
+      process.env.PGPASSWORD ??
+      process.env.LOC_AL_DB_PASSWORD ??
+      process.env.ARENA_DB_PASSWORD ??
+      undefined,
+    database: process.env.PGDATABASE ?? "loc_al",
     max: Number(process.env.PG_POOL_MAX ?? 10),
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 5_000,
@@ -28,24 +31,24 @@ function buildPoolConfig(): PoolConfig {
 }
 
 const globalForDb = globalThis as unknown as {
-  __localnaPool?: Pool;
-  __localnaDb?: NodePgDatabase<typeof schema>;
+  __locAlPool?: Pool;
+  __locAlDb?: NodePgDatabase<typeof schema>;
 };
 
 export function getPool(): Pool {
-  if (!globalForDb.__localnaPool) {
-    globalForDb.__localnaPool = new Pool(buildPoolConfig());
+  if (!globalForDb.__locAlPool) {
+    globalForDb.__locAlPool = new Pool(buildPoolConfig());
   }
-  return globalForDb.__localnaPool;
+  return globalForDb.__locAlPool;
 }
 
 export const pool: Pool = getPool();
 
 export const db: NodePgDatabase<typeof schema> =
-  globalForDb.__localnaDb ?? drizzle(pool, { schema });
+  globalForDb.__locAlDb ?? drizzle(pool, { schema });
 
 if (process.env.NODE_ENV !== "production") {
-  globalForDb.__localnaDb = db;
+  globalForDb.__locAlDb = db;
 }
 
 export async function checkDatabaseHealth(): Promise<{

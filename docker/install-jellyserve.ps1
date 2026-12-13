@@ -4,25 +4,31 @@
     Idempotent, rollback-safe Windows installer for loc.al on Jellyserve.
 
 .DESCRIPTION
-    1. Creates D:\Jellyserve\ArenaLocal\{src,postgres,redis,media} if missing.
+    1. Creates D:\Jellyserve\loc.al\{src,postgres,redis,media} if missing, and
+       clones the GitHub repository into D:\Jellyserve\loc.al\src if empty.
     2. Backs up D:\Jellyserve\docker-compose.yml with a timestamped .bak file.
-    3. Injects arena-db, arena-redis, and arena-local into services: only if not
-       already present, writing UTF-8 without BOM.
+    3. Injects loc-al-db, loc-al-redis, and loc-al into services: only if not
+       already present, writing UTF-8 without BOM with forward-slash bind mounts.
     4. Validates D:\Jellyserve\docker-compose.yml with `docker compose config --quiet`
        and automatically restores the backup if validation fails.
-    5. Builds and launches ONLY arena-db, arena-redis, and arena-local so Jellyfin,
-       Miniflux, Mealie, Tracearr, and *arr services stay completely untouched.
-    6. Checks Administrator elevation before adding Windows Firewall rule "loc.al 3080"
-       (Inbound TCP 3080, Profile Any); prints a yellow tip if non-elevated.
-    7. Verifies bind mounts and `dev.quenary.tugtainer.protected` labels via PowerShell-safe
-       `(docker inspect <container> | ConvertFrom-Json)[0]`.
+    5. Ensures SESSION_ENCRYPTION_KEY, LOC_AL_DB_PASSWORD, and LOCAL_API_KEY exist
+       in D:\Jellyserve\.env (auto-generating strong random hex secrets if missing).
+    6. Builds (or pulls with -PullImage) and launches ONLY loc-al-db, loc-al-redis,
+       and loc-al so Jellyfin, Miniflux, Mealie, Tracearr, and *arr stay untouched.
+    7. Waits for http://127.0.0.1:3080/api/health, adds Windows Firewall rule
+       "loc.al 3080" when elevated, and verifies Tugtainer protection labels via
+       PowerShell-safe `(docker inspect <container> | ConvertFrom-Json)[0]`.
 #>
 
 [CmdletBinding()]
 param(
     [string]$ComposePath = "D:\Jellyserve\docker-compose.yml",
-    [string]$ArenaBaseDir = "D:\Jellyserve\ArenaLocal",
-    [switch]$SkipBuild
+    [string]$BaseDir = "D:\Jellyserve\loc.al",
+    [string]$RepoUrl = "https://github.com/GeneYuus/loc.al.git",
+    [string]$Branch = "main",
+    [switch]$SkipBuild,
+    [switch]$PullImage,
+    [int]$HealthTimeoutSec = 120
 )
 
 Set-StrictMode -Version Latest
@@ -43,12 +49,60 @@ function Write-WarnTip {
     Write-Host "  [TIP] $Message" -ForegroundColor Yellow
 }
 
+function New-RandomHex {
+    param([int]$ByteCount = 32)
+    $bytes = New-Object byte[] $ByteCount
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        $rng.GetBytes($bytes)
+    } finally {
+        $rng.Dispose()
+    }
+    return ([System.BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
+}
+
+function Ensure-EnvSecret {
+    param(
+        [string]$EnvText,
+        [string]$KeyName,
+        [string]$LegacyKeyName,
+        [int]$ByteCount,
+        [string]$CommentLine
+    )
+
+    if (-not [string]::IsNullOrEmpty($LegacyKeyName)) {
+        if ($EnvText -match "(?m)^${LegacyKeyName}=(?!\s*$|change_me)\S+") {
+            if ($EnvText -notmatch "(?m)^${KeyName}=(?!\s*$|change_me)\S+") {
+                return @{ Text = $EnvText; Generated = $false; KeptLegacy = $true }
+            }
+        }
+    }
+
+    if ($EnvText -match "(?m)^${KeyName}=(?!\s*$|change_me)\S+") {
+        return @{ Text = $EnvText; Generated = $false; KeptLegacy = $false }
+    }
+
+    $secretValue = New-RandomHex -ByteCount $ByteCount
+    if ($EnvText -match "(?m)^${KeyName}=.*$") {
+        $updated = [System.Text.RegularExpressions.Regex]::Replace(
+            $EnvText,
+            "(?m)^${KeyName}=.*$",
+            "${KeyName}=${secretValue}"
+        )
+    } else {
+        $separator = if ([string]::IsNullOrEmpty($EnvText) -or $EnvText.EndsWith("`n")) { "" } else { "`n" }
+        $updated = $EnvText + $separator + "`n# $CommentLine`n${KeyName}=${secretValue}`n"
+    }
+
+    return @{ Text = $updated; Generated = $true; KeptLegacy = $false }
+}
+
 # -----------------------------------------------------------------------------
-# Step 1: Create D:\Jellyserve\ArenaLocal\{src,postgres,redis,media} if missing
+# Step 1: Create D:\Jellyserve\loc.al\{src,postgres,redis,media} & ensure source
 # -----------------------------------------------------------------------------
-Write-Step "Step 1/7 — Ensuring host directories exist under $ArenaBaseDir"
+Write-Step "Step 1/7 — Ensuring host directories exist under $BaseDir"
 foreach ($sub in @("src", "postgres", "redis", "media")) {
-    $targetDir = Join-Path $ArenaBaseDir $sub
+    $targetDir = Join-Path $BaseDir $sub
     if (-not (Test-Path -LiteralPath $targetDir)) {
         New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
         Write-Ok "Created $targetDir"
@@ -57,9 +111,20 @@ foreach ($sub in @("src", "postgres", "redis", "media")) {
     }
 }
 
-$srcDockerfile = Join-Path $ArenaBaseDir "src\docker\Dockerfile"
+$srcDir = Join-Path $BaseDir "src"
+$srcDockerfile = Join-Path $srcDir "docker\Dockerfile"
 if (-not (Test-Path -LiteralPath $srcDockerfile)) {
-    throw "Expected repository source at '$ArenaBaseDir\src' (missing $srcDockerfile). Copy the loc.al source files into '$ArenaBaseDir\src' first."
+    $existingItems = @(Get-ChildItem -LiteralPath $srcDir -Force -ErrorAction SilentlyContinue)
+    if ($existingItems.Count -eq 0 -and (Get-Command git -ErrorAction SilentlyContinue)) {
+        Write-Ok "Cloning $RepoUrl (branch: $Branch) into $srcDir..."
+        & git clone --branch $Branch $RepoUrl $srcDir
+        if ($LASTEXITCODE -ne 0) {
+            throw "git clone failed with exit code $LASTEXITCODE. Clone $RepoUrl into '$srcDir' manually and re-run."
+        }
+    }
+    if (-not (Test-Path -LiteralPath $srcDockerfile)) {
+        throw "Expected repository source at '$srcDir' (missing $srcDockerfile). Clone $RepoUrl into '$srcDir' first."
+    }
 }
 
 if (-not (Test-Path -LiteralPath $ComposePath)) {
@@ -71,79 +136,79 @@ if (-not (Test-Path -LiteralPath $ComposePath)) {
 # -----------------------------------------------------------------------------
 Write-Step "Step 2/7 — Backing up $ComposePath"
 $timestamp = Get-Date -Format "yyyyMMdd_HHmmss"
-$backupPath = "$ComposePath.arena_local.$timestamp.bak"
+$backupPath = "$ComposePath.loc_al.$timestamp.bak"
 Copy-Item -LiteralPath $ComposePath -Destination $backupPath -Force
 Write-Ok "Backup saved to $backupPath"
 
 # -----------------------------------------------------------------------------
-# Step 3: Idempotently inject arena-db, arena-redis, and arena-local (UTF-8 no BOM)
+# Step 3: Idempotently inject loc-al-db, loc-al-redis, and loc-al (UTF-8 no BOM)
 # -----------------------------------------------------------------------------
 Write-Step "Step 3/7 — Checking and injecting loc.al services into $ComposePath"
 
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 $originalContent = [System.IO.File]::ReadAllText($ComposePath, $utf8NoBom)
 
-$hasArenaDb = $originalContent -match '(?m)^[ \t]{2}arena-db:\s*$'
-$hasArenaRedis = $originalContent -match '(?m)^[ \t]{2}arena-redis:\s*$'
-$hasArenaLocal = $originalContent -match '(?m)^[ \t]{2}arena-local:\s*$'
+$hasDb = $originalContent -match '(?m)^[ \t]{2}loc-al-db:\s*$'
+$hasRedis = $originalContent -match '(?m)^[ \t]{2}loc-al-redis:\s*$'
+$hasApp = $originalContent -match '(?m)^[ \t]{2}loc-al:\s*$'
 
-if ($hasArenaDb -and $hasArenaRedis -and $hasArenaLocal) {
-    Write-Ok "All three loc.al services (arena-db, arena-redis, arena-local) are already present; skipping injection."
-} elseif ($hasArenaDb -or $hasArenaRedis -or $hasArenaLocal) {
-    throw "Partial loc.al services detected in $ComposePath (arena-db=$hasArenaDb, arena-redis=$hasArenaRedis, arena-local=$hasArenaLocal). Please reconcile manually against docker/docker-compose.snippet.yml before re-running."
+if ($hasDb -and $hasRedis -and $hasApp) {
+    Write-Ok "All three loc.al services (loc-al-db, loc-al-redis, loc-al) are already present; skipping injection."
+} elseif ($hasDb -or $hasRedis -or $hasApp) {
+    throw "Partial loc.al services detected in $ComposePath (loc-al-db=$hasDb, loc-al-redis=$hasRedis, loc-al=$hasApp). Please reconcile manually against docker/docker-compose.snippet.yml before re-running."
 } else {
-    $arenaForwardBase = ($ArenaBaseDir -replace '\\', '/').TrimEnd('/')
+    $forwardBase = ($BaseDir -replace '\\', '/').TrimEnd('/')
 
     $servicesBlock = @"
-  arena-db:
+  loc-al-db:
     image: postgres:17-alpine
-    container_name: arena-db
+    container_name: loc-al-db
     restart: unless-stopped
     labels:
       dev.quenary.tugtainer.protected: "true"
     environment:
-      POSTGRES_USER: arena
-      POSTGRES_PASSWORD: `${ARENA_DB_PASSWORD:-change_me_strong_password}
-      POSTGRES_DB: arena_local
+      POSTGRES_USER: loc_al
+      POSTGRES_PASSWORD: `${LOC_AL_DB_PASSWORD:-`${ARENA_DB_PASSWORD:-change_me_strong_password}}
+      POSTGRES_DB: loc_al
       TZ: America/New_York
     volumes:
-      - $arenaForwardBase/postgres:/var/lib/postgresql/data
+      - $forwardBase/postgres:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U arena -d arena_local"]
+      test: ["CMD-SHELL", "pg_isready -U loc_al -d loc_al"]
       interval: 10s
       timeout: 5s
       retries: 5
 
-  arena-redis:
+  loc-al-redis:
     image: redis:7-alpine
-    container_name: arena-redis
+    container_name: loc-al-redis
     restart: unless-stopped
     labels:
       dev.quenary.tugtainer.protected: "true"
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
-      - $arenaForwardBase/redis:/data
+      - $forwardBase/redis:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
 
-  arena-local:
+  loc-al:
     build:
-      context: $arenaForwardBase/src
+      context: $forwardBase/src
       dockerfile: docker/Dockerfile
       args:
-        NODE_BUILD_HEAP_MB: "`${ARENA_LOCAL_BUILD_HEAP_MB:-4096}"
-    image: loc.al:latest
-    container_name: arena-local
+        NODE_BUILD_HEAP_MB: "`${LOC_AL_BUILD_HEAP_MB:-4096}"
+    image: "`${LOC_AL_IMAGE:-loc.al:latest}"
+    container_name: loc-al
     restart: unless-stopped
     labels:
       dev.quenary.tugtainer.protected: "true"
     depends_on:
-      arena-db:
+      loc-al-db:
         condition: service_healthy
-      arena-redis:
+      loc-al-redis:
         condition: service_healthy
     ports:
       - "0.0.0.0:3080:3080"
@@ -152,20 +217,20 @@ if ($hasArenaDb -and $hasArenaRedis -and $hasArenaLocal) {
         reservations:
           memory: 512M
         limits:
-          memory: "`${ARENA_LOCAL_MEMORY_LIMIT:-4G}"
+          memory: "`${LOC_AL_MEMORY_LIMIT:-4G}"
     environment:
       NODE_ENV: production
-      NODE_OPTIONS: "`${ARENA_LOCAL_NODE_OPTIONS:---max-old-space-size=2048}"
+      NODE_OPTIONS: "`${LOC_AL_NODE_OPTIONS:---max-old-space-size=2048}"
       PORT: "3080"
       HOSTNAME: "0.0.0.0"
       TZ: America/New_York
       BASE_URL: "http://100.78.162.22:3080"
-      DATABASE_URL: "postgresql://arena:`${ARENA_DB_PASSWORD:-change_me_strong_password}@arena-db:5432/arena_local"
-      REDIS_URL: "redis://arena-redis:6379"
+      DATABASE_URL: "postgresql://loc_al:`${LOC_AL_DB_PASSWORD:-`${ARENA_DB_PASSWORD:-change_me_strong_password}}@loc-al-db:5432/loc_al"
+      REDIS_URL: "redis://loc-al-redis:6379"
       MEDIA_ROOT: "/data/media"
       ARENA_ACCESS_TOKEN: "`${ARENA_ACCESS_TOKEN:-}"
       ARENA_USER_AGENT: "`${ARENA_USER_AGENT:-loc.al/1.0 (+http://100.78.162.22:3080)}"
-      LOCAL_API_KEY: "`${LOCAL_NA_API_KEY:-change_me_clipper_key}"
+      LOCAL_API_KEY: "`${LOCAL_API_KEY:-`${LOCAL_NA_API_KEY:-change_me_clipper_key}}"
       SESSION_ENCRYPTION_KEY: "`${SESSION_ENCRYPTION_KEY:-}"
       ALLOW_PUBLIC_REGISTRATION: "`${ALLOW_PUBLIC_REGISTRATION:-true}"
       ARENA_OAUTH_CLIENT_ID: "`${ARENA_OAUTH_CLIENT_ID:-}"
@@ -174,7 +239,7 @@ if ($hasArenaDb -and $hasArenaRedis -and $hasArenaLocal) {
       MINIFLUX_URL: "`${MINIFLUX_URL:-http://miniflux:8080}"
       MINIFLUX_API_KEY: "`${MINIFLUX_API_KEY:-}"
     volumes:
-      - $arenaForwardBase/media:/data/media
+      - $forwardBase/media:/data/media
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3080/api/health || exit 1"]
       interval: 30s
@@ -220,13 +285,13 @@ if ($hasArenaDb -and $hasArenaRedis -and $hasArenaLocal) {
 
     $updatedContent = ($newLines -join "`n").TrimEnd() + "`n"
     [System.IO.File]::WriteAllText($ComposePath, $updatedContent, $utf8NoBom)
-    Write-Ok "Injected arena-db, arena-redis, and arena-local (UTF-8 without BOM)."
+    Write-Ok "Injected loc-al-db, loc-al-redis, and loc-al (UTF-8 without BOM)."
 }
 
 # -----------------------------------------------------------------------------
 # Step 4: Validate Compose syntax (auto-restore backup on failure)
 # -----------------------------------------------------------------------------
-Write-Step "Step 4/7 — Validating Compose configuration"
+Write-Step "Step 4/7 — Validating Compose configuration & .env secrets"
 & docker compose -f $ComposePath config --quiet
 if ($LASTEXITCODE -ne 0) {
     Write-Host "  [ERROR] docker compose config validation failed! Restoring backup from $backupPath..." -ForegroundColor Red
@@ -235,54 +300,54 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Ok "docker compose config --quiet passed."
 
-# -----------------------------------------------------------------------------
-# Step 4b: Ensure SESSION_ENCRYPTION_KEY exists in D:\Jellyserve\.env
-# -----------------------------------------------------------------------------
+# Ensure required secrets exist in D:\Jellyserve\.env without printing secret values
 $envFile = Join-Path (Split-Path -Parent $ComposePath) ".env"
-$needsSessionKey = $true
-$existingEnvText = ""
-if (Test-Path -LiteralPath $envFile) {
-    $existingEnvText = [System.IO.File]::ReadAllText($envFile, $utf8NoBom)
-    if ($existingEnvText -match '(?m)^SESSION_ENCRYPTION_KEY=[0-9a-fA-F]{32,}\s*$') {
-        $needsSessionKey = $false
-        Write-Ok "SESSION_ENCRYPTION_KEY already configured in $envFile."
-    }
+$envText = if (Test-Path -LiteralPath $envFile) {
+    [System.IO.File]::ReadAllText($envFile, $utf8NoBom)
+} else {
+    ""
 }
+$envModified = $false
 
-if ($needsSessionKey) {
-    $keyBytes = New-Object byte[] 32
-    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-    try {
-        $rng.GetBytes($keyBytes)
-    } finally {
-        $rng.Dispose()
-    }
-    $generatedKey = ([System.BitConverter]::ToString($keyBytes) -replace '-', '').ToLowerInvariant()
+$dbRes = Ensure-EnvSecret -EnvText $envText -KeyName "LOC_AL_DB_PASSWORD" -LegacyKeyName "ARENA_DB_PASSWORD" -ByteCount 24 -CommentLine "Auto-generated PostgreSQL 17 password for loc.al"
+$envText = $dbRes.Text
+if ($dbRes.Generated) { $envModified = $true; Write-Ok "Auto-generated LOC_AL_DB_PASSWORD in $envFile." }
+elseif ($dbRes.KeptLegacy) { Write-Ok "Using existing ARENA_DB_PASSWORD from $envFile." }
+else { Write-Ok "LOC_AL_DB_PASSWORD already configured in $envFile." }
 
-    if ($existingEnvText -match '(?m)^SESSION_ENCRYPTION_KEY=.*$') {
-        $updatedEnv = [System.Text.RegularExpressions.Regex]::Replace(
-            $existingEnvText,
-            '(?m)^SESSION_ENCRYPTION_KEY=.*$',
-            "SESSION_ENCRYPTION_KEY=$generatedKey"
-        )
-    } else {
-        $separator = if ([string]::IsNullOrEmpty($existingEnvText) -or $existingEnvText.EndsWith("`n")) { "" } else { "`n" }
-        $updatedEnv = $existingEnvText + $separator + "`n# Auto-generated 32-byte hex key for loc.al per-user Are.na token encryption`nSESSION_ENCRYPTION_KEY=$generatedKey`n"
-    }
+$apiRes = Ensure-EnvSecret -EnvText $envText -KeyName "LOCAL_API_KEY" -LegacyKeyName "LOCAL_NA_API_KEY" -ByteCount 24 -CommentLine "Auto-generated X-Local-Api-Key secret for loc.al Web Clipper"
+$envText = $apiRes.Text
+if ($apiRes.Generated) { $envModified = $true; Write-Ok "Auto-generated LOCAL_API_KEY in $envFile." }
+elseif ($apiRes.KeptLegacy) { Write-Ok "Using existing LOCAL_NA_API_KEY from $envFile." }
+else { Write-Ok "LOCAL_API_KEY already configured in $envFile." }
 
-    [System.IO.File]::WriteAllText($envFile, $updatedEnv, $utf8NoBom)
-    Write-Ok "Auto-generated 32-byte SESSION_ENCRYPTION_KEY in $envFile (UTF-8 without BOM)."
+$sessRes = Ensure-EnvSecret -EnvText $envText -KeyName "SESSION_ENCRYPTION_KEY" -LegacyKeyName "" -ByteCount 32 -CommentLine "Auto-generated 32-byte hex key for loc.al per-user Are.na token encryption"
+$envText = $sessRes.Text
+if ($sessRes.Generated) { $envModified = $true; Write-Ok "Auto-generated 32-byte SESSION_ENCRYPTION_KEY in $envFile." }
+else { Write-Ok "SESSION_ENCRYPTION_KEY already configured in $envFile." }
+
+if ($envModified) {
+    [System.IO.File]::WriteAllText($envFile, $envText, $utf8NoBom)
+    Write-Ok "Saved updated secrets to $envFile (UTF-8 without BOM)."
 }
 
 # -----------------------------------------------------------------------------
-# Step 5: Build and start ONLY the loc.al services
+# Step 5: Build (or pull) and start ONLY the loc.al services
 # -----------------------------------------------------------------------------
-Write-Step "Step 5/7 — Launching arena-db, arena-redis, and arena-local (existing Jellyserve services untouched)"
-$composeArgs = @("compose", "-f", $ComposePath, "up", "-d")
-if (-not $SkipBuild) {
-    $composeArgs += "--build"
+Write-Step "Step 5/7 — Launching loc-al-db, loc-al-redis, and loc-al (existing Jellyserve services untouched)"
+if ($PullImage) {
+    & docker compose -f $ComposePath pull loc-al
+    if ($LASTEXITCODE -ne 0) {
+        throw "docker compose pull loc-al failed with exit code $LASTEXITCODE."
+    }
+    $composeArgs = @("compose", "-f", $ComposePath, "up", "-d", "loc-al-db", "loc-al-redis", "loc-al")
+} else {
+    $composeArgs = @("compose", "-f", $ComposePath, "up", "-d")
+    if (-not $SkipBuild) {
+        $composeArgs += "--build"
+    }
+    $composeArgs += @("loc-al-db", "loc-al-redis", "loc-al")
 }
-$composeArgs += @("arena-db", "arena-redis", "arena-local")
 
 & docker @composeArgs
 if ($LASTEXITCODE -ne 0) {
@@ -290,6 +355,27 @@ if ($LASTEXITCODE -ne 0) {
     throw "docker compose up failed with exit code $LASTEXITCODE."
 }
 Write-Ok "loc.al containers are up."
+
+# Wait for /api/health
+Write-Ok "Waiting for http://127.0.0.1:3080/api/health (timeout ${HealthTimeoutSec}s)..."
+$deadline = (Get-Date).AddSeconds($HealthTimeoutSec)
+$healthy = $false
+while ((Get-Date) -lt $deadline) {
+    try {
+        $resp = Invoke-WebRequest -Uri "http://127.0.0.1:3080/api/health" -UseBasicParsing -TimeoutSec 5
+        if ($resp.StatusCode -eq 200) {
+            $healthy = $true
+            break
+        }
+    } catch {
+        Start-Sleep -Seconds 3
+    }
+}
+if ($healthy) {
+    Write-Ok "Health check passed (HTTP 200)."
+} else {
+    Write-WarnTip "Health endpoint did not return 200 within ${HealthTimeoutSec}s. Check logs with: docker logs --tail 50 loc-al"
+}
 
 # -----------------------------------------------------------------------------
 # Step 6: Windows Firewall rule "loc.al 3080" (Inbound TCP 3080, Profile Any)
@@ -321,7 +407,7 @@ if ($isAdmin) {
 # Step 7: Verify mounts and Tugtainer protection via PowerShell-safe JSON inspect
 # -----------------------------------------------------------------------------
 Write-Step "Step 7/7 — Verifying bind mounts and Tugtainer protection labels"
-foreach ($svc in @("arena-db", "arena-redis", "arena-local")) {
+foreach ($svc in @("loc-al-db", "loc-al-redis", "loc-al")) {
     $rawInspect = & docker inspect $svc 2>$null
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($rawInspect)) {
         Write-WarnTip "Could not inspect container '$svc'."
@@ -346,3 +432,5 @@ Write-Host "  - Tailscale: http://100.78.162.22:3080"
 Write-Host "  - MagicDNS:  http://media-server.tail315fc7.ts.net:3080"
 Write-Host "  - Settings:  http://100.78.162.22:3080/settings"
 Write-Host "  - Setup:     http://100.78.162.22:3080/setup"
+Write-Host "`nTo pull future GitHub revisions:" -ForegroundColor White
+Write-Host "  powershell -ExecutionPolicy Bypass -File $BaseDir\src\docker\update-jellyserve.ps1" -ForegroundColor Gray

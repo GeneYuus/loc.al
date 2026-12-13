@@ -91,7 +91,7 @@ describe("Pass 4 — X-Local-Api-Key enforcement & extension CORS", () => {
   });
 
   it("enforces X-Local-Api-Key on extension, cross-origin, and external CLI calls", () => {
-    const secret = "localna-super-secret-key-2026";
+    const secret = "loc-al-super-secret-key-2026";
 
     // Missing key from Chrome extension -> 401
     const extMissing = authorizeLocalApiRequest(
@@ -150,7 +150,7 @@ describe("Pass 4 — X-Local-Api-Key enforcement & extension CORS", () => {
   });
 
   it("allows same-origin browser UI requests seamlessly without exposing the key", () => {
-    const secret = "localna-super-secret-key-2026";
+    const secret = "loc-al-super-secret-key-2026";
     const sameOriginPost = {
       url: "http://100.78.162.22:3080/api/blocks",
       headers: new Headers({

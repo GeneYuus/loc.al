@@ -14,6 +14,7 @@ export function hasConfiguredPostgresEnv(): boolean {
   return Boolean(
     process.env.DATABASE_URL?.trim() ||
       process.env.PGHOST?.trim() ||
+      process.env.LOC_AL_DB_PASSWORD?.trim() ||
       process.env.ARENA_DB_PASSWORD?.trim()
   );
 }

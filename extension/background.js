@@ -2,7 +2,7 @@
 /* loc.al Web Clipper — Manifest V3 Background Service Worker */
 "use strict";
 
-const MENU_ID = "localna-save-to-channel";
+const MENU_ID = "loc-al-save-to-channel";
 const PENDING_CLIP_KEY = "pendingClip";
 
 function registerContextMenus() {

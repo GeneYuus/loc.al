@@ -9,14 +9,17 @@ import {
 } from "@/lib/tokens";
 import type { UserThemePreference } from "@/lib/types";
 
-const THEME_STORAGE_KEY = "localna-theme";
-const THEME_CHANGE_EVENT = "localna-theme-change";
+const THEME_STORAGE_KEY = "loc-al-theme";
+const LEGACY_THEME_STORAGE_KEY = "localna-theme";
+const THEME_CHANGE_EVENT = "loc-al-theme-change";
 
 function readPreference(): UserThemePreference {
   if (typeof window === "undefined") {
     return "system";
   }
-  const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+  const saved =
+    window.localStorage.getItem(THEME_STORAGE_KEY) ??
+    window.localStorage.getItem(LEGACY_THEME_STORAGE_KEY);
   if (isValidArenaThemePreference(saved)) {
     return saved;
   }

@@ -37,7 +37,7 @@ export function sanitizeDownloadFilename(slug: string): string {
     .replace(/[^a-z0-9_-]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 80);
-  return cleaned || "localna-channel";
+  return cleaned || "loc-al-channel";
 }
 
 export function buildChannelExportJson(

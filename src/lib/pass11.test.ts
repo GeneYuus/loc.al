@@ -55,7 +55,7 @@ describe("Pass 11 — Online Block-Space Auto-Pruner & Hard Safety Gates", () =>
   const originalMediaRoot = process.env.MEDIA_ROOT;
 
   before(async () => {
-    tempMediaRoot = await fs.mkdtemp(path.join(os.tmpdir(), "localna-pass11-"));
+    tempMediaRoot = await fs.mkdtemp(path.join(os.tmpdir(), "loc-al-pass11-"));
     process.env.MEDIA_ROOT = tempMediaRoot;
   });
 

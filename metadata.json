@@ -1,5 +1,5 @@
 {
-  "name": "Local.na",
+  "name": "loc.al",
   "description": "Self-hosted Are.na alternative on Next.js, PostgreSQL 17, and content-addressed local media storage.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

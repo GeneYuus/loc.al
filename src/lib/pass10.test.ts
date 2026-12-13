@@ -110,7 +110,7 @@ describe("Pass 10 — Bidirectional Sync Engine & Archive-First Vault", () => {
     );
 
     // Verify local /data/media file stays intact and SHA-256 verifiable on disk
-    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "localna-p10-"));
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "loc-al-p10-"));
     const prevMediaRoot = process.env.MEDIA_ROOT;
     try {
       process.env.MEDIA_ROOT = tempRoot;

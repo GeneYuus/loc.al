@@ -516,7 +516,7 @@ export class ArenaDualBucketRateLimiter {
   }
 
   private redisPrefix(identityKey: string): string {
-    return `localna:arena:rl:${identityKey}`;
+    return `loc-al:arena:rl:${identityKey}`;
   }
 
   /**
@@ -923,12 +923,12 @@ export class ArenaDualBucketRateLimiter {
 }
 
 declare global {
-  var __localnaArenaRateLimiter: ArenaDualBucketRateLimiter | undefined;
+  var __locAlArenaRateLimiter: ArenaDualBucketRateLimiter | undefined;
 }
 
 export function getSharedArenaRateLimiter(): ArenaDualBucketRateLimiter {
-  if (!globalThis.__localnaArenaRateLimiter) {
-    globalThis.__localnaArenaRateLimiter = new ArenaDualBucketRateLimiter();
+  if (!globalThis.__locAlArenaRateLimiter) {
+    globalThis.__locAlArenaRateLimiter = new ArenaDualBucketRateLimiter();
   }
-  return globalThis.__localnaArenaRateLimiter;
+  return globalThis.__locAlArenaRateLimiter;
 }

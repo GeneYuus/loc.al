@@ -41,6 +41,7 @@ describe("Demo directory fallback (preview mode & Docker handoff)", () => {
   const envKeys = [
     "DATABASE_URL",
     "PGHOST",
+    "LOC_AL_DB_PASSWORD",
     "ARENA_DB_PASSWORD",
     "MEDIA_ROOT",
     "DEMO_DATA_DIR",
@@ -80,15 +81,20 @@ describe("Demo directory fallback (preview mode & Docker handoff)", () => {
     assert.equal(hasConfiguredPostgresEnv(), false);
     assert.equal(isDemoModeEnabled(), true);
 
-    process.env.DATABASE_URL = "postgresql://arena:secret@postgres:5432/arena_local";
+    process.env.DATABASE_URL = "postgresql://loc_al:secret@loc-al-db:5432/loc_al";
     assert.equal(hasConfiguredPostgresEnv(), true);
     assert.equal(isDemoModeEnabled(), false);
     delete process.env.DATABASE_URL;
 
-    process.env.PGHOST = "postgres";
+    process.env.PGHOST = "loc-al-db";
     assert.equal(hasConfiguredPostgresEnv(), true);
     assert.equal(isDemoModeEnabled(), false);
     delete process.env.PGHOST;
+
+    process.env.LOC_AL_DB_PASSWORD = "demo-password";
+    assert.equal(hasConfiguredPostgresEnv(), true);
+    assert.equal(isDemoModeEnabled(), false);
+    delete process.env.LOC_AL_DB_PASSWORD;
 
     process.env.ARENA_DB_PASSWORD = "demo-password";
     assert.equal(hasConfiguredPostgresEnv(), true);

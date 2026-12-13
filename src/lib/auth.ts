@@ -30,6 +30,7 @@ import {
   isAllowedCookieOrigin,
   isHttpsRequest,
   isPublicRegistrationOpen,
+  LEGACY_SESSION_COOKIE_NAME,
   SESSION_COOKIE_NAME,
   SESSION_TTL_SECONDS,
   type SessionCookieOptions,
@@ -48,6 +49,7 @@ export {
   isAllowedCookieOrigin,
   isHttpsRequest,
   isPublicRegistrationOpen,
+  LEGACY_SESSION_COOKIE_NAME,
   resolveArenaTokenForUser,
   SESSION_COOKIE_NAME,
   SESSION_TTL_SECONDS,
@@ -104,11 +106,9 @@ export function clearSessionCookie(
   response: NextResponse,
   request: { headers: Headers; url?: string }
 ): NextResponse {
-  response.cookies.set(
-    SESSION_COOKIE_NAME,
-    "",
-    buildSessionCookieOptions(request, 0)
-  );
+  const clearOpts = buildSessionCookieOptions(request, 0);
+  response.cookies.set(SESSION_COOKIE_NAME, "", clearOpts);
+  response.cookies.set(LEGACY_SESSION_COOKIE_NAME, "", clearOpts);
   return response;
 }
 
@@ -153,19 +153,27 @@ async function readRawSessionCookie(
   request?: NextRequest
 ): Promise<string | null> {
   if (request) {
-    return request.cookies.get(SESSION_COOKIE_NAME)?.value ?? null;
+    return (
+      request.cookies.get(SESSION_COOKIE_NAME)?.value ??
+      request.cookies.get(LEGACY_SESSION_COOKIE_NAME)?.value ??
+      null
+    );
   }
   try {
     const store = await cookies();
-    return store.get(SESSION_COOKIE_NAME)?.value ?? null;
+    return (
+      store.get(SESSION_COOKIE_NAME)?.value ??
+      store.get(LEGACY_SESSION_COOKIE_NAME)?.value ??
+      null
+    );
   } catch {
     return null;
   }
 }
 
 /**
- * Loads the current authenticated user session if a valid, non-expired `localna_session`
- * cookie is present. Never throws or redirects for guests (returns `null`).
+ * Loads the current authenticated user session if a valid, non-expired `loc_al_session`
+ * (or legacy `localna_session`) cookie is present. Never throws or redirects for guests (returns `null`).
  * Strictly omits secret columns (`passwordHash`, `accessTokenEnc`) from client-bound fields.
  */
 export async function getOptionalSession(
@@ -278,8 +286,8 @@ export async function resolveApiKeyActor(): Promise<User> {
  * Authorizes state-changing API routes.
  * Supports:
  * 1. Authenticated user session cookie (with Origin CSRF check), OR
- * 2. Valid `X-Local-Api-Key` matching `LOCAL_NA_API_KEY` / `LOCAL_API_KEY` for the
- *    Manifest V3 Web Clipper acting on behalf of the local admin/owner.
+ * 2. Valid `X-Local-Api-Key` matching `LOCAL_API_KEY` (with legacy `LOCAL_NA_API_KEY` fallback)
+ *    for the Manifest V3 Web Clipper acting on behalf of the local admin/owner.
  *
  * Unauthenticated guests receive HTTP `401` with `{ error, requiresAuth: true }`.
  */
@@ -288,8 +296,8 @@ export async function requireWriteActor(
 ): Promise<WriteActorResult> {
   const corsHeaders = buildLocalApiCorsHeaders(request.headers, request.url);
   const configuredKey =
-    process.env.LOCAL_NA_API_KEY?.trim() ||
     process.env.LOCAL_API_KEY?.trim() ||
+    process.env.LOCAL_NA_API_KEY?.trim() ||
     "";
   const providedKey = request.headers.get("x-local-api-key");
 

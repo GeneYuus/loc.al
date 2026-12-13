@@ -787,7 +787,7 @@ export function TopBar({
                 <div
                   role="dialog"
                   aria-label="Notifications and recent activity"
-                  className="absolute right-0 z-50 mt-2 w-80 max-w-[calc(100%-1rem)] overflow-hidden rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg shadow-[var(--arena-shadow-1)] sm:w-[22rem]"
+                  className="absolute right-0 z-50 mt-2 w-80 overflow-hidden rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg shadow-[var(--arena-shadow-1)] sm:w-[22rem]"
                 >
                   <div className="flex items-center justify-between gap-2 border-b border-arena-border px-3.5 py-2.5">
                     <span className="text-xs font-medium text-arena-fg">

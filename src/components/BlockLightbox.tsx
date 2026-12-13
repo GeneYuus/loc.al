@@ -1578,7 +1578,7 @@ export function BlockLightbox({
                       <div
                         role="menu"
                         aria-label="Block actions"
-                        className="absolute top-full left-0 z-40 mt-1.5 w-48 max-w-[calc(100%-0.5rem)] min-w-[176px] rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg py-1 shadow-[var(--arena-shadow-1)]"
+                        className="absolute top-full left-0 z-40 mt-1.5 w-48 min-w-[176px] rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg py-1 shadow-[var(--arena-shadow-1)]"
                       >
                         <button
                           type="button"

@@ -1,4 +1,4 @@
-# loc.al — Handoff (Passes 1–13, Preview Demo Fallback & Docker RAM Headroom)
+# loc.al — Handoff (Passes 1–16, Preview Demo Fallback & Jellyserve Docker Deployment)
 
 ## 1. Files Created & Modified Across All Passes
 
@@ -127,6 +127,24 @@
     - `src/components/HomeWorkspace.tsx` — Replaced legacy underline tabs with Are.na's exact `loc.al / Feed · Explore · Profile` breadcrumb header, wired `?mode=explore`, `?mode=discovery`, and `?tab=channels` query compatibility, and added mobile bottom dock clearance.
     - `src/components/DiscoveryFeedPanel.tsx` — Rebuilt Explore with desktop vertical `View` (`All`, `Channels`, `Blocks`) / `Sort` (`Recently updated`, `Random`) hairline filter rails (`min-[521px]`), mobile stacked hairline + check-circle surface filter buttons (`max-[520px]`), and mixed square grid (1px-bordered centered Channel cards + borderless `object-contain` uncropped Block tiles with centered muted captions and full lightbox stepping).
 
+- **Pass 16 (Canonical `loc.al` Naming Sweep, Notifications Dropdown & Alignment Fixes, Fresh Jellyserve Stack & GitHub Update Flow)**:
+  - **UI Popover & Multi-Column Alignment Fixes**:
+    - `src/components/TopBar.tsx` — Fixed Notifications dropdown collapsing inside the 28px bell button wrapper (removed `max-w-[calc(100%-1rem)]`, rendering cleanly at `w-80 sm:w-[22rem]` / `352px`).
+    - `src/components/BlockLightbox.tsx` — Cleaned up `···` overflow menu width classes (`w-48 min-w-[176px]`).
+    - `src/components/SettingsWorkspace.tsx` — Aligned `Default Channel View` (`Grid`/`Table`) and `Grid Density` (`Comfortable`/`Compact`) button baselines using `flex flex-col justify-between gap-3`, and added mobile bottom-dock clearance on `<main>`.
+    - `src/components/SetupWorkspace.tsx` & `src/components/SyncSettingsWorkspace.tsx` — Added mobile bottom-dock clearance, aligned preference columns, and renamed Are.na OAuth popup window target to `loc-al-arena-oauth`.
+  - **Package, Metadata & Extension Naming**:
+    - `package.json` (`"name": "loc.al"`), `metadata.json` (`"name": "loc.al"`), `extension/background.js` (`MENU_ID = "loc-al-save-to-channel"`), `extension/popup.js` (`SETTINGS_KEY = "locAlSettings"` with one-time fallback migration from `localnaSettings`).
+  - **Backwards-Compatible Runtime Keys, Cookies, Headers & Singletons (`src/`)**:
+    - `src/app/layout.tsx` & `src/hooks/use-theme.ts` (`loc-al-theme` / `loc-al-theme-change`, reading legacy `localna-theme` fallback).
+    - `src/lib/auth-policy.ts`, `src/lib/auth.ts`, `src/lib/local-api-auth.ts` (`loc_al_session` with `localna_session` read fallback and dual logout clearing; `LOCAL_API_KEY` preferred over `LOCAL_NA_API_KEY`).
+    - `src/lib/arena-oauth.ts` (`loc_al_arena_oauth_nonce`, `__locAlArenaOAuthStates`), `src/lib/arena-http-cache.ts` (`X-Loc-Al-Cache`, `__locAlArenaHttpCacheStore`), `src/lib/arena-ratelimit.ts` (`loc-al:arena:rl:`, `__locAlArenaRateLimiter`), `src/lib/channel-export.ts` (`loc-al-channel`), `src/lib/crypto.ts` (`__locAlEphemeral*`), `src/lib/queue.ts` (`__locAlArenaBridgeQueue`, `loc-al-*` schedulers), `src/db/index.ts` & `src/lib/demo-mode.ts` (`loc_al` user/DB, `LOC_AL_DB_PASSWORD` with `ARENA_DB_PASSWORD` fallback, `__locAlPool`/`__locAlDb`).
+  - **Fresh Jellyserve Docker Stack, One-Command GitHub Updater & Optional GHCR Workflow**:
+    - `docker/docker-compose.snippet.yml`, `docker/entrypoint.sh`, `docker/.env.example`, `.env.example`, `docker/install-jellyserve.ps1`, `DEPLOY_JELLYSERVE.md` — Standardized on `D:/Jellyserve/loc.al`, `loc-al-db`/`loc-al-redis`/`loc-al`, `loc_al` DB/user, `dev.quenary.tugtainer.protected: "true"`, `4G` RAM limit, auto-generated secrets, and `LOC_AL_IMAGE` override.
+    - `docker/update-jellyserve.ps1` (**NEW**) — One-command GitHub updater supporting both local `git pull --ff-only` + targeted `loc-al` rebuild and `-PullImage` GHCR pulls with `/api/health` + Tugtainer checks.
+    - `.github/workflows/docker-publish.yml` (**NEW**) — Optional GitHub Actions workflow publishing `ghcr.io/<owner>/loc.al:latest` and `sha-<short>`.
+  - **Tests**: Updated `src/lib/pass4.test.ts`, `src/lib/pass8.test.ts`, `src/lib/pass9.test.ts`, `src/lib/pass10.test.ts`, `src/lib/pass11.test.ts`, `src/lib/demo-fallback.test.ts`.
+
 ---
 
 ## 2. Verified Routes & Exports
@@ -140,24 +158,37 @@
 
 ---
 
-## 3. Exact Verification Outputs (Pass 15)
+## 3. Exact Verification Outputs (Pass 16)
 
-- **Viewport Width Grep (`grep -rnE "100dvw|100vw|w-screen" src/`)**: **0 matches** (`EXIT=1`).
-- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (`TSC_OK`).
-- **Unit & Integration Tests (`bun test src/lib/*.test.ts`)**: **95 pass, 0 fail** across 11 files in `676.00ms`.
+- **Legacy Naming Audit Grep** (`grep -rn -i "local\.na\|localna\|ArenaLocal\|arena-local\|arena_local\|arena-db\|arena-redis\|ai-studio-applet" src/ docker/ extension/ package.json metadata.json DEPLOY_JELLYSERVE.md .env.example .github/`): **Only 6 intentional backwards-compatibility fallback/test lines remain** (`localna-theme` in `layout.tsx` & `use-theme.ts`, `LEGACY_SESSION_COOKIE_NAME = "localna_session"` in `auth-policy.ts`/`auth.ts`/`pass8.test.ts`, `LEGACY_SETTINGS_KEY = "localnaSettings"` in `extension/popup.js`).
+- **Viewport Width Grep (`grep -rnE "100dvw|100vw|w-screen" src/`)**: **0 matches** (`CLEAN: 0 matches`).
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test src/lib/*.test.ts`)**: **95 pass, 0 fail** across 11 files in `1306.00ms`.
 - **ESLint (`lint_applet` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
 - **Production Build (`compile_applet` / `node scripts/run-next-build.mjs`)**: `Build succeeded - the applet is compiled`.
-- **Live Headless Chromium Viewport Verification (`playwright-cli` on `http://127.0.0.1:3000/?mode=explore`)**:
-  - `1280px`: `scrollWidth=1280` (`noOverflow=true`), desktop header visible, mobile dock hidden, `backdropFilter="blur(15px)"`, floating inset desktop `BlockLightbox` (`insetDesktop=true`), resize divider visible (`asideWidth=350` -> resized via keyboard to `366` and persisted `412px` across reload), rail bounds `minLeft=863`, `maxRight=1235` (`boundsOk=true`).
-  - `768px`: `scrollWidth=768` (`noOverflow=true`), desktop header visible, mobile dock hidden, `frameLeft=20`, `frameTop=20`, resize divider visible, `asideW=366`, rail bounds `minLeft=401`, `maxRight=727` (`boundsOk=true`).
-  - `520px`: `scrollWidth=520` (`noOverflow=true`), desktop header hidden, mobile bottom dock visible, edge-to-edge mobile `BlockLightbox` (`frameLeft=0`, `frameTop=0`), resize divider hidden, rail bounds `minLeft=16`, `maxRight=504` (`boundsOk=true`).
-  - `430px`: `scrollWidth=430` (`noOverflow=true`), mobile bottom dock visible, `frameLeft=0`, resize divider hidden, rail bounds `minLeft=16`, `maxRight=414` (`boundsOk=true`).
-  - `360px`: `scrollWidth=360` (`noOverflow=true`), mobile bottom dock visible, `frameLeft=0`, resize divider hidden, `h2="Local-First Vault Principles"` (`h2Left=16`), rail bounds `minLeft=16`, `maxRight=344` (`boundsOk=true`).
+- **Live Headless Chromium Verification (`playwright-cli` on `http://127.0.0.1:3000`)**:
+  - **Notifications Dropdown (`/` @ `1280x800`)**: Clicking bell opened dialog (`dialogWidth=352`, `dialogHeight=104`, `rightEdge=1159`, `withinViewport=true`, `hasHeader=true`, `hasViewAll=true`, `overflowX=false`).
+  - **Settings Alignment (`/settings` @ `1280x800`)**: `gridTop=808`, `tableTop=808`, `comfortableTop=808`, `compactTop=808` (`aligned=true`), Dark theme persisted `localStorage["loc-al-theme"] = "dark"`, `overflowDesktop=false`.
+  - **Mobile Settings (`/settings` @ `360x780`)**: `mobileWidth=360`, `mobileScrollWidth=360`, `mobileOverflow=false`.
+  - **Console Errors**: `Errors: 0, Warnings: 0`.
 
 ---
 
-## 4. Unresolved Items & Host-Only Next Steps
+## 4. Host-Only Next Steps (Jellyserve Fresh Install & GitHub Updates)
 
-1. **Host-Only Deployment Verification (on `media-server` / `D:\Jellyserve`)**:
-   - When deploying on Windows Docker Desktop, set `ARENA_LOCAL_MEMORY_LIMIT` (default `4G`; raise to `6G` or `8G` in `D:\Jellyserve\.env` if desired) and verify `docker compose -f D:/Jellyserve/docker-compose.yml up -d --build arena-db arena-redis arena-local`.
-   - Docker builds set `LOCAL_DOCKER_BUILD=true`, keeping full `output: 'standalone'` and `esbuild` worker/migration bundles intact. Once `DATABASE_URL` and `MEDIA_ROOT=/data/media` are active, `.loc-al-demo/` automatically disables and PostgreSQL 17, Redis 7, and `/data/media` take over.
+1. **First-Time Install on `media-server` (Administrator PowerShell)**:
+   ```powershell
+   git clone https://github.com/GeneYuus/loc.al.git "D:\Jellyserve\loc.al\src"
+   powershell -ExecutionPolicy Bypass -File "D:\Jellyserve\loc.al\src\docker\install-jellyserve.ps1"
+   ```
+   - Creates `D:\Jellyserve\loc.al\{src,postgres,redis,media}`, injects `loc-al-db`, `loc-al-redis`, and `loc-al` into `D:\Jellyserve\docker-compose.yml` (with backup & rollback), auto-generates missing secrets in `D:\Jellyserve\.env`, adds Windows Firewall rule `"loc.al 3080"`, and verifies Tugtainer protection labels & `/api/health`.
+2. **Pulling New GitHub Revisions Later**:
+   - **Local git pull + rebuild (default)**:
+     ```powershell
+     powershell -ExecutionPolicy Bypass -File "D:\Jellyserve\loc.al\src\docker\update-jellyserve.ps1"
+     ```
+   - **Optional GHCR prebuilt image pull**: Set `LOC_AL_IMAGE=ghcr.io/geneyuus/loc.al:latest` in `D:\Jellyserve\.env`, then run:
+     ```powershell
+     powershell -ExecutionPolicy Bypass -File "D:\Jellyserve\loc.al\src\docker\update-jellyserve.ps1" -PullImage
+     ```
+3. **Web Clipper Extension**: Load `D:\Jellyserve\loc.al\src\extension` (Chrome/Edge) or `D:\Jellyserve\loc.al\src\extension\manifest.json` (Waterfox/Firefox), set Server URL to `http://100.78.162.22:3080`, and paste `LOCAL_API_KEY` from `D:\Jellyserve\.env`.

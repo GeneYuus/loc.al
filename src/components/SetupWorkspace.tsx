@@ -231,7 +231,7 @@ export function SetupWorkspace() {
 
       const popup = window.open(
         data.url,
-        "localna-arena-oauth",
+        "loc-al-arena-oauth",
         "width=580,height=720,menubar=no,toolbar=no,status=no"
       );
 
@@ -417,7 +417,7 @@ export function SetupWorkspace() {
     <div className="min-h-screen bg-arena-bg text-arena-fg">
       <TopBar />
 
-      <main className="mx-auto max-w-2xl px-6 py-12">
+      <main className="mx-auto max-w-2xl px-6 pt-12 pb-[max(5.5rem,calc(4.25rem+env(safe-area-inset-bottom)))] min-[521px]:pb-12">
         <div className="flex flex-wrap items-baseline justify-between gap-4 border-b border-arena-border pb-6">
           <div>
             <p className="arena-mono-axis text-[11px] uppercase tracking-wider text-arena-fg-subtle">
@@ -1014,11 +1014,11 @@ export function SetupWorkspace() {
 
               {/* Default Channel View & Grid Density */}
               <div className="grid gap-5 sm:grid-cols-2">
-                <div>
+                <div className="flex flex-col justify-between gap-2">
                   <p className="text-xs font-medium text-arena-fg">
                     Default Channel View
                   </p>
-                  <div className="mt-2 grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-2 gap-2">
                     {(
                       ["grid", "table"] as DefaultChannelViewPreference[]
                     ).map((opt) => (
@@ -1039,11 +1039,11 @@ export function SetupWorkspace() {
                   </div>
                 </div>
 
-                <div>
+                <div className="flex flex-col justify-between gap-2">
                   <p className="text-xs font-medium text-arena-fg">
                     Grid Density
                   </p>
-                  <div className="mt-2 grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-2 gap-2">
                     {(["comfortable", "compact"] as GridDensityPreference[]).map(
                       (opt) => (
                         <button

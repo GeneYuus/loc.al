@@ -556,7 +556,7 @@ export function SyncSettingsWorkspace() {
     <div className="min-h-screen bg-arena-bg text-arena-fg">
       <TopBar />
 
-      <main className="mx-auto max-w-[1440px] px-4 py-8 sm:px-6 sm:py-10">
+      <main className="mx-auto max-w-[1440px] px-4 pt-8 pb-[max(5.5rem,calc(4.25rem+env(safe-area-inset-bottom)))] sm:px-6 sm:pt-10 min-[521px]:pb-12">
         {/* Page Header */}
         <div className="flex flex-col justify-between gap-4 border-b border-arena-border pb-6 lg:flex-row lg:items-end">
           <div className="space-y-1.5">

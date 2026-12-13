@@ -2,66 +2,66 @@
 # Paste the three services below into the `services:` block of:
 #   D:/Jellyserve/docker-compose.yml
 # Or run the idempotent installer:
-#   powershell -ExecutionPolicy Bypass -File D:/Jellyserve/ArenaLocal/src/docker/install-jellyserve.ps1
+#   powershell -ExecutionPolicy Bypass -File D:/Jellyserve/loc.al/src/docker/install-jellyserve.ps1
 #
 # Invariants:
-#   1. All Windows host bind mounts MUST use forward slashes (D:/Jellyserve/ArenaLocal/...)
+#   1. All Windows host bind mounts MUST use forward slashes (D:/Jellyserve/loc.al/...)
 #      so Tugtainer (port 9412) never throws `Cannot represent bind`.
 #   2. Every service carries `dev.quenary.tugtainer.protected: "true"` so Tugtainer
-#      never stops, removes, or attempts to pull the local `loc.al:latest` image.
-#   3. Set ARENA_DB_PASSWORD, LOCAL_NA_API_KEY, and optional ARENA_ACCESS_TOKEN
-#      in D:/Jellyserve/.env (see docker/.env.example).
+#      never stops, removes, or attempts to auto-replace local containers.
+#   3. Set LOC_AL_DB_PASSWORD, LOCAL_API_KEY, SESSION_ENCRYPTION_KEY, and optional
+#      ARENA_ACCESS_TOKEN in D:/Jellyserve/.env (see docker/.env.example).
 
 services:
-  arena-db:
+  loc-al-db:
     image: postgres:17-alpine
-    container_name: arena-db
+    container_name: loc-al-db
     restart: unless-stopped
     labels:
       dev.quenary.tugtainer.protected: "true"
     environment:
-      POSTGRES_USER: arena
-      POSTGRES_PASSWORD: ${ARENA_DB_PASSWORD:-change_me_strong_password}
-      POSTGRES_DB: arena_local
+      POSTGRES_USER: loc_al
+      POSTGRES_PASSWORD: ${LOC_AL_DB_PASSWORD:-${ARENA_DB_PASSWORD:-change_me_strong_password}}
+      POSTGRES_DB: loc_al
       TZ: America/New_York
     volumes:
-      - D:/Jellyserve/ArenaLocal/postgres:/var/lib/postgresql/data
+      - D:/Jellyserve/loc.al/postgres:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U arena -d arena_local"]
+      test: ["CMD-SHELL", "pg_isready -U loc_al -d loc_al"]
       interval: 10s
       timeout: 5s
       retries: 5
 
-  arena-redis:
+  loc-al-redis:
     image: redis:7-alpine
-    container_name: arena-redis
+    container_name: loc-al-redis
     restart: unless-stopped
     labels:
       dev.quenary.tugtainer.protected: "true"
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
-      - D:/Jellyserve/ArenaLocal/redis:/data
+      - D:/Jellyserve/loc.al/redis:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
 
-  arena-local:
+  loc-al:
     build:
-      context: D:/Jellyserve/ArenaLocal/src
+      context: D:/Jellyserve/loc.al/src
       dockerfile: docker/Dockerfile
       args:
-        NODE_BUILD_HEAP_MB: "${ARENA_LOCAL_BUILD_HEAP_MB:-4096}"
-    image: loc.al:latest
-    container_name: arena-local
+        NODE_BUILD_HEAP_MB: "${LOC_AL_BUILD_HEAP_MB:-4096}"
+    image: "${LOC_AL_IMAGE:-loc.al:latest}"
+    container_name: loc-al
     restart: unless-stopped
     labels:
       dev.quenary.tugtainer.protected: "true"
     depends_on:
-      arena-db:
+      loc-al-db:
         condition: service_healthy
-      arena-redis:
+      loc-al-redis:
         condition: service_healthy
     ports:
       - "0.0.0.0:3080:3080"
@@ -70,20 +70,20 @@ services:
         reservations:
           memory: 512M
         limits:
-          memory: "${ARENA_LOCAL_MEMORY_LIMIT:-4G}"
+          memory: "${LOC_AL_MEMORY_LIMIT:-4G}"
     environment:
       NODE_ENV: production
-      NODE_OPTIONS: "${ARENA_LOCAL_NODE_OPTIONS:---max-old-space-size=2048}"
+      NODE_OPTIONS: "${LOC_AL_NODE_OPTIONS:---max-old-space-size=2048}"
       PORT: "3080"
       HOSTNAME: "0.0.0.0"
       TZ: America/New_York
       BASE_URL: "http://100.78.162.22:3080"
-      DATABASE_URL: "postgresql://arena:${ARENA_DB_PASSWORD:-change_me_strong_password}@arena-db:5432/arena_local"
-      REDIS_URL: "redis://arena-redis:6379"
+      DATABASE_URL: "postgresql://loc_al:${LOC_AL_DB_PASSWORD:-${ARENA_DB_PASSWORD:-change_me_strong_password}}@loc-al-db:5432/loc_al"
+      REDIS_URL: "redis://loc-al-redis:6379"
       MEDIA_ROOT: "/data/media"
       ARENA_ACCESS_TOKEN: "${ARENA_ACCESS_TOKEN:-}"
       ARENA_USER_AGENT: "${ARENA_USER_AGENT:-loc.al/1.0 (+http://100.78.162.22:3080)}"
-      LOCAL_API_KEY: "${LOCAL_NA_API_KEY:-change_me_clipper_key}"
+      LOCAL_API_KEY: "${LOCAL_API_KEY:-${LOCAL_NA_API_KEY:-change_me_clipper_key}}"
       SESSION_ENCRYPTION_KEY: "${SESSION_ENCRYPTION_KEY:-}"
       ALLOW_PUBLIC_REGISTRATION: "${ALLOW_PUBLIC_REGISTRATION:-true}"
       ARENA_OAUTH_CLIENT_ID: "${ARENA_OAUTH_CLIENT_ID:-}"
@@ -92,7 +92,7 @@ services:
       MINIFLUX_URL: "${MINIFLUX_URL:-http://miniflux:8080}"
       MINIFLUX_API_KEY: "${MINIFLUX_API_KEY:-}"
     volumes:
-      - D:/Jellyserve/ArenaLocal/media:/data/media
+      - D:/Jellyserve/loc.al/media:/data/media
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3080/api/health || exit 1"]
       interval: 30s

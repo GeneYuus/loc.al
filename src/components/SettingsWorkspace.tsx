@@ -316,7 +316,7 @@ export function SettingsWorkspace() {
     <div className="min-h-screen bg-arena-bg text-arena-fg">
       <TopBar />
 
-      <main className="mx-auto max-w-[1160px] space-y-8 px-4 py-8 sm:px-6 sm:py-10">
+      <main className="mx-auto max-w-[1160px] space-y-8 px-4 pt-8 pb-[max(5.5rem,calc(4.25rem+env(safe-area-inset-bottom)))] sm:px-6 sm:pt-10 min-[521px]:pb-12">
         {/* Settings Header */}
         <section className="flex flex-col justify-between gap-4 border-b border-arena-border pb-6 md:flex-row md:items-end">
           <div className="min-w-0 space-y-1.5">
@@ -451,7 +451,7 @@ export function SettingsWorkspace() {
 
             {/* Layout Preferences */}
             <section className="grid gap-6 border-t border-arena-border pt-8 md:grid-cols-2">
-              <div className="space-y-3">
+              <div className="flex flex-col justify-between gap-3">
                 <div>
                   <h2 className="text-sm font-medium text-arena-fg">
                     Default Channel View
@@ -504,7 +504,7 @@ export function SettingsWorkspace() {
                 </div>
               </div>
 
-              <div className="space-y-3">
+              <div className="flex flex-col justify-between gap-3">
                 <div>
                   <h2 className="text-sm font-medium text-arena-fg">
                     Grid Density

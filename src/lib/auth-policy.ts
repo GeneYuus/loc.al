@@ -1,4 +1,5 @@
-export const SESSION_COOKIE_NAME = "localna_session";
+export const SESSION_COOKIE_NAME = "loc_al_session";
+export const LEGACY_SESSION_COOKIE_NAME = "localna_session";
 export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 
 export interface SessionCookieOptions {

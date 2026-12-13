@@ -286,7 +286,7 @@ describe("Pass 9 — createArenaV3Fetch middleware (User-Agent, 429 retry, ETag/
       "https://api.are.na/v3/channels/public-board?page=1&per=24"
     );
     assert.equal(second.status, 200);
-    assert.equal(second.headers.get("x-localna-cache"), "HIT");
+    assert.equal(second.headers.get("x-loc-al-cache"), "HIT");
     assert.deepEqual(await second.json(), { id: 42, title: "Public Board" });
     assert.equal(networkHits, 1);
   });
@@ -371,7 +371,7 @@ describe("Pass 9 — createArenaV3Fetch middleware (User-Agent, 429 retry, ETag/
     // 2. Second GET sends If-None-Match and converts 304 -> 200 cached JSON body
     const second = await authFetch("https://api.are.na/v3/channels/private-board");
     assert.equal(second.status, 200);
-    assert.equal(second.headers.get("x-localna-cache"), "REVALIDATED");
+    assert.equal(second.headers.get("x-loc-al-cache"), "REVALIDATED");
     assert.deepEqual(await second.json(), { id: 88, title: "Private Board" });
     assert.equal(seenIfNoneMatch[1], '"etag-v1"');
 

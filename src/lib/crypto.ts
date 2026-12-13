@@ -18,8 +18,8 @@ const AES_ALGO = "aes-256-gcm";
 const IV_BYTES = 12;
 
 declare global {
-  var __localnaEphemeralEncryptionKey: Buffer | undefined;
-  var __localnaEphemeralKeyWarned: boolean | undefined;
+  var __locAlEphemeralEncryptionKey: Buffer | undefined;
+  var __locAlEphemeralKeyWarned: boolean | undefined;
 }
 
 function deriveScryptKey(
@@ -160,10 +160,10 @@ function resolveAesKey(keyMaterialOverride?: string): Buffer {
     return createHash("sha256").update(rawMaterial, "utf8").digest();
   }
 
-  if (!globalThis.__localnaEphemeralEncryptionKey) {
-    globalThis.__localnaEphemeralEncryptionKey = randomBytes(32);
-    if (!globalThis.__localnaEphemeralKeyWarned) {
-      globalThis.__localnaEphemeralKeyWarned = true;
+  if (!globalThis.__locAlEphemeralEncryptionKey) {
+    globalThis.__locAlEphemeralEncryptionKey = randomBytes(32);
+    if (!globalThis.__locAlEphemeralKeyWarned) {
+      globalThis.__locAlEphemeralKeyWarned = true;
       console.warn(
         "[loc.al] SESSION_ENCRYPTION_KEY is not set; using an ephemeral in-memory key. " +
           "Set SESSION_ENCRYPTION_KEY (32+ random bytes) in production so encrypted Are.na tokens survive restarts."
@@ -171,7 +171,7 @@ function resolveAesKey(keyMaterialOverride?: string): Buffer {
     }
   }
 
-  return globalThis.__localnaEphemeralEncryptionKey;
+  return globalThis.__locAlEphemeralEncryptionKey;
 }
 
 /**

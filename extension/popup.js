@@ -3,7 +3,8 @@
 "use strict";
 
 const DEFAULT_SERVER_URL = "http://100.78.162.22:3080";
-const SETTINGS_KEY = "localnaSettings";
+const SETTINGS_KEY = "locAlSettings";
+const LEGACY_SETTINGS_KEY = "localnaSettings";
 const PENDING_CLIP_KEY = "pendingClip";
 
 const els = {
@@ -196,13 +197,21 @@ function queryActiveTab() {
 }
 
 async function init() {
-  const stored = await loadStorage([SETTINGS_KEY, PENDING_CLIP_KEY]);
-  if (stored[SETTINGS_KEY]) {
+  const stored = await loadStorage([
+    SETTINGS_KEY,
+    LEGACY_SETTINGS_KEY,
+    PENDING_CLIP_KEY,
+  ]);
+  const savedSettings = stored[SETTINGS_KEY] || stored[LEGACY_SETTINGS_KEY];
+  if (savedSettings) {
     settings = {
-      serverUrl: normalizeBaseUrl(stored[SETTINGS_KEY].serverUrl),
-      apiKey: stored[SETTINGS_KEY].apiKey || "",
-      lastChannelId: stored[SETTINGS_KEY].lastChannelId || "",
+      serverUrl: normalizeBaseUrl(savedSettings.serverUrl),
+      apiKey: savedSettings.apiKey || "",
+      lastChannelId: savedSettings.lastChannelId || "",
     };
+    if (!stored[SETTINGS_KEY] && stored[LEGACY_SETTINGS_KEY]) {
+      await saveStorage({ [SETTINGS_KEY]: settings });
+    }
   }
 
   els.serverUrl.value = settings.serverUrl;

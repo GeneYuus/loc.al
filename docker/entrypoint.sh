@@ -1,9 +1,13 @@
 #!/bin/sh
 set -eu
 
-# Map Jellyserve ArenaLocal/.env database password into PGPASSWORD when not explicitly set
-if [ -z "${PGPASSWORD:-}" ] && [ -n "${ARENA_DB_PASSWORD:-}" ]; then
-  export PGPASSWORD="${ARENA_DB_PASSWORD}"
+# Map Jellyserve loc.al .env database password into PGPASSWORD when not explicitly set
+if [ -z "${PGPASSWORD:-}" ]; then
+  if [ -n "${LOC_AL_DB_PASSWORD:-}" ]; then
+    export PGPASSWORD="${LOC_AL_DB_PASSWORD}"
+  elif [ -n "${ARENA_DB_PASSWORD:-}" ]; then
+    export PGPASSWORD="${ARENA_DB_PASSWORD}"
+  fi
 fi
 
 export NODE_ENV="${NODE_ENV:-production}"

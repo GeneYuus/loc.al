@@ -159,7 +159,7 @@ export function authorizeLocalApiRequest(
   const configuredKey =
     configuredKeyOverride !== undefined
       ? configuredKeyOverride
-      : process.env.LOCAL_NA_API_KEY?.trim() || process.env.LOCAL_API_KEY;
+      : process.env.LOCAL_API_KEY?.trim() || process.env.LOCAL_NA_API_KEY;
   const expected = configuredKey?.trim() ?? "";
   const corsHeaders = buildLocalApiCorsHeaders(request.headers, request.url);
 

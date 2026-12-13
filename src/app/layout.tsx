@@ -11,7 +11,7 @@ const areal = localFont({
   fallback: ["Arial", "Helvetica", "sans-serif"],
 });
 
-const THEME_INIT_SCRIPT = `(function(){try{var k='localna-theme';var p=localStorage.getItem(k)||'system';var m=p;if(p==='twilight'){var h=new Date().getHours();m=h>=5&&h<9?'dawn':h>=9&&h<17?'light':h>=17&&h<21?'dusk':'dark';}else if(p==='system'||(p!=='light'&&p!=='dark'&&p!=='dawn'&&p!=='dusk')){m=window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';}var r=document.documentElement;r.dataset.theme=m;r.classList.toggle('dark',m==='dark'||m==='dusk');}catch(e){}})();`;
+const THEME_INIT_SCRIPT = `(function(){try{var p=localStorage.getItem('loc-al-theme')||localStorage.getItem('localna-theme')||'system';var m=p;if(p==='twilight'){var h=new Date().getHours();m=h>=5&&h<9?'dawn':h>=9&&h<17?'light':h>=17&&h<21?'dusk':'dark';}else if(p==='system'||(p!=='light'&&p!=='dark'&&p!=='dawn'&&p!=='dusk')){m=window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';}var r=document.documentElement;r.dataset.theme=m;r.classList.toggle('dark',m==='dark'||m==='dusk');}catch(e){}})();`;
 
 export const metadata: Metadata = {
   title: "loc.al — Self-Hosted Visual Research Archive",
