@@ -26,7 +26,10 @@ import type {
   BridgeRemoteChannelPreview,
 } from "@/lib/types";
 export {
+  ARENA_ACTIVITY_GROUP_WINDOW_MS,
+  groupArenaActivities,
   mergeUnifiedFeedItems,
+  type ArenaActivityGroup,
   type UnifiedFeedEntry,
 } from "@/lib/unified-feed";
 

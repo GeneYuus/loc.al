@@ -570,7 +570,7 @@ export function DiscoveryFeedPanel({
   const isGridLoading = loading && viewFilter !== "channels" && channels.length === 0;
 
   return (
-    <div className="space-y-8 pt-6 min-[521px]:space-y-10 min-[521px]:pt-7">
+    <div className="space-y-8 px-[65px] py-[35px] max-[520px]:p-[15px] min-[521px]:space-y-10">
       {/* Responsive Are.na Filter Bar: Desktop vertical rails (>= 521px) vs. Mobile stacked check-circle buttons (<= 520px) */}
       <section aria-label="Explore filters">
         {/* Desktop Vertical Filter Columns (>= 521px) */}
@@ -780,7 +780,7 @@ export function DiscoveryFeedPanel({
 
       {/* Mixed Are.na Museum Square Grid */}
       {isGridLoading ? (
-        <div className="grid grid-cols-2 gap-x-3.5 gap-y-6 min-[521px]:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 min-[521px]:gap-x-6 min-[521px]:gap-y-10">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,150px),1fr))] gap-x-[15px] gap-y-[30px] min-[521px]:grid-cols-[repeat(auto-fill,minmax(min(100%,260px),1fr))] min-[521px]:gap-x-[15px] min-[521px]:gap-y-[45px]">
           {Array.from({ length: 8 }).map((_, idx) => (
             <div
               key={idx}
@@ -822,7 +822,7 @@ export function DiscoveryFeedPanel({
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-x-3.5 gap-y-6 min-[521px]:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 min-[521px]:gap-x-6 min-[521px]:gap-y-10">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,150px),1fr))] gap-x-[15px] gap-y-[30px] min-[521px]:grid-cols-[repeat(auto-fill,minmax(min(100%,260px),1fr))] min-[521px]:gap-x-[15px] min-[521px]:gap-y-[45px]">
             {exploreEntries.map((entry) => {
               if (entry.kind === "channel") {
                 const { channel } = entry;
@@ -978,11 +978,16 @@ export function DiscoveryFeedPanel({
                     )}
                   </div>
 
-                  {/* Centered single-line muted caption matching Are.na Explore */}
-                  <p className="mt-2.5 truncate px-1 text-center text-xs text-arena-fg-muted">
-                    {item.title ||
-                      (item.type === "Text" ? "Text note" : "Untitled")}
-                  </p>
+                  {/* Centered 35px caption footer matching Are.na c-iwZiIB */}
+                  <div className="mt-[10px] min-h-[35px] px-[10px] text-center">
+                    <p className="truncate text-xs font-medium text-arena-fg">
+                      {item.title ||
+                        (item.type === "Text" ? "Text note" : `Untitled ${item.type}`)}
+                    </p>
+                    <p className="mt-0.5 truncate text-[11px] text-arena-fg-muted">
+                      {item.authorName || item.authorSlug || "loc.al"} · {item.type}
+                    </p>
+                  </div>
                 </article>
               );
             })}

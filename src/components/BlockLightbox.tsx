@@ -789,7 +789,8 @@ export function BlockLightbox({
   };
 
   const handlePromoteDiscovery = async (channelIds: string[]) => {
-    if (!discoveryItem?.discoveryItemId || channelIds.length === 0) return;
+    if (!discoveryItem || channelIds.length === 0) return;
+    if (!discoveryItem.discoveryItemId && !discoveryItem.arenaBlockId) return;
     if (!authenticated) {
       promptSignIn("connect this item to a channel");
       return;
@@ -798,25 +799,58 @@ export function BlockLightbox({
     setDiscConnectErr(null);
     setDiscConnectMsg(null);
     try {
-      const res = await fetch("/api/discovery/connect", {
+      if (discoveryItem.discoveryItemId) {
+        const res = await fetch("/api/discovery/connect", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            discoveryItemId: discoveryItem.discoveryItemId,
+            channelIds,
+          }),
+        });
+        const data = (await res.json()) as {
+          blockId?: string;
+          error?: string;
+        };
+        if (!res.ok || !data.blockId) {
+          setDiscConnectErr(data.error ?? "Could not connect item.");
+          return;
+        }
+        setDiscConnectMsg("Saved to archive.");
+        setConnectOpen(false);
+        setDiscSelectedIds([]);
+        onDiscoveryPromoted?.(data.blockId);
+        onBlockChanged?.();
+        return;
+      }
+
+      const res = await fetch("/api/bridge/connect", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          discoveryItemId: discoveryItem.discoveryItemId,
-          channelIds,
+          arenaBlockId: discoveryItem.arenaBlockId,
+          localChannelIds: channelIds,
         }),
       });
       const data = (await res.json()) as {
-        blockId?: string;
+        block?: { id?: string } | null;
+        job?: BridgeJobStatus | null;
         error?: string;
       };
-      if (!res.ok || !data.blockId) {
-        setDiscConnectErr(data.error ?? "Could not connect item.");
+      if (!res.ok) {
+        setDiscConnectErr(data.error ?? "Could not connect Are.na block.");
         return;
       }
-      setDiscConnectMsg("Saved to archive.");
+      setDiscConnectMsg(
+        data.block?.id
+          ? "Saved to archive."
+          : "Queued to mirror locally and connect."
+      );
       setConnectOpen(false);
-      onDiscoveryPromoted?.(data.blockId);
+      setDiscSelectedIds([]);
+      if (data.block?.id) {
+        onDiscoveryPromoted?.(data.block.id);
+      }
       onBlockChanged?.();
     } catch {
       setDiscConnectErr("Network error while connecting.");

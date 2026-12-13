@@ -1,4 +1,4 @@
-# loc.al — Handoff (Passes 1–16, Preview Demo Fallback & Jellyserve Docker Deployment)
+# loc.al — Handoff (Passes 1–17, Preview Demo Fallback & Jellyserve Docker Deployment)
 
 ## 1. Files Created & Modified Across All Passes
 
@@ -145,6 +145,20 @@
     - `.github/workflows/docker-publish.yml` (**NEW**) — Optional GitHub Actions workflow publishing `ghcr.io/<owner>/loc.al:latest` and `sha-<short>`.
   - **Tests**: Updated `src/lib/pass4.test.ts`, `src/lib/pass8.test.ts`, `src/lib/pass9.test.ts`, `src/lib/pass10.test.ts`, `src/lib/pass11.test.ts`, `src/lib/demo-fallback.test.ts`.
 
+- **Pass 17 (Exact Are.na `/feed` Visual Parity, Centered 315px Flex Grid & 5-Slot Mobile Bottom Bar)**:
+  - **Live Are.na Activity Grouping (`src/lib/unified-feed.ts`, `src/lib/arena-mirror.ts`)**:
+    - Added `ARENA_ACTIVITY_GROUP_WINDOW_MS` (30 minutes) and `groupArenaActivities(activities)` collapsing consecutive live Are.na activities by the same `actor.slug` targeting the same `targetChannel.slug` + `ownerSlug` within 30 minutes into a single `ArenaActivityGroup` (`blocks[]`, `connectedCount`, `actor`, `targetChannel`, `latestCreatedAt`, deduplicated block IDs), while keeping single-block and comment activities distinct.
+    - Updated `mergeUnifiedFeedItems` to merge local groups and grouped `ArenaActivityGroup` entries newest-first while preserving backwards-compatible `arena:${id}` keys and re-exports in `src/lib/arena-mirror.ts`.
+  - **Exact Are.na Breadcrumb Header & Centered 315px Flex-Wrap Feed (`src/components/HomeWorkspace.tsx`, `src/components/BlockLightbox.tsx`, `src/components/DiscoveryFeedPanel.tsx`)**:
+    - Rebuilt the home header with full-bleed padding (`px-[65px] py-[35px] max-[520px]:p-[15px]`), `1px` `bg-arena-surface` hairline separator, bold `1.75rem` (`1.2rem` mobile) breadcrumb switcher (`loc.al / Feed • Explore • Channels • Profile`) with `2px` `22.5deg` slash and `5px` dot separators, and quiet inline right-side controls (`All · Network · My Activity` + `Connect Are.na` / `@handle · Sync`). Removed the guest "Explore Public Channels" strip for pure Are.na `/feed` parity.
+    - Unified local groups and grouped live Are.na network activities on Are.na's exact centered section rhythm (`divide-y divide-arena-surface`, centered `1.5rem` headline + `0.78125rem` timestamp + `35px` spacer + centered `flex-wrap` grid of `315px` square cells with `border-arena-surface-subtle` and centered `35px` caption footers). Removed legacy `overflow-x-auto` strips and `h-28 w-28` horizontal Are.na rows.
+    - Added ownership-safe routing for remote Are.na actors/channels (linking to `/[owner]/[slug]` only when truly mirrored under that owner, otherwise `/bridge?q=...` — never under your own username) and wired every Are.na network feed card to open `BlockLightbox` in modal mode with `←`/`→` cluster stepping and `/api/bridge/connect` saving.
+    - Aligned `DiscoveryFeedPanel.tsx` ("Explore") padding, responsive grid proportions (`minmax(260px, 1fr)` desktop, 2-up `minmax(150px, 1fr)` on `<= 520px`), and centered `35px` caption footers; added a `78px` mobile bottom spacer inside `<main>`.
+  - **Desktop 55px Fixed Top Bar & Are.na 5-Slot Mobile Bottom Bar (`src/components/TopBar.tsx`)**:
+    - Updated desktop (`> 520px`) header to fixed `55px` height with matching `55px` spacer and live `/` keyboard shortcut + hint inside `Search loc.al`.
+    - Upgraded mobile (`<= 520px`) chrome to hide the desktop top bar and render Are.na's fixed 5-slot bottom navigation dock (`Home`, `Search`, `+`, `Notifications` count pill -> `/notifications`, `Account` avatar orb -> upward quick-menu sheet) over a soft transparent-to-`--arena-bg` bottom gradient fade mask with safe-area padding.
+  - **Tests**: Added `src/lib/pass17.test.ts` (5 unit tests covering 30-minute clustering, window split, actor/channel/owner split, comment & standalone handling, block deduplication, and unified newest-first merge/filtering).
+
 ---
 
 ## 2. Verified Routes & Exports
@@ -158,18 +172,18 @@
 
 ---
 
-## 3. Exact Verification Outputs (Pass 16)
+## 3. Exact Verification Outputs (Pass 17)
 
-- **Legacy Naming Audit Grep** (`grep -rn -i "local\.na\|localna\|ArenaLocal\|arena-local\|arena_local\|arena-db\|arena-redis\|ai-studio-applet" src/ docker/ extension/ package.json metadata.json DEPLOY_JELLYSERVE.md .env.example .github/`): **Only 6 intentional backwards-compatibility fallback/test lines remain** (`localna-theme` in `layout.tsx` & `use-theme.ts`, `LEGACY_SESSION_COOKIE_NAME = "localna_session"` in `auth-policy.ts`/`auth.ts`/`pass8.test.ts`, `LEGACY_SETTINGS_KEY = "localnaSettings"` in `extension/popup.js`).
-- **Viewport Width Grep (`grep -rnE "100dvw|100vw|w-screen" src/`)**: **0 matches** (`CLEAN: 0 matches`).
 - **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
-- **Unit & Integration Tests (`bun test src/lib/*.test.ts`)**: **95 pass, 0 fail** across 11 files in `1306.00ms`.
+- **Unit & Integration Tests (`bun test src/lib/*.test.ts`)**: **100 pass, 0 fail** across 12 files in `1301.00ms` (including 5 new Pass 17 tests in `src/lib/pass17.test.ts`).
 - **ESLint (`lint_applet` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
 - **Production Build (`compile_applet` / `node scripts/run-next-build.mjs`)**: `Build succeeded - the applet is compiled`.
 - **Live Headless Chromium Verification (`playwright-cli` on `http://127.0.0.1:3000`)**:
-  - **Notifications Dropdown (`/` @ `1280x800`)**: Clicking bell opened dialog (`dialogWidth=352`, `dialogHeight=104`, `rightEdge=1159`, `withinViewport=true`, `hasHeader=true`, `hasViewAll=true`, `overflowX=false`).
-  - **Settings Alignment (`/settings` @ `1280x800`)**: `gridTop=808`, `tableTop=808`, `comfortableTop=808`, `compactTop=808` (`aligned=true`), Dark theme persisted `localStorage["loc-al-theme"] = "dark"`, `overflowDesktop=false`.
-  - **Mobile Settings (`/settings` @ `360x780`)**: `mobileWidth=360`, `mobileScrollWidth=360`, `mobileOverflow=false`.
+  - **1440px (`1440x900`)**: `navText="loc.al Feed Explore Channels Profile"`, `overflowX=false`, `hasHorizScrollStrip=false`, `desktopHeaderVisible=true (55px)`, `mobileNavVisible=false`, `sectionCount=4`, `cardCount=17`, `cardWidth=315`, `stage=315x315`, `headerCentered="center"`.
+  - **900px (`900x800`)**: `overflowX=false`, `hasHorizScrollStrip=false`, `desktopHeaderVisible=true (55px)`, `mobileNavVisible=false`, `cardWidth=315`, `stage=315x315`, `headerCentered="center"`.
+  - **520px (`520x840`)**: `overflowX=false`, `hasHorizScrollStrip=false`, `desktopHeaderVisible=false`, `mobileNavVisible=true (55px, 5 slots)`, `cardWidth=315`, `stage=315x315`, `headerCentered="center"`.
+  - **375px (`375x812`)**: `overflowX=false`, `hasHorizScrollStrip=false`, `desktopHeaderVisible=false`, `mobileNavVisible=true (55px, 5 slots)`, `cardWidth=345`, `stage=345x345`, `headerCentered="center"`, `mobileMenuOpened=true`.
+  - **Interactive Checks**: Feed card click opened modal `BlockLightbox` (`lightboxOpened=true`); breadcrumb `Channels` and `Explore` switchers activated cleanly (`aria-current="page"`).
   - **Console Errors**: `Errors: 0, Warnings: 0`.
 
 ---

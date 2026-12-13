@@ -103,6 +103,7 @@ export function TopBar({
   const [previewBlocks, setPreviewBlocks] = useState<BlockSummary[]>([]);
   const [previewLoadedQuery, setPreviewLoadedQuery] = useState("");
   const searchBoxRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Activity / Notifications popover state
   const [activityOpen, setActivityOpen] = useState(false);
@@ -264,6 +265,30 @@ export function TopBar({
         setActivityOpen(false);
         setProfileOpen(false);
         setMobileMenuOpen(false);
+        return;
+      }
+
+      if (
+        event.key === "/" &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey
+      ) {
+        const active = document.activeElement as HTMLElement | null;
+        const tag = active?.tagName?.toLowerCase();
+        if (
+          tag === "input" ||
+          tag === "textarea" ||
+          tag === "select" ||
+          active?.isContentEditable
+        ) {
+          return;
+        }
+        if (searchInputRef.current && searchInputRef.current.offsetParent !== null) {
+          event.preventDefault();
+          searchInputRef.current.focus();
+          setSearchFocused(true);
+        }
       }
     };
     document.addEventListener("mousedown", handlePointerDown);
@@ -567,10 +592,10 @@ export function TopBar({
 
   return (
     <>
-      {/* Desktop Minimal Are.na Top Bar (>= 521px) */}
-      <header className="sticky top-0 z-30 hidden bg-arena-bg/95 backdrop-blur-sm min-[521px]:block">
-        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-4 px-5 py-3 sm:px-6">
-          {/* Left: Are.na Mark + Quiet Inline Search */}
+      {/* Desktop Fixed 55px Are.na Top Bar (> 520px) */}
+      <header className="fixed inset-x-0 top-0 z-30 hidden h-[55px] bg-arena-bg min-[521px]:block">
+        <div className="flex h-full w-full items-center justify-between gap-4 px-5 sm:px-6">
+          {/* Left: Are.na Mark + Quiet Inline Search with '/' hint */}
           <div className="flex min-w-0 flex-1 items-center gap-4">
             <Link
               href="/"
@@ -583,15 +608,16 @@ export function TopBar({
             <div ref={searchBoxRef} className="relative min-w-0 flex-1 max-w-md">
               <form onSubmit={handleSearchSubmit} role="search" className="relative">
                 <input
+                  ref={searchInputRef}
                   type="search"
                   value={activeQuery}
                   onFocus={() => setSearchFocused(true)}
                   onChange={(e) => handleQueryInput(e.target.value)}
                   placeholder="Search loc.al"
                   aria-label="Search loc.al channels and blocks"
-                  className="w-full rounded-[var(--arena-radius-1)] border border-transparent bg-transparent py-1 pr-7 pl-1 text-sm text-arena-fg placeholder:text-arena-fg-muted transition-colors focus:border-arena-border focus:bg-arena-surface focus:px-2.5 focus:pr-7 focus:outline-none"
+                  className="w-full rounded-[var(--arena-radius-1)] border border-transparent bg-transparent py-1 pr-8 pl-1 text-sm text-arena-fg placeholder:text-arena-fg-muted transition-colors focus:border-arena-border focus:bg-arena-surface focus:px-2.5 focus:pr-8 focus:outline-none"
                 />
-                {activeQuery && (
+                {activeQuery ? (
                   <button
                     type="button"
                     onClick={() => handleQueryInput("")}
@@ -600,7 +626,14 @@ export function TopBar({
                   >
                     <X className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
-                )}
+                ) : !searchFocused ? (
+                  <kbd
+                    aria-hidden="true"
+                    className="arena-mono-axis pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-1.5 py-0.5 text-[10px] leading-none text-arena-fg-subtle"
+                  >
+                    /
+                  </kbd>
+                ) : null}
 
                 {/* Live Search Preview Dropdown */}
                 {showSearchDropdown && (
@@ -1078,57 +1111,93 @@ export function TopBar({
         </div>
       </header>
 
-      {/* Mobile Fixed Bottom Navigation Dock (<= 520px) */}
+      {/* 55px spacer for fixed desktop top bar */}
+      <div aria-hidden="true" className="hidden h-[55px] min-[521px]:block" />
+
+      {/* Mobile Fixed 5-Slot Bottom Navigation Bar (<= 520px) */}
       <nav
         ref={mobileMenuRef}
         aria-label="Mobile navigation"
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-arena-border bg-arena-bg/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] min-[521px]:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 pb-[env(safe-area-inset-bottom)] min-[521px]:hidden"
       >
+        {/* Subtle bottom gradient fade mask matching Are.na mobile chrome */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 -top-6 h-6 bg-[linear-gradient(to_bottom,transparent,var(--arena-bg))]"
+        />
+
         {mobileMenuOpen && (
           <div
             role="menu"
             aria-label="Mobile profile and settings menu"
-            className="absolute right-3 bottom-full z-40 mb-2 w-64 max-w-[calc(100%-1.5rem)] rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg py-1 shadow-[var(--arena-shadow-1)]"
+            className="absolute right-3 bottom-full z-50 mb-2 w-64 max-w-[calc(100%-1.5rem)] rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg py-1 shadow-[var(--arena-shadow-1)]"
           >
             {renderProfileMenuItems(() => setMobileMenuOpen(false))}
           </div>
         )}
 
-        <div className="grid h-14 grid-cols-4 items-center">
+        <div className="relative grid h-[55px] grid-cols-5 items-center border-t border-arena-surface bg-arena-bg">
+          {/* Slot 1: Home */}
           <Link
             href="/"
             aria-label="loc.al Home"
             onClick={() => setMobileMenuOpen(false)}
-            className="flex h-full items-center justify-center text-arena-fg transition-opacity active:opacity-70"
+            className="flex h-full min-h-[44px] items-center justify-center text-arena-fg transition-opacity active:opacity-70"
           >
             <ArenaIcon name="ArenaLogo" size={18} label="loc.al" />
           </Link>
 
+          {/* Slot 2: Search */}
           <Link
             href="/search"
             aria-label="Search loc.al"
             onClick={() => setMobileMenuOpen(false)}
-            className="flex h-full items-center justify-center text-arena-fg-secondary transition-colors hover:text-arena-fg"
+            className="flex h-full min-h-[44px] items-center justify-center text-arena-fg-secondary transition-colors hover:text-arena-fg"
           >
             <Search className="h-[18px] w-[18px]" aria-hidden="true" />
           </Link>
 
+          {/* Slot 3: + Add block/channel */}
           <button
             type="button"
             onClick={handleOpenNewChannel}
             aria-label="Create new channel"
-            className="flex h-full cursor-pointer items-center justify-center text-arena-fg-secondary transition-colors hover:text-arena-fg"
+            className="flex h-full min-h-[44px] cursor-pointer items-center justify-center text-arena-fg-secondary transition-colors hover:text-arena-fg"
           >
             <Plus className="h-5 w-5" aria-hidden="true" />
           </button>
 
+          {/* Slot 4: Notifications count pill */}
+          <Link
+            href="/notifications"
+            aria-label={
+              effectiveUnreadCount > 0
+                ? `Notifications (${effectiveUnreadCount} unread)`
+                : "Notifications"
+            }
+            onClick={() => setMobileMenuOpen(false)}
+            className="flex h-full min-h-[44px] items-center justify-center"
+          >
+            <span
+              className={cn(
+                "arena-mono-axis inline-flex h-[24px] min-w-[24px] items-center justify-center rounded-[var(--arena-radius-1)] px-1.5 text-xs font-medium leading-none transition-colors",
+                effectiveUnreadCount > 0
+                  ? "bg-arena-notification text-white"
+                  : "border border-arena-border bg-arena-surface text-arena-fg-muted"
+              )}
+            >
+              {effectiveUnreadCount > 99 ? "99+" : effectiveUnreadCount}
+            </span>
+          </Link>
+
+          {/* Slot 5: Account / Settings avatar (opens quick-menu sheet) */}
           <button
             type="button"
             onClick={() => setMobileMenuOpen((prev) => !prev)}
-            aria-label="Profile and settings menu"
+            aria-label="Account and settings menu"
             aria-expanded={mobileMenuOpen}
             aria-haspopup="menu"
-            className="relative flex h-full cursor-pointer items-center justify-center"
+            className="relative flex h-full min-h-[44px] cursor-pointer items-center justify-center"
           >
             <span
               className={cn(
@@ -1152,14 +1221,6 @@ export function TopBar({
                 <User className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
               )}
             </span>
-            {effectiveUnreadCount > 0 && (
-              <span
-                aria-hidden="true"
-                className="arena-mono-axis absolute top-2.5 right-[calc(50%-18px)] flex min-w-[14px] items-center justify-center rounded-full bg-arena-notification px-1 text-[9px] font-medium leading-3.5 text-white"
-              >
-                {effectiveUnreadCount > 9 ? "9+" : effectiveUnreadCount}
-              </span>
-            )}
           </button>
         </div>
       </nav>

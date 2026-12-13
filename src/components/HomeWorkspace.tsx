@@ -3,34 +3,45 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, ExternalLink, Plus, RefreshCw } from "lucide-react";
+import {
+  ArrowRight,
+  ExternalLink,
+  FileText,
+  Globe,
+  Play,
+  Plus,
+  RefreshCw,
+} from "lucide-react";
 import { ArenaConnectModal } from "@/components/ArenaConnectModal";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
-import { BlockCard } from "@/components/BlockCard";
+import { BlockLightbox } from "@/components/BlockLightbox";
 import { BridgeConnectPopover } from "@/components/BridgeConnectPopover";
-import {
-  DiscoveryFeedPanel,
-  type ExploreViewFilter,
-} from "@/components/DiscoveryFeedPanel";
+import { ConnectPopover } from "@/components/ConnectPopover";
+import { DiscoveryFeedPanel } from "@/components/DiscoveryFeedPanel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
+import { MarkdownProse } from "@/components/MarkdownProse";
 import { NewChannelModal } from "@/components/NewChannelModal";
 import { TopBar } from "@/components/TopBar";
-import { mergeUnifiedFeedItems } from "@/lib/unified-feed";
+import { isSafeHttpUrl, toMediaUrl } from "@/lib/media-url";
+import { mergeUnifiedFeedItems, type ArenaActivityGroup } from "@/lib/unified-feed";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   ArenaFeedActivityItem,
   ArenaFeedResponse,
+  BlockSummary,
   BridgeJobStatus,
+  BridgeRemoteBlockPreview,
   ChannelSummary,
+  DiscoveryFeedItem,
   FeedGroupItem,
   FeedResponse,
   UserSummary,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-type HomeView = "feed" | "explore";
-type FeedSourceFilter = "all" | "local" | "arena";
+type HomeView = "feed" | "explore" | "channels";
+type FeedSourceFilter = "all" | "arena" | "local";
 
 const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
   open: "Open",
@@ -44,10 +55,10 @@ const VISIBILITY_TEXT: Record<ChannelVisibility, string> = {
   private: "text-arena-private-fg",
 };
 
-const VISIBILITY_BORDER: Record<ChannelVisibility, string> = {
-  open: "border-arena-open-border",
-  closed: "border-arena-closed-border",
-  private: "border-arena-private-border",
+const VISIBILITY_SURFACE: Record<ChannelVisibility, string> = {
+  open: "arena-channel-open border-arena-open-border",
+  closed: "arena-channel-closed border-arena-closed-border",
+  private: "arena-channel-private border-arena-private-border",
 };
 
 function formatFeedTimestamp(iso: string): string {
@@ -56,7 +67,9 @@ function formatFeedTimestamp(iso: string): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
   if (diffSec < 60) return "just now";
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
+  if (diffMin < 60) {
+    return diffMin === 1 ? "1 minute ago" : `${diffMin} minutes ago`;
+  }
   const diffHr = Math.floor(diffMin / 60);
   if (diffHr < 24) return `${diffHr}h ago`;
   const diffDay = Math.floor(diffHr / 24);
@@ -66,6 +79,546 @@ function formatFeedTimestamp(iso: string): string {
     day: "numeric",
     year: "numeric",
   });
+}
+
+function getHostname(url: string | null): string | null {
+  if (!url) return null;
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return null;
+  }
+}
+
+function formatFileSize(bytes: number | null): string {
+  if (!bytes || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function remoteBlockToDiscoveryItem(
+  block: BridgeRemoteBlockPreview,
+  group: ArenaActivityGroup
+): DiscoveryFeedItem {
+  const remoteThumb =
+    (isSafeHttpUrl(block.previewImageUrl) ? block.previewImageUrl : null) ??
+    (isSafeHttpUrl(block.thumbnailUrl) ? block.thumbnailUrl : null);
+
+  return {
+    id: `arena-feed:${group.id}:${block.arenaBlockId}`,
+    source: "arena_view_cache",
+    localBlockId: null,
+    discoveryItemId: null,
+    arenaBlockId: block.arenaBlockId,
+    type: block.type,
+    title: block.title,
+    descriptionMd: block.descriptionMd,
+    contentMd: block.contentMd,
+    sourceUrl: isSafeHttpUrl(block.sourceUrl) ? block.sourceUrl : null,
+    authorName: block.authorName || group.actor.name || null,
+    authorSlug: block.authorSlug || group.actor.slug || null,
+    thumbPath: null,
+    remoteThumbUrl: remoteThumb,
+    connectionsCount: 0,
+    publishedAt: block.updatedAt || group.latestCreatedAt,
+    lastShownAt: null,
+    seenCount: 0,
+    score: 1,
+  };
+}
+
+interface FeedLocalBlockCardProps {
+  block: BlockSummary;
+  onOpen: (block: BlockSummary) => void;
+  onConnectionsChanged: () => void;
+}
+
+function FeedLocalBlockCard({
+  block,
+  onOpen,
+  onConnectionsChanged,
+}: FeedLocalBlockCardProps) {
+  const router = useRouter();
+  const [connectOpen, setConnectOpen] = useState(false);
+  const [imgFailed, setImgFailed] = useState(false);
+
+  const previewImageUrl = toMediaUrl(block.thumbFilePath || block.localFilePath);
+  const safeSourceUrl = isSafeHttpUrl(block.sourceUrl) ? block.sourceUrl : null;
+  const host = getHostname(safeSourceUrl);
+  const displayTitle =
+    block.title ||
+    (block.type === "Channel" && block.linkedChannel?.title) ||
+    host ||
+    `Untitled ${block.type}`;
+  const authorLabel =
+    block.type === "Channel" && block.linkedChannel
+      ? `@${block.linkedChannel.ownerUsername}`
+      : block.authorFullName || block.authorUsername || "loc.al";
+
+  const handleActivate = () => {
+    if (connectOpen) return;
+    if (block.type === "Channel" && block.linkedChannel) {
+      router.push(
+        `/${encodeURIComponent(block.linkedChannel.ownerUsername)}/${encodeURIComponent(block.linkedChannel.slug)}`
+      );
+      return;
+    }
+    onOpen(block);
+  };
+
+  return (
+    <article className="group relative flex w-[315px] max-w-full min-w-0 flex-col max-[520px]:w-full">
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={handleActivate}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            handleActivate();
+          }
+        }}
+        className={cn(
+          "relative aspect-square w-full cursor-pointer overflow-hidden border border-arena-surface-subtle bg-arena-bg text-left transition-colors group-hover:border-arena-border focus-visible:outline-2 focus-visible:outline-arena-focus",
+          block.type === "Channel" &&
+            block.linkedChannel &&
+            VISIBILITY_SURFACE[block.linkedChannel.visibility]
+        )}
+      >
+        {block.type === "Image" && (
+          <div className="flex h-full w-full items-center justify-center bg-arena-bg p-2">
+            {previewImageUrl && !imgFailed ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={previewImageUrl}
+                alt={block.altText || displayTitle}
+                loading="lazy"
+                referrerPolicy="no-referrer"
+                onError={() => setImgFailed(true)}
+                className="max-h-full max-w-full object-contain"
+              />
+            ) : (
+              <div className="flex flex-col items-center gap-2 p-4 text-center text-xs text-arena-fg-muted">
+                <ArenaIcon name="Asterisk" size={16} />
+                <span className="max-w-[200px] truncate">{displayTitle}</span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {block.type === "Text" && (
+          <div className="relative flex h-full w-full flex-col justify-between overflow-hidden bg-arena-bg p-5">
+            <div className="overflow-hidden">
+              <MarkdownProse
+                content={block.contentMd || block.descriptionMd || ""}
+                compact
+                className="line-clamp-[11]"
+              />
+            </div>
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-arena-bg to-transparent"
+            />
+          </div>
+        )}
+
+        {block.type === "Link" && (
+          <div className="flex h-full w-full flex-col bg-arena-bg">
+            {previewImageUrl && !imgFailed ? (
+              <div className="relative flex-1 overflow-hidden bg-arena-surface">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={previewImageUrl}
+                  alt={block.altText || displayTitle}
+                  loading="lazy"
+                  referrerPolicy="no-referrer"
+                  onError={() => setImgFailed(true)}
+                  className="h-full w-full object-cover"
+                />
+              </div>
+            ) : (
+              <div className="flex flex-1 flex-col justify-between p-5">
+                <Globe className="h-4 w-4 text-arena-fg-muted" aria-hidden="true" />
+                <p className="line-clamp-6 text-xs leading-relaxed text-arena-fg-secondary">
+                  {block.descriptionMd || block.contentMd || safeSourceUrl}
+                </p>
+              </div>
+            )}
+            <div className="flex items-center justify-between gap-2 border-t border-arena-surface-subtle bg-arena-bg px-3 py-2 text-[11px] text-arena-fg-muted">
+              <span className="arena-mono-axis truncate">{host || "Link"}</span>
+              <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+            </div>
+          </div>
+        )}
+
+        {block.type === "Attachment" && (
+          <div className="flex h-full w-full flex-col justify-between bg-arena-surface/50 p-5">
+            <div className="flex items-center justify-between text-xs text-arena-fg-muted">
+              <FileText className="h-4 w-4" aria-hidden="true" />
+              <span className="arena-mono-axis uppercase">
+                {block.mimeType?.split("/").pop()?.slice(0, 8) || "FILE"}
+              </span>
+            </div>
+            <div className="space-y-1">
+              <p className="line-clamp-3 text-sm font-medium text-arena-fg">
+                {displayTitle}
+              </p>
+              {block.fileSizeBytes ? (
+                <p className="arena-mono-axis text-xs text-arena-fg-muted">
+                  {formatFileSize(block.fileSizeBytes)}
+                </p>
+              ) : null}
+            </div>
+            <p className="arena-mono-axis truncate text-[11px] text-arena-fg-subtle">
+              {block.mimeType || "Attachment"}
+            </p>
+          </div>
+        )}
+
+        {block.type === "Media" && (
+          <div className="relative flex h-full w-full items-center justify-center bg-arena-surface/60">
+            {previewImageUrl && !imgFailed ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={previewImageUrl}
+                alt={block.altText || displayTitle}
+                loading="lazy"
+                referrerPolicy="no-referrer"
+                onError={() => setImgFailed(true)}
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              <div className="p-5 text-center text-xs text-arena-fg-muted">
+                {displayTitle}
+              </div>
+            )}
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-arena-fg/20">
+              <span className="flex h-10 w-10 items-center justify-center rounded-full border border-arena-bg/80 bg-arena-bg/90 text-arena-fg">
+                <Play className="ml-0.5 h-4 w-4" aria-hidden="true" />
+              </span>
+            </div>
+          </div>
+        )}
+
+        {block.type === "Channel" && (
+          <div className="flex h-full w-full flex-col items-center justify-center p-6 text-center">
+            <p className="arena-wrap-anywhere line-clamp-3 text-lg font-medium leading-snug">
+              {block.linkedChannel?.title || displayTitle}
+            </p>
+            <p className="mt-2 truncate text-xs opacity-80">
+              by {block.linkedChannel?.ownerUsername || block.authorUsername}
+            </p>
+            {block.linkedChannel && (
+              <p className="mt-0.5 text-xs opacity-70">
+                {block.linkedChannel.blockCount}{" "}
+                {block.linkedChannel.blockCount === 1 ? "block" : "blocks"}
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Quiet hover Connect action */}
+        <div
+          className={cn(
+            "absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-1.5 p-2.5 transition-opacity duration-150",
+            connectOpen
+              ? "opacity-100"
+              : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
+          )}
+        >
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setConnectOpen((prev) => !prev);
+            }}
+            className="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg/95 px-2.5 py-1 text-xs font-medium text-arena-fg transition-colors hover:bg-arena-surface"
+          >
+            <span>Connect</span>
+            <ArrowRight className="h-3 w-3" aria-hidden="true" />
+          </button>
+
+          {safeSourceUrl && (
+            <a
+              href={safeSourceUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              title={`Open ${host || "source"}`}
+              aria-label={`Open external source ${host || ""}`}
+              className="inline-flex items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg/95 p-1.5 text-arena-fg transition-colors hover:bg-arena-surface"
+            >
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </a>
+          )}
+        </div>
+      </div>
+
+      {connectOpen && (
+        <div className="absolute top-11 left-2.5 z-50">
+          <ConnectPopover
+            blockId={
+              block.type === "Channel" && block.linkedChannel
+                ? undefined
+                : block.id
+            }
+            linkedChannelId={
+              block.type === "Channel" && block.linkedChannel
+                ? block.linkedChannel.id
+                : undefined
+            }
+            blockTitle={displayTitle}
+            open={connectOpen}
+            onClose={() => setConnectOpen(false)}
+            onConnectionsChanged={onConnectionsChanged}
+          />
+        </div>
+      )}
+
+      {/* Centered 35px caption footer */}
+      <div className="mt-[10px] min-h-[35px] px-[10px] text-center">
+        <button
+          type="button"
+          onClick={handleActivate}
+          className="block w-full cursor-pointer truncate text-xs font-medium text-arena-fg hover:underline"
+        >
+          {displayTitle}
+        </button>
+        <p className="mt-0.5 truncate text-[11px] text-arena-fg-muted">
+          {authorLabel} · {block.type}
+        </p>
+      </div>
+    </article>
+  );
+}
+
+interface FeedArenaBlockCardProps {
+  block: BridgeRemoteBlockPreview;
+  fallbackAuthor: string;
+  isConnectOpen: boolean;
+  onToggleConnect: () => void;
+  onCloseConnect: () => void;
+  onOpenLightbox: () => void;
+  onJobQueued: (job: BridgeJobStatus) => void;
+}
+
+function FeedArenaBlockCard({
+  block,
+  fallbackAuthor,
+  isConnectOpen,
+  onToggleConnect,
+  onCloseConnect,
+  onOpenLightbox,
+  onJobQueued,
+}: FeedArenaBlockCardProps) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  const previewUrl =
+    (isSafeHttpUrl(block.thumbnailUrl) ? block.thumbnailUrl : null) ??
+    (isSafeHttpUrl(block.previewImageUrl) ? block.previewImageUrl : null);
+  const safeSourceUrl = isSafeHttpUrl(block.sourceUrl) ? block.sourceUrl : null;
+  const host = getHostname(safeSourceUrl);
+  const displayTitle = block.title || host || `Untitled ${block.type}`;
+  const authorLabel = block.authorName || block.authorSlug || fallbackAuthor;
+
+  return (
+    <article className="group relative flex w-[315px] max-w-full min-w-0 flex-col max-[520px]:w-full">
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={() => {
+          if (isConnectOpen) return;
+          onOpenLightbox();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            if (!isConnectOpen) onOpenLightbox();
+          }
+        }}
+        className="relative aspect-square w-full cursor-pointer overflow-hidden border border-arena-surface-subtle bg-arena-bg text-left transition-colors group-hover:border-arena-border focus-visible:outline-2 focus-visible:outline-arena-focus"
+      >
+        {block.type === "Image" && (
+          <div className="flex h-full w-full items-center justify-center bg-arena-bg p-2">
+            {previewUrl && !imgFailed ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={previewUrl}
+                alt={displayTitle}
+                loading="lazy"
+                referrerPolicy="no-referrer"
+                onError={() => setImgFailed(true)}
+                className="max-h-full max-w-full object-contain"
+              />
+            ) : (
+              <div className="flex flex-col items-center gap-2 p-4 text-center text-xs text-arena-fg-muted">
+                <ArenaIcon name="Asterisk" size={16} />
+                <span className="max-w-[200px] truncate">{displayTitle}</span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {block.type === "Text" && (
+          <div className="relative flex h-full w-full flex-col justify-between overflow-hidden bg-arena-bg p-5">
+            <div className="overflow-hidden">
+              <MarkdownProse
+                content={block.contentMd || block.descriptionMd || displayTitle}
+                compact
+                className="line-clamp-[11]"
+              />
+            </div>
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-arena-bg to-transparent"
+            />
+          </div>
+        )}
+
+        {block.type === "Link" && (
+          <div className="flex h-full w-full flex-col bg-arena-bg">
+            {previewUrl && !imgFailed ? (
+              <div className="relative flex-1 overflow-hidden bg-arena-surface">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={previewUrl}
+                  alt={displayTitle}
+                  loading="lazy"
+                  referrerPolicy="no-referrer"
+                  onError={() => setImgFailed(true)}
+                  className="h-full w-full object-cover"
+                />
+              </div>
+            ) : (
+              <div className="flex flex-1 flex-col justify-between p-5">
+                <Globe className="h-4 w-4 text-arena-fg-muted" aria-hidden="true" />
+                <p className="line-clamp-6 text-xs leading-relaxed text-arena-fg-secondary">
+                  {block.descriptionMd || block.contentMd || safeSourceUrl}
+                </p>
+              </div>
+            )}
+            <div className="flex items-center justify-between gap-2 border-t border-arena-surface-subtle bg-arena-bg px-3 py-2 text-[11px] text-arena-fg-muted">
+              <span className="arena-mono-axis truncate">{host || "Link"}</span>
+              <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+            </div>
+          </div>
+        )}
+
+        {block.type === "Attachment" && (
+          <div className="flex h-full w-full flex-col justify-between bg-arena-surface/50 p-5">
+            <div className="flex items-center justify-between text-xs text-arena-fg-muted">
+              <FileText className="h-4 w-4" aria-hidden="true" />
+              <span className="arena-mono-axis uppercase">
+                {block.attachmentContentType?.split("/").pop()?.slice(0, 8) ||
+                  "FILE"}
+              </span>
+            </div>
+            <div className="space-y-1">
+              <p className="line-clamp-3 text-sm font-medium text-arena-fg">
+                {block.attachmentFilename || displayTitle}
+              </p>
+              {block.attachmentFileSize ? (
+                <p className="arena-mono-axis text-xs text-arena-fg-muted">
+                  {formatFileSize(block.attachmentFileSize)}
+                </p>
+              ) : null}
+            </div>
+            <p className="arena-mono-axis truncate text-[11px] text-arena-fg-subtle">
+              {block.attachmentContentType || "Attachment"}
+            </p>
+          </div>
+        )}
+
+        {block.type === "Media" && (
+          <div className="relative flex h-full w-full items-center justify-center bg-arena-surface/60">
+            {previewUrl && !imgFailed ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={previewUrl}
+                alt={displayTitle}
+                loading="lazy"
+                referrerPolicy="no-referrer"
+                onError={() => setImgFailed(true)}
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              <div className="p-5 text-center text-xs text-arena-fg-muted">
+                {displayTitle}
+              </div>
+            )}
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-arena-fg/20">
+              <span className="flex h-10 w-10 items-center justify-center rounded-full border border-arena-bg/80 bg-arena-bg/90 text-arena-fg">
+                <Play className="ml-0.5 h-4 w-4" aria-hidden="true" />
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Quiet hover Connect action */}
+        <div
+          className={cn(
+            "absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-1.5 p-2.5 transition-opacity duration-150",
+            isConnectOpen
+              ? "opacity-100"
+              : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
+          )}
+        >
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleConnect();
+            }}
+            className="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg/95 px-2.5 py-1 text-xs font-medium text-arena-fg transition-colors hover:bg-arena-surface"
+          >
+            <span>Connect</span>
+            <ArrowRight className="h-3 w-3" aria-hidden="true" />
+          </button>
+
+          {safeSourceUrl && (
+            <a
+              href={safeSourceUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              title={`Open ${host || "source"}`}
+              aria-label={`Open external source ${host || ""}`}
+              className="inline-flex items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg/95 p-1.5 text-arena-fg transition-colors hover:bg-arena-surface"
+            >
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </a>
+          )}
+        </div>
+      </div>
+
+      {isConnectOpen && (
+        <div className="absolute top-11 left-2.5 z-50">
+          <BridgeConnectPopover
+            arenaBlockId={block.arenaBlockId}
+            blockTitle={block.title}
+            open={isConnectOpen}
+            onClose={onCloseConnect}
+            onJobQueued={onJobQueued}
+          />
+        </div>
+      )}
+
+      {/* Centered 35px caption footer */}
+      <div className="mt-[10px] min-h-[35px] px-[10px] text-center">
+        <button
+          type="button"
+          onClick={onOpenLightbox}
+          className="block w-full cursor-pointer truncate text-xs font-medium text-arena-fg hover:underline"
+        >
+          {displayTitle}
+        </button>
+        <p className="mt-0.5 truncate text-[11px] text-arena-fg-muted">
+          {authorLabel} · {block.type}
+        </p>
+      </div>
+    </article>
+  );
 }
 
 export function HomeWorkspace() {
@@ -78,17 +631,13 @@ export function HomeWorkspace() {
   const paramTab = searchParams.get("tab");
   const paramMode = searchParams.get("mode");
   const initialView: HomeView =
-    paramTab === "channels" ||
-    paramMode === "discovery" ||
-    paramMode === "explore"
-      ? "explore"
-      : "feed";
-  const initialExploreView: ExploreViewFilter =
-    paramTab === "channels" ? "channels" : "all";
+    paramTab === "channels"
+      ? "channels"
+      : paramMode === "discovery" || paramMode === "explore"
+        ? "explore"
+        : "feed";
 
   const [activeView, setActiveView] = useState<HomeView>(initialView);
-  const [exploreInitialView, setExploreInitialView] =
-    useState<ExploreViewFilter>(initialExploreView);
   const [feedSource, setFeedSource] = useState<FeedSourceFilter>("all");
 
   const [feedGroups, setFeedGroups] = useState<FeedGroupItem[]>([]);
@@ -106,10 +655,16 @@ export function HomeWorkspace() {
   );
   const [arenaFeedLoadingMore, setArenaFeedLoadingMore] = useState(false);
   const [arenaFeedNotice, setArenaFeedNotice] = useState<string | null>(null);
-  const [openConnectBlockId, setOpenConnectBlockId] = useState<number | null>(
+  const [openConnectBlockKey, setOpenConnectBlockKey] = useState<string | null>(
     null
   );
   const [connectBanner, setConnectBanner] = useState<string | null>(null);
+
+  // Active modal lightbox state for live Are.na network blocks
+  const [activeArenaLightbox, setActiveArenaLightbox] = useState<{
+    items: DiscoveryFeedItem[];
+    index: number;
+  } | null>(null);
 
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
@@ -292,10 +847,33 @@ export function HomeWorkspace() {
     [feedGroups, activeArenaFeedItems, effectiveSourceFilter]
   );
 
-  const publicExploreChannels = useMemo(
-    () => channels.filter((c) => c.visibility !== "private").slice(0, 6),
-    [channels]
-  );
+  // Lookup maps so external Are.na users/channels are NEVER attributed under your own username
+  const ownerUsername = owner?.username ?? null;
+  const authUsername = authUser?.username ?? null;
+  const localUsernameByLower = useMemo(() => {
+    const map = new Map<string, string>();
+    if (ownerUsername) {
+      map.set(ownerUsername.toLowerCase(), ownerUsername);
+    }
+    if (authUsername) {
+      map.set(authUsername.toLowerCase(), authUsername);
+    }
+    for (const ch of channels) {
+      if (ch.ownerUsername) {
+        map.set(ch.ownerUsername.toLowerCase(), ch.ownerUsername);
+      }
+    }
+    return map;
+  }, [authUsername, channels, ownerUsername]);
+
+  const localChannelByOwnerSlug = useMemo(() => {
+    const map = new Map<string, ChannelSummary>();
+    for (const ch of channels) {
+      const key = `${ch.ownerUsername.toLowerCase()}/${ch.slug.toLowerCase()}`;
+      map.set(key, ch);
+    }
+    return map;
+  }, [channels]);
 
   const handleChannelCreated = (channel: ChannelSummary) => {
     setChannels((prev) => [channel, ...prev]);
@@ -310,343 +888,328 @@ export function HomeWorkspace() {
   };
 
   const profileUsername = authUser?.username ?? owner?.username ?? "local";
+  const activeArenaLightboxItem =
+    activeArenaLightbox &&
+    activeArenaLightbox.index >= 0 &&
+    activeArenaLightbox.index < activeArenaLightbox.items.length
+      ? activeArenaLightbox.items[activeArenaLightbox.index]
+      : null;
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
       <TopBar onChannelCreated={handleChannelCreated} />
 
-      <main className="mx-auto max-w-[1440px] px-4 pt-5 pb-[max(5.5rem,calc(4.25rem+env(safe-area-inset-bottom)))] min-[521px]:px-6 min-[521px]:pt-7 min-[521px]:pb-16">
-        {/* Exact Are.na Breadcrumb Header: loc.al / Feed · Explore · Profile */}
-        <section className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-3">
-          <nav
-            aria-label="Home views"
-            className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-[1.35rem] leading-tight tracking-tight min-[521px]:text-[1.75rem]"
-          >
-            <button
-              type="button"
-              onClick={() => setActiveView("feed")}
-              className="cursor-pointer font-medium text-arena-fg transition-opacity hover:opacity-80"
+      <main className="w-full">
+        {/* Exact Are.na Breadcrumb-Switcher Page Header */}
+        <section className="px-[65px] py-[35px] max-[520px]:p-[15px]">
+          <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+            <nav
+              aria-label="Home views"
+              className="flex flex-wrap items-center gap-x-[0.535em] gap-y-1 text-[1.75rem] leading-[1.25] font-bold max-[520px]:text-[1.2rem] max-[520px]:leading-[1.45]"
             >
-              loc.al
-            </button>
-            <span
-              aria-hidden="true"
-              className="font-normal text-arena-fg-subtle"
-            >
-              /
-            </span>
-            <button
-              type="button"
-              aria-current={activeView === "feed" ? "page" : undefined}
-              onClick={() => setActiveView("feed")}
-              className={cn(
-                "cursor-pointer transition-colors",
-                activeView === "feed"
-                  ? "font-semibold text-arena-fg"
-                  : "font-medium text-arena-fg-muted hover:text-arena-fg"
-              )}
-            >
-              Feed
-            </button>
-            <span
-              aria-hidden="true"
-              className="text-sm text-arena-fg-subtle select-none"
-            >
-              &bull;
-            </span>
-            <button
-              type="button"
-              aria-current={activeView === "explore" ? "page" : undefined}
-              onClick={() => {
-                setExploreInitialView("all");
-                setActiveView("explore");
-              }}
-              className={cn(
-                "cursor-pointer transition-colors",
-                activeView === "explore"
-                  ? "font-semibold text-arena-fg"
-                  : "font-medium text-arena-fg-muted hover:text-arena-fg"
-              )}
-            >
-              Explore
-            </button>
-            <span
-              aria-hidden="true"
-              className="text-sm text-arena-fg-subtle select-none"
-            >
-              &bull;
-            </span>
-            <Link
-              href={`/${encodeURIComponent(profileUsername)}`}
-              className="font-medium text-arena-fg-muted transition-colors hover:text-arena-fg"
-            >
-              Profile
-            </Link>
-          </nav>
+              <Link
+                href="/"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setActiveView("feed");
+                }}
+                className="text-arena-fg-secondary transition-colors hover:text-arena-fg"
+              >
+                loc.al
+              </Link>
 
-          {/* Quiet right-side controls (Feed source filter + Are.na sync trigger) */}
-          {activeView === "feed" && (
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
-              {arenaConnected && (
-                <div
-                  role="group"
-                  aria-label="Filter feed source"
-                  className="flex items-center gap-3 text-arena-fg-muted"
-                >
-                  {(
-                    [
-                      { id: "all", label: "All" },
-                      { id: "local", label: "Local" },
-                      { id: "arena", label: "Are.na" },
-                    ] as const
-                  ).map((source) => (
-                    <button
-                      key={source.id}
-                      type="button"
-                      onClick={() => setFeedSource(source.id)}
-                      className={cn(
-                        "cursor-pointer transition-colors",
-                        feedSource === source.id
-                          ? "font-medium text-arena-fg underline underline-offset-4"
-                          : "hover:text-arena-fg"
-                      )}
-                    >
-                      {source.label}
-                    </button>
-                  ))}
-                </div>
-              )}
+              <span
+                aria-hidden="true"
+                className="inline-block h-[1em] w-[2px] shrink-0 rotate-[22.5deg] bg-arena-border-strong"
+              />
 
-              {arenaConnected ? (
-                <button
-                  type="button"
-                  onClick={() => setArenaModalOpen(true)}
-                  className="inline-flex cursor-pointer items-center gap-1.5 text-arena-open-fg transition-opacity hover:opacity-75"
-                >
-                  <span className="arena-mono-axis">
-                    @{arenaConnection?.arenaUsername || "are.na"}
-                  </span>
-                  <span aria-hidden="true" className="text-arena-fg-subtle">
-                    ·
-                  </span>
-                  <span className="text-arena-fg-muted hover:text-arena-fg">
-                    Sync
-                  </span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setArenaModalOpen(true)}
-                  className="cursor-pointer text-arena-fg-secondary transition-colors hover:text-arena-fg hover:underline underline-offset-4"
-                >
-                  Connect Are.na
-                </button>
-              )}
-            </div>
-          )}
+              <button
+                type="button"
+                aria-current={activeView === "feed" ? "page" : undefined}
+                onClick={() => setActiveView("feed")}
+                className={cn(
+                  "cursor-pointer transition-colors",
+                  activeView === "feed"
+                    ? "text-arena-fg-secondary"
+                    : "text-arena-fg-subtle hover:text-arena-fg"
+                )}
+              >
+                Feed
+              </button>
+
+              <span
+                aria-hidden="true"
+                className="inline-block h-[5px] w-[5px] shrink-0 rounded-full bg-arena-border-strong"
+              />
+
+              <button
+                type="button"
+                aria-current={activeView === "explore" ? "page" : undefined}
+                onClick={() => setActiveView("explore")}
+                className={cn(
+                  "cursor-pointer transition-colors",
+                  activeView === "explore"
+                    ? "text-arena-fg-secondary"
+                    : "text-arena-fg-subtle hover:text-arena-fg"
+                )}
+              >
+                Explore
+              </button>
+
+              <span
+                aria-hidden="true"
+                className="inline-block h-[5px] w-[5px] shrink-0 rounded-full bg-arena-border-strong"
+              />
+
+              <button
+                type="button"
+                aria-current={activeView === "channels" ? "page" : undefined}
+                onClick={() => setActiveView("channels")}
+                className={cn(
+                  "cursor-pointer transition-colors",
+                  activeView === "channels"
+                    ? "text-arena-fg-secondary"
+                    : "text-arena-fg-subtle hover:text-arena-fg"
+                )}
+              >
+                Channels
+              </button>
+
+              <span
+                aria-hidden="true"
+                className="inline-block h-[5px] w-[5px] shrink-0 rounded-full bg-arena-border-strong"
+              />
+
+              <Link
+                href={`/${encodeURIComponent(profileUsername)}`}
+                className="text-arena-fg-subtle transition-colors hover:text-arena-fg"
+              >
+                Profile
+              </Link>
+            </nav>
+
+            {/* Quiet inline utility controls */}
+            {activeView === "feed" && (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+                {arenaConnected && (
+                  <div
+                    role="group"
+                    aria-label="Filter feed source"
+                    className="flex items-center gap-2 text-arena-fg-muted"
+                  >
+                    {(
+                      [
+                        { id: "all", label: "All" },
+                        { id: "arena", label: "Network" },
+                        { id: "local", label: "My Activity" },
+                      ] as const
+                    ).map((source, idx) => (
+                      <React.Fragment key={source.id}>
+                        {idx > 0 && (
+                          <span aria-hidden="true" className="text-arena-fg-subtle">
+                            ·
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setFeedSource(source.id)}
+                          className={cn(
+                            "cursor-pointer whitespace-nowrap transition-colors",
+                            feedSource === source.id
+                              ? "font-medium text-arena-fg"
+                              : "text-arena-fg-muted hover:text-arena-fg"
+                          )}
+                        >
+                          {source.label}
+                        </button>
+                      </React.Fragment>
+                    ))}
+                  </div>
+                )}
+
+                {arenaConnected ? (
+                  <button
+                    type="button"
+                    onClick={() => setArenaModalOpen(true)}
+                    className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-arena-open-fg transition-opacity hover:opacity-75"
+                  >
+                    <span className="arena-mono-axis">
+                      @{arenaConnection?.arenaUsername || "are.na"}
+                    </span>
+                    <span aria-hidden="true" className="text-arena-fg-subtle">
+                      ·
+                    </span>
+                    <span className="text-arena-fg-muted hover:text-arena-fg">
+                      Sync
+                    </span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setArenaModalOpen(true)}
+                    className="cursor-pointer whitespace-nowrap text-arena-fg-muted transition-colors hover:text-arena-fg"
+                  >
+                    Connect Are.na
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </section>
 
+        {/* Full-bleed 1px hairline separator */}
+        <div aria-hidden="true" className="h-px w-full bg-arena-surface" />
+
         {connectBanner && (
-          <div className="mt-5 flex items-center justify-between gap-3 rounded-[3px] border border-arena-open-border bg-arena-open-bg px-4 py-2.5 text-xs text-arena-open-fg">
-            <span className="arena-wrap-anywhere">{connectBanner}</span>
-            <Link
-              href="/bridge"
-              className="shrink-0 font-medium underline underline-offset-2"
-            >
-              View Bridge
-            </Link>
+          <div className="px-[65px] pt-5 max-[520px]:px-[15px]">
+            <div className="flex items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border border-arena-open-border bg-arena-open-bg px-4 py-2.5 text-xs text-arena-open-fg">
+              <span className="arena-wrap-anywhere">{connectBanner}</span>
+              <Link
+                href="/bridge"
+                className="shrink-0 font-medium underline underline-offset-2"
+              >
+                View Bridge
+              </Link>
+            </div>
           </div>
         )}
 
-        {/* PostgreSQL Offline / Error State */}
+        {/* PostgreSQL Offline / Error / Loading / Active View */}
         {dbUnavailable ? (
-          <section className="mx-auto my-16 max-w-xl rounded-[3px] border border-arena-border bg-arena-surface p-6 sm:p-8">
-            <div className="flex items-center gap-2 text-xs text-arena-fg-muted">
-              <ArenaIcon name="ArenaLogo" size={13} />
-              <span>PostgreSQL 17 connection required</span>
-            </div>
-            <h2 className="mt-3 text-lg font-medium text-arena-fg">
-              Database not attached in this environment
-            </h2>
-            <p className="mt-2 text-sm leading-relaxed text-arena-fg-secondary">
-              {errorMessage}
-            </p>
-            <p className="mt-3 text-xs leading-relaxed text-arena-fg-muted">
-              Configure{" "}
-              <span className="arena-mono-axis">DATABASE_URL</span> (or{" "}
-              <span className="arena-mono-axis">PGHOST</span> /{" "}
-              <span className="arena-mono-axis">PGUSER</span> /{" "}
-              <span className="arena-mono-axis">PGDATABASE</span>) to enable
-              live channels, blocks, connections, and search.
-            </p>
-            <div className="mt-6 flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                onClick={loadWorkspace}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
-              >
-                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Retry connection</span>
-              </button>
-              <Link
-                href="/settings"
-                className="inline-flex items-center gap-1.5 rounded-[3px] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
-              >
-                <span>Open Settings &amp; Themes</span>
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </Link>
-            </div>
-          </section>
+          <div className="px-[65px] py-16 max-[520px]:px-[15px]">
+            <section className="mx-auto max-w-xl rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-6 sm:p-8">
+              <div className="flex items-center gap-2 text-xs text-arena-fg-muted">
+                <ArenaIcon name="ArenaLogo" size={13} />
+                <span>PostgreSQL 17 connection required</span>
+              </div>
+              <h2 className="mt-3 text-lg font-medium text-arena-fg">
+                Database not attached in this environment
+              </h2>
+              <p className="mt-2 text-sm leading-relaxed text-arena-fg-secondary">
+                {errorMessage}
+              </p>
+              <p className="mt-3 text-xs leading-relaxed text-arena-fg-muted">
+                Configure{" "}
+                <span className="arena-mono-axis">DATABASE_URL</span> (or{" "}
+                <span className="arena-mono-axis">PGHOST</span> /{" "}
+                <span className="arena-mono-axis">PGUSER</span> /{" "}
+                <span className="arena-mono-axis">PGDATABASE</span>) to enable
+                live channels, blocks, connections, and search.
+              </p>
+              <div className="mt-6 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={loadWorkspace}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Retry connection</span>
+                </button>
+                <Link
+                  href="/settings"
+                  className="inline-flex items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
+                >
+                  <span>Open Settings &amp; Themes</span>
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Link>
+              </div>
+            </section>
+          </div>
         ) : errorMessage ? (
-          <section className="my-10 rounded-[3px] border border-arena-private-border bg-arena-private-bg p-5 text-sm text-arena-private-fg">
-            {errorMessage}
-          </section>
+          <div className="px-[65px] py-10 max-[520px]:px-[15px]">
+            <section className="rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg p-5 text-sm text-arena-private-fg">
+              {errorMessage}
+            </section>
+          </div>
         ) : loading ? (
           <section className="py-16 text-center text-sm text-arena-fg-muted">
             Loading archive...
           </section>
-        ) : activeView === "explore" ? (
-          /* VIEW 2: ARE.NA EXPLORE (MIXED CHANNELS + BLOCKS SQUARE GRID) */
+        ) : activeView === "explore" || activeView === "channels" ? (
+          /* VIEW 2 & 3: ARE.NA EXPLORE / CHANNELS */
           <DiscoveryFeedPanel
-            key={exploreInitialView}
+            key={activeView}
             channels={channels}
-            initialView={exploreInitialView}
+            initialView={activeView === "channels" ? "channels" : "all"}
             onVaultUpdated={loadWorkspace}
             onChannelCreated={(channel) =>
               setChannels((prev) => [channel, ...prev])
             }
           />
         ) : (
-          /* VIEW 1: UNIFIED REVERSE-CHRONOLOGICAL FEED */
-          <div className="space-y-10 pt-8">
+          /* VIEW 1: EXACT ARE.NA CENTERED CHRONOLOGICAL FEED */
+          <div>
             {activeArenaFeedNotice && arenaConnected && feedSource !== "local" && (
-              <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-4 py-2.5 text-xs text-arena-fg-muted">
-                {activeArenaFeedNotice}
+              <div className="px-[65px] pt-6 max-[520px]:px-[15px]">
+                <div className="mx-auto max-w-3xl rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-4 py-2.5 text-center text-xs text-arena-fg-muted">
+                  {activeArenaFeedNotice}
+                </div>
               </div>
-            )}
-
-            {/* Guest / Explore Public Channels Strip (zero login wall) */}
-            {!authenticated && publicExploreChannels.length > 0 && (
-              <section
-                aria-label="Explore public channels"
-                className="space-y-3 border-b border-arena-border pb-8"
-              >
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <div>
-                    <h2 className="text-xs font-medium uppercase tracking-wider text-arena-fg-subtle">
-                      Explore Public Channels
-                    </h2>
-                    <p className="mt-0.5 text-xs text-arena-fg-muted">
-                      Browsing public and open local boards without signing in.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setExploreInitialView("channels");
-                      setActiveView("explore");
-                    }}
-                    className="cursor-pointer text-xs text-arena-fg-muted hover:text-arena-fg hover:underline"
-                  >
-                    Browse all ({channels.length})
-                  </button>
-                </div>
-
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {publicExploreChannels.map((channel) => (
-                    <Link
-                      key={channel.id}
-                      href={`/${channel.ownerUsername}/${channel.slug}`}
-                      className={cn(
-                        "flex min-w-0 items-center justify-between gap-3 rounded-[3px] border bg-arena-bg px-4 py-3 transition-colors hover:bg-arena-surface",
-                        VISIBILITY_BORDER[channel.visibility]
-                      )}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <p
-                          className={cn(
-                            "truncate text-sm font-medium",
-                            VISIBILITY_TEXT[channel.visibility]
-                          )}
-                        >
-                          {channel.title}
-                        </p>
-                        <p className="truncate text-[11px] text-arena-fg-muted">
-                          @{channel.ownerUsername} · {channel.visibility}
-                        </p>
-                      </div>
-                      <span className="arena-mono-axis shrink-0 text-xs text-arena-fg-muted">
-                        {channel.blockCount}
-                      </span>
-                    </Link>
-                  ))}
-                </div>
-              </section>
             )}
 
             {unifiedEntries.length === 0 ? (
-              <div className="rounded-[3px] border border-arena-border bg-arena-surface px-6 py-14 text-center">
-                <p className="text-sm font-medium text-arena-fg">
-                  {arenaFeedLoading
-                    ? "Loading live Are.na feed..."
-                    : "Your chronological feed is quiet"}
-                </p>
-                <p className="mt-1.5 text-xs text-arena-fg-muted">
-                  Create a channel and add files, URLs, or Markdown notes — or
-                  connect your Are.na account to stream live activity.
-                </p>
-                <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!authenticated) {
-                        promptSignIn("create a new channel");
-                        return;
-                      }
-                      setNewChannelOpen(true);
-                    }}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
-                  >
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>New Channel</span>
-                  </button>
-                  {channels.length > 0 && (
+              <div className="px-[65px] py-16 max-[520px]:px-[15px]">
+                <div className="mx-auto max-w-xl rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-6 py-14 text-center">
+                  <p className="text-sm font-medium text-arena-fg">
+                    {arenaFeedLoading
+                      ? "Loading live Are.na feed..."
+                      : "Your chronological feed is quiet"}
+                  </p>
+                  <p className="mt-1.5 text-xs text-arena-fg-muted">
+                    Create a channel and add files, URLs, or Markdown notes — or
+                    connect your Are.na account to stream live activity.
+                  </p>
+                  <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
                     <button
                       type="button"
                       onClick={() => {
-                        setExploreInitialView("channels");
-                        setActiveView("explore");
+                        if (!authenticated) {
+                          promptSignIn("create a new channel");
+                          return;
+                        }
+                        setNewChannelOpen(true);
                       }}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
                     >
-                      <span>Explore Channels ({channels.length})</span>
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>New Channel</span>
                     </button>
-                  )}
+                    {channels.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveView("channels")}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
+                      >
+                        <span>Explore Channels ({channels.length})</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             ) : (
-              <div className="divide-y divide-arena-border">
+              <div className="divide-y divide-arena-surface">
                 {unifiedEntries.map((entry) => {
                   if (entry.source === "local") {
                     const group = entry.localGroup;
                     const groupBlockIds = group.blocks.map((b) => b.id);
+
                     return (
                       <section
                         key={entry.key}
                         aria-label={`Activity in ${group.channel.title}`}
-                        className="py-8 first:pt-0"
+                        className="px-[65px] py-[35px] max-[520px]:p-[15px]"
                       >
-                        {/* Grouped Local Activity Header */}
-                        <div className="mb-5 flex flex-wrap items-baseline justify-between gap-3">
-                          <p className="arena-wrap-anywhere min-w-0 text-sm leading-relaxed text-arena-fg-secondary">
+                        {/* Centered Are.na Activity Header */}
+                        <div className="mx-auto flex max-w-3xl flex-col items-center gap-[5px] text-center">
+                          <p className="arena-wrap-anywhere text-[1.5rem] leading-[1.25] text-arena-fg-secondary max-[520px]:text-[1.15rem]">
                             <Link
                               href={`/${encodeURIComponent(group.actorUsername)}`}
-                              className="font-medium text-arena-fg hover:underline"
+                              className="font-bold text-arena-fg hover:underline"
                             >
                               {group.actorFullName || group.actorUsername}
                             </Link>{" "}
                             connected{" "}
-                            <span className="arena-mono-axis font-medium text-arena-fg">
+                            <span className="tabular-nums">
                               {group.connectedCount}
                             </span>{" "}
                             {group.connectedCount === 1 ? "block" : "blocks"} to{" "}
@@ -655,200 +1218,199 @@ export function HomeWorkspace() {
                                 group.channel.ownerUsername
                               )}/${encodeURIComponent(group.channel.slug)}`}
                               className={cn(
-                                "inline-flex items-baseline gap-1.5 font-medium hover:underline",
+                                "inline-flex items-baseline gap-1.5 font-bold hover:underline",
                                 VISIBILITY_TEXT[group.channel.visibility]
                               )}
                             >
-                              <ArenaIcon
-                                name={VISIBILITY_ICON[group.channel.visibility]}
-                                size={12}
-                              />
                               <span>{group.channel.title}</span>
+                              {group.channel.visibility === "private" && (
+                                <ArenaIcon
+                                  name={VISIBILITY_ICON[group.channel.visibility]}
+                                  size={13}
+                                />
+                              )}
                             </Link>
                           </p>
 
-                          <div className="flex shrink-0 items-center gap-3 text-xs text-arena-fg-muted">
-                            <span className="arena-mono-axis">
-                              {formatFeedTimestamp(group.latestConnectedAt)}
-                            </span>
-                            <Link
-                              href={`/${encodeURIComponent(
-                                group.channel.ownerUsername
-                              )}/${encodeURIComponent(group.channel.slug)}`}
-                              className="inline-flex items-center gap-1 hover:text-arena-fg hover:underline"
-                            >
-                              <span>View channel</span>
-                              <ArrowRight
-                                className="h-3 w-3"
-                                aria-hidden="true"
-                              />
-                            </Link>
-                          </div>
+                          <p className="text-[0.78125rem] leading-[1.35] text-arena-fg-muted">
+                            {formatFeedTimestamp(group.latestConnectedAt)}
+                          </p>
                         </div>
 
-                        {/* Horizontal 1:1 Block Preview Strip */}
-                        <div className="flex gap-4 overflow-x-auto pb-2 sm:gap-5">
-                          {group.blocks.map((block) => (
+                        {group.blocks.length > 0 && (
+                          <>
                             <div
-                              key={`${group.id}-${block.id}`}
-                              className="w-[196px] shrink-0 sm:w-[232px]"
-                            >
-                              <BlockCard
-                                block={block}
-                                onOpen={(b) =>
-                                  openBlockModal(
-                                    b.id,
-                                    groupBlockIds,
-                                    loadWorkspace
-                                  )
-                                }
-                                onConnectionsChanged={loadWorkspace}
-                              />
+                              aria-hidden="true"
+                              className="h-[35px] max-[520px]:h-[20px]"
+                            />
+
+                            {/* Centered 315px Flex-Wrap Square Card Grid */}
+                            <div className="flex flex-wrap justify-center gap-x-[15px] gap-y-[45px] max-[520px]:gap-y-[25px]">
+                              {group.blocks.map((block) => (
+                                <FeedLocalBlockCard
+                                  key={`${group.id}-${block.id}`}
+                                  block={block}
+                                  onOpen={(b) =>
+                                    openBlockModal(
+                                      b.id,
+                                      groupBlockIds,
+                                      loadWorkspace
+                                    )
+                                  }
+                                  onConnectionsChanged={loadWorkspace}
+                                />
+                              ))}
                             </div>
-                          ))}
-                        </div>
+                          </>
+                        )}
                       </section>
                     );
                   }
 
-                  // Live Are.na Activity Row
-                  const activity = entry.arenaActivity;
-                  const block = activity.block;
-                  const targetChannel = activity.targetChannel;
-                  const isConnectOpen =
-                    block !== null &&
-                    openConnectBlockId === block.arenaBlockId;
+                  // Grouped Live Are.na Network Activity Section
+                  const group = entry.arenaGroup;
+                  const targetChannel = group.targetChannel;
+                  const actorSlugLower = group.actor.slug.toLowerCase();
+                  const mirroredActorUsername =
+                    localUsernameByLower.get(actorSlugLower) ?? null;
+                  const actorHref = mirroredActorUsername
+                    ? `/${encodeURIComponent(mirroredActorUsername)}`
+                    : `/bridge?q=${encodeURIComponent(`@${group.actor.slug}`)}`;
+
+                  let targetChannelHref: string | null = null;
+                  if (targetChannel) {
+                    const ownerKey = (targetChannel.ownerSlug || "").toLowerCase();
+                    const slugKey = targetChannel.slug.toLowerCase();
+                    const mirroredChannel = ownerKey
+                      ? localChannelByOwnerSlug.get(`${ownerKey}/${slugKey}`) ??
+                        null
+                      : null;
+
+                    targetChannelHref = mirroredChannel
+                      ? `/${encodeURIComponent(
+                          mirroredChannel.ownerUsername
+                        )}/${encodeURIComponent(mirroredChannel.slug)}`
+                      : `/bridge?q=${encodeURIComponent(targetChannel.arenaUrl)}`;
+                  }
+
+                  const isConnectionAction =
+                    Boolean(targetChannel) &&
+                    (group.blocks.length > 0 ||
+                      group.actionLabel === "connected" ||
+                      group.actionLabel === "added");
+                  const groupLightboxItems = group.blocks.map((b) =>
+                    remoteBlockToDiscoveryItem(b, group)
+                  );
 
                   return (
                     <section
                       key={entry.key}
-                      aria-label={`Are.na activity by ${activity.actor.name}`}
-                      className="py-7 first:pt-0"
+                      aria-label={`Are.na activity by ${group.actor.name}`}
+                      className="px-[65px] py-[35px] max-[520px]:p-[15px]"
                     >
-                      <div className="mb-4 flex flex-wrap items-baseline justify-between gap-3">
-                        <p className="arena-wrap-anywhere min-w-0 text-sm leading-relaxed text-arena-fg-secondary">
+                      {/* Centered Are.na Activity Header */}
+                      <div className="mx-auto flex max-w-3xl flex-col items-center gap-[5px] text-center">
+                        <p className="arena-wrap-anywhere text-[1.5rem] leading-[1.25] text-arena-fg-secondary max-[520px]:text-[1.15rem]">
                           <Link
-                            href={`/bridge?q=${encodeURIComponent(`@${activity.actor.slug}`)}`}
-                            className="font-medium text-arena-fg hover:underline"
+                            href={actorHref}
+                            className="font-bold text-arena-fg hover:underline"
                           >
-                            {activity.actor.name}
+                            {group.actor.name}
                           </Link>{" "}
-                          {activity.actionLabel}{" "}
-                          {targetChannel ? (
-                            <Link
-                              href={`/bridge?q=${encodeURIComponent(
-                                targetChannel.arenaUrl
-                              )}`}
-                              className={cn(
-                                "font-medium hover:underline",
-                                VISIBILITY_TEXT[targetChannel.visibility]
-                              )}
-                            >
-                              {targetChannel.title}
-                            </Link>
-                          ) : activity.subjectLabel ? (
-                            <span className="font-medium text-arena-fg">
-                              {activity.subjectLabel}
-                            </span>
-                          ) : null}
+                          {isConnectionAction && targetChannel && targetChannelHref ? (
+                            <>
+                              {group.actionLabel === "added"
+                                ? "added"
+                                : "connected"}{" "}
+                              <span className="tabular-nums">
+                                {group.connectedCount}
+                              </span>{" "}
+                              {group.connectedCount === 1 ? "block" : "blocks"}{" "}
+                              to{" "}
+                              <Link
+                                href={targetChannelHref}
+                                className={cn(
+                                  "font-bold hover:underline",
+                                  VISIBILITY_TEXT[targetChannel.visibility]
+                                )}
+                              >
+                                {targetChannel.title}
+                              </Link>
+                            </>
+                          ) : (
+                            <>
+                              {group.actionLabel}{" "}
+                              {targetChannel && targetChannelHref ? (
+                                <Link
+                                  href={targetChannelHref}
+                                  className={cn(
+                                    "font-bold hover:underline",
+                                    VISIBILITY_TEXT[targetChannel.visibility]
+                                  )}
+                                >
+                                  {targetChannel.title}
+                                </Link>
+                              ) : group.subjectLabel ? (
+                                <span className="font-bold text-arena-fg">
+                                  {group.subjectLabel}
+                                </span>
+                              ) : null}
+                            </>
+                          )}
                         </p>
 
-                        <div className="flex shrink-0 items-center gap-3 text-xs text-arena-fg-muted">
-                          <span className="arena-mono-axis uppercase tracking-wider text-[10px] text-arena-fg-subtle">
-                            Are.na
+                        <p className="flex flex-wrap items-center justify-center gap-x-2 text-[0.78125rem] leading-[1.35] text-arena-fg-muted">
+                          <span>{formatFeedTimestamp(group.latestCreatedAt)}</span>
+                          <span aria-hidden="true" className="text-arena-fg-subtle">
+                            ·
                           </span>
-                          <span className="arena-mono-axis">
-                            {formatFeedTimestamp(activity.createdAt)}
-                          </span>
-                          {activity.arenaUrl && (
-                            <a
-                              href={activity.arenaUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1 hover:text-arena-fg hover:underline"
-                            >
-                              <span>Open</span>
-                              <ExternalLink
-                                className="h-3 w-3"
-                                aria-hidden="true"
-                              />
-                            </a>
-                          )}
-                        </div>
+                          <span>Are.na</span>
+                        </p>
                       </div>
 
-                      {activity.commentBody && (
-                        <p className="arena-wrap-anywhere mb-4 max-w-2xl whitespace-pre-wrap border-l-2 border-arena-border pl-3.5 text-sm leading-relaxed text-arena-fg-secondary">
-                          {activity.commentBody}
+                      {group.commentBody && (
+                        <p className="arena-wrap-anywhere mx-auto mt-4 max-w-xl whitespace-pre-wrap text-center text-sm leading-relaxed text-arena-fg-secondary">
+                          &ldquo;{group.commentBody}&rdquo;
                         </p>
                       )}
 
-                      {block && (
-                        <div className="relative flex max-w-2xl flex-col gap-4 rounded-[3px] border border-arena-border bg-arena-surface/50 p-3.5 sm:flex-row sm:items-center">
-                          <div className="flex h-28 w-28 shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-arena-border bg-arena-bg">
-                            {block.thumbnailUrl || block.previewImageUrl ? (
-                              // eslint-disable-next-line @next/next/no-img-element
-                              <img
-                                src={
-                                  block.thumbnailUrl ||
-                                  block.previewImageUrl ||
-                                  ""
-                                }
-                                alt={block.title || block.type}
-                                referrerPolicy="no-referrer"
-                                className="h-full w-full object-cover"
-                              />
-                            ) : (
-                              <span className="line-clamp-4 p-2 text-[11px] leading-snug text-arena-fg-muted">
-                                {block.contentMd || block.title || block.type}
-                              </span>
-                            )}
+                      {group.blocks.length > 0 && (
+                        <>
+                          <div
+                            aria-hidden="true"
+                            className="h-[35px] max-[520px]:h-[20px]"
+                          />
+
+                          {/* Centered 315px Flex-Wrap Square Card Grid */}
+                          <div className="flex flex-wrap justify-center gap-x-[15px] gap-y-[45px] max-[520px]:gap-y-[25px]">
+                            {group.blocks.map((block, blockIndex) => {
+                              const connectKey = `${group.id}:${block.arenaBlockId}`;
+                              return (
+                                <FeedArenaBlockCard
+                                  key={connectKey}
+                                  block={block}
+                                  fallbackAuthor={group.actor.name}
+                                  isConnectOpen={openConnectBlockKey === connectKey}
+                                  onToggleConnect={() =>
+                                    setOpenConnectBlockKey((prev) =>
+                                      prev === connectKey ? null : connectKey
+                                    )
+                                  }
+                                  onCloseConnect={() =>
+                                    setOpenConnectBlockKey(null)
+                                  }
+                                  onOpenLightbox={() =>
+                                    setActiveArenaLightbox({
+                                      items: groupLightboxItems,
+                                      index: blockIndex,
+                                    })
+                                  }
+                                  onJobQueued={handleJobQueued}
+                                />
+                              );
+                            })}
                           </div>
-
-                          <div className="min-w-0 flex-1 space-y-2">
-                            <div className="space-y-1">
-                              <p className="arena-wrap-anywhere text-sm font-medium text-arena-fg">
-                                {block.title || `Untitled ${block.type}`}
-                              </p>
-                              <p className="arena-mono-axis text-[11px] text-arena-fg-muted">
-                                {block.type} · #{block.arenaBlockId}
-                                {block.sourceUrl ? ` · ${block.sourceUrl}` : ""}
-                              </p>
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setOpenConnectBlockId(
-                                    isConnectOpen ? null : block.arenaBlockId
-                                  )
-                                }
-                                className="inline-flex cursor-pointer items-center gap-1 rounded-[3px] border border-arena-fg bg-arena-fg px-2.5 py-1 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90"
-                              >
-                                <span>Connect &rarr;</span>
-                              </button>
-                              <Link
-                                href={`/bridge?q=${encodeURIComponent(block.arenaUrl)}`}
-                                className="inline-flex items-center gap-1 rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
-                              >
-                                <span>Inspect in Bridge</span>
-                              </Link>
-                            </div>
-                          </div>
-
-                          {isConnectOpen && (
-                            <div className="absolute top-full left-0 z-40 mt-2">
-                              <BridgeConnectPopover
-                                arenaBlockId={block.arenaBlockId}
-                                blockTitle={block.title}
-                                open={isConnectOpen}
-                                onClose={() => setOpenConnectBlockId(null)}
-                                onJobQueued={handleJobQueued}
-                              />
-                            </div>
-                          )}
-                        </div>
+                        </>
                       )}
                     </section>
                   );
@@ -861,12 +1423,12 @@ export function HomeWorkspace() {
               effectiveSourceFilter !== "local" &&
               arenaHasMore &&
               arenaNextCursor && (
-                <div className="pt-2 text-center">
+                <div className="border-t border-arena-surface px-[65px] py-8 text-center max-[520px]:px-[15px]">
                   <button
                     type="button"
                     disabled={arenaFeedLoadingMore}
                     onClick={() => void handleLoadMoreArenaFeed()}
-                    className="cursor-pointer rounded-[3px] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
+                    className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
                   >
                     {arenaFeedLoadingMore
                       ? "Loading older Are.na activity..."
@@ -876,7 +1438,47 @@ export function HomeWorkspace() {
               )}
           </div>
         )}
+
+        {/* 78px bottom spacer on <= 520px so fixed bottom nav never covers last feed row */}
+        <div
+          aria-hidden="true"
+          className="h-[78px] min-[521px]:hidden"
+        />
       </main>
+
+      {/* Modal BlockLightbox for Are.na network feed blocks */}
+      {activeArenaLightboxItem && activeArenaLightbox && (
+        <BlockLightbox
+          blockId={null}
+          discoveryItem={activeArenaLightboxItem}
+          mode="modal"
+          onClose={() => setActiveArenaLightbox(null)}
+          onPrev={
+            activeArenaLightbox.index > 0
+              ? () =>
+                  setActiveArenaLightbox((prev) =>
+                    prev && prev.index > 0
+                      ? { ...prev, index: prev.index - 1 }
+                      : prev
+                  )
+              : undefined
+          }
+          onNext={
+            activeArenaLightbox.index < activeArenaLightbox.items.length - 1
+              ? () =>
+                  setActiveArenaLightbox((prev) =>
+                    prev && prev.index < prev.items.length - 1
+                      ? { ...prev, index: prev.index + 1 }
+                      : prev
+                  )
+              : undefined
+          }
+          onBlockChanged={loadWorkspace}
+          onDiscoveryPromoted={() => {
+            loadWorkspace();
+          }}
+        />
+      )}
 
       <NewChannelModal
         open={newChannelOpen}
