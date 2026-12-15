@@ -174,10 +174,13 @@ describe("Pass 22 — CI/CD Docker ABI Parity, Node 24 Actions, Worker Decouplin
     assert.match(dockerfile, /useradd --system --uid 1001 --gid nodejs nextjs/);
     assert.match(dockerfile, /CMD curl -fsS http:\/\/127\.0\.0\.1:3080\/api\/health >\/dev\/null \|\| exit 1/);
 
-    // Verify Stage 3 separates npm run build, migrate.cjs, and worker.cjs into distinct RUN layers
+    // Verify Stage 3 separates npm run build, migrate.cjs, and worker.mjs into distinct RUN layers
     assert.match(dockerfile, /^RUN npm run build$/m);
     assert.match(dockerfile, /^RUN mkdir -p \/app\/dist-runtime[\s\S]*migrate\.cjs$/m);
-    assert.match(dockerfile, /^RUN npx --no-install esbuild src\/worker\/index\.ts[\s\S]*worker\.cjs$/m);
+    assert.match(
+      dockerfile,
+      /^RUN npx --no-install esbuild src\/worker\/index\.ts[\s\S]*--format=esm[\s\S]*worker\.mjs$/m
+    );
 
     const pkg = JSON.parse(
       fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")

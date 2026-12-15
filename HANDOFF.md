@@ -482,4 +482,25 @@
 - **Production Build (`NODE_ENV=production npm run build`)**: `Compiled successfully in 35.6s`, `Generating static pages (24/24)` (exit code `0`).
 - **Unresolved Items**: None.
 
+---
 
+## 13. Pass 29 Update — Hotfix: BullMQ Worker Native ESM Bundle (`@aredotna/sdk`) & Public Asset Cleanup
+
+### Summary of Changes
+1. **Native Node 22 ESM BullMQ Worker Bundle (`docker/Dockerfile`)**:
+   - Switched Stage 3 (`builder`) `esbuild` compilation of `src/worker/index.ts` from CommonJS (`--format=cjs`, `/app/dist-runtime/worker.cjs`) to native ESM (`--format=esm`, `--packages=external`, `--target=node22`, `/app/dist-runtime/worker.mjs`) with a `node:module` `createRequire(import.meta.url)` banner shim so ESM-only `@aredotna/sdk@0.2.0` (`exports["."].import`) and CommonJS packages (`bullmq`, `ioredis`, `pg`, `sharp`, `drizzle-orm`) load together without `ERR_PACKAGE_PATH_NOT_EXPORTED`.
+   - Kept `migrate.cjs` unchanged and updated the Stage 3 header comment to reference `migrate.cjs & worker.mjs`.
+2. **Container Entrypoint Launch (`docker/entrypoint.sh`)**:
+   - Updated the BullMQ worker startup command from `node /app/dist-runtime/worker.cjs &` to `node /app/dist-runtime/worker.mjs &`.
+3. **Public Prompt Asset Cleanup (`public/assets/aistudio/`)**:
+   - Deleted all 26 pass prompt markdown files (`pass_*.md` / `Pass_*.md`, Pass 1 through Pass 29) from `public/assets/aistudio/` so Next.js no longer serves internal prompt files over HTTP, while leaving `.gitignore` unchanged and retaining existing image assets.
+4. **Regression Tests (`src/lib/pass22.test.ts`, `src/lib/pass29.test.ts`)**:
+   - Updated Stage 3 worker regex in `src/lib/pass22.test.ts` to assert `--format=esm` and `worker.mjs`.
+   - Added `src/lib/pass29.test.ts` (4 `node:test` cases) verifying Dockerfile ESM flags + `createRequire` banner, `entrypoint.sh` `worker.mjs` launch, real `esbuild` compilation + Node 22 ESM module loading of both `@aredotna/sdk` and the compiled `worker.mjs` (verifying `createArenaBridgeWorker` export and zero `require("@aredotna/sdk")`), and zero `pass_*.md` files remaining under `public/assets/aistudio/`.
+
+### Exact Verification Outputs (Pass 29)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **190 pass, 0 fail** across 26 files in `4.19s` (all 186 prior tests + 4 new tests in `src/lib/pass29.test.ts`, including live Node 22 ESM import of the esbuild-compiled `worker.mjs`).
+- **ESLint (`npm run lint` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
+- **Unresolved Items**: None.

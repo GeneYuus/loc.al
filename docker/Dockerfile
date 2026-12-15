@@ -30,7 +30,7 @@ RUN if [ -f package-lock.json ]; then npm ci --omit=dev; else npm install --omit
   && npm cache clean --force
 
 # -----------------------------------------------------------------------------
-# Stage 3: Build Next.js standalone server + compile migrate.cjs & worker.cjs
+# Stage 3: Build Next.js standalone server + compile migrate.cjs & worker.mjs
 # Separate RUN steps ensure BuildKit logs immediately pinpoint any failure.
 # -----------------------------------------------------------------------------
 FROM base AS builder
@@ -57,10 +57,11 @@ RUN npx --no-install esbuild src/worker/index.ts \
   --bundle \
   --platform=node \
   --target=node22 \
-  --format=cjs \
+  --format=esm \
   --packages=external \
   --tsconfig=tsconfig.json \
-  --outfile=/app/dist-runtime/worker.cjs
+  --banner:js="import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" \
+  --outfile=/app/dist-runtime/worker.mjs
 
 # -----------------------------------------------------------------------------
 # Stage 4: Minimal non-root production runner

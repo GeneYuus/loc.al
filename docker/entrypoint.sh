@@ -84,7 +84,7 @@ trap 'shutdown SIGHUP' HUP
 trap 'shutdown SIGQUIT' QUIT
 
 echo "[loc.al] Starting BullMQ worker (arena-bridge)..."
-node /app/dist-runtime/worker.cjs &
+node /app/dist-runtime/worker.mjs &
 WORKER_PID=$!
 
 echo "[loc.al] Starting Next.js standalone server on ${HOSTNAME}:${PORT}..."
