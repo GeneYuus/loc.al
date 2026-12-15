@@ -576,8 +576,9 @@ export function SettingsWorkspace() {
                 </div>
                 <p className="text-xs leading-relaxed text-arena-fg-muted">
                   Show the Liquid Glass vault overview (Pruned Files, Sync Bridge,
-                  and Offline View) every time you visit the home page. You can
-                  always open it manually from your profile menu or Offline View.
+                  and Offline View) once per browser session when you visit the
+                  home page. You can always open it manually from your profile
+                  menu or Offline View.
                 </p>
               </div>
 
@@ -621,13 +622,14 @@ export function SettingsWorkspace() {
                     )}
                   >
                     <motion.span
-                      layout
+                      initial={false}
+                      animate={{ x: showLandingSplash ? 16 : 0 }}
                       transition={IOS_SPRING_SNAPPY}
                       className={cn(
                         "block h-3.5 w-3.5 rounded-full shadow-sm",
                         showLandingSplash
-                          ? "ml-auto bg-arena-bg"
-                          : "mr-auto bg-arena-fg-muted"
+                          ? "bg-arena-bg"
+                          : "bg-arena-fg-muted"
                       )}
                     />
                   </span>

@@ -22,7 +22,7 @@ const nextConfig: NextConfig = {
   ...(isDockerBuild ? { output: 'standalone' as const } : {}),
   productionBrowserSourceMaps: false,
   experimental: {
-    optimizePackageImports: ['@aredotna/icons', 'lucide-react'],
+    optimizePackageImports: ['@aredotna/icons', 'lucide-react', 'motion'],
     webpackMemoryOptimizations: true,
     ...(isDockerBuild
       ? {}
@@ -35,6 +35,43 @@ const nextConfig: NextConfig = {
   },
   serverExternalPackages: ['bullmq', 'ioredis', '@valkey/valkey-glide', 'pg', 'sharp', 'yazl'],
   transpilePackages: ['@aredotna/tokens', '@aredotna/icons'],
+  async headers() {
+    const enforceFrameAncestors =
+      isDockerBuild && process.env.ALLOW_IFRAME_EMBED !== 'true';
+    const cspDirectives = [
+      "default-src 'self'",
+      "base-uri 'self'",
+      "object-src 'none'",
+      "img-src 'self' data: blob: https: http:",
+      "media-src 'self' data: blob: https: http:",
+      "font-src 'self' data:",
+      "style-src 'self' 'unsafe-inline'",
+      isDockerBuild
+        ? "script-src 'self' 'unsafe-inline'"
+        : "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+      "connect-src 'self' https: http: ws: wss:",
+      "frame-src 'self' https:",
+    ];
+    if (enforceFrameAncestors) {
+      cspDirectives.push("frame-ancestors 'self'");
+    }
+
+    return [
+      {
+        source: '/(.*)',
+        headers: [
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
+          { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+          {
+            key: 'Permissions-Policy',
+            value: 'camera=(), microphone=(), geolocation=(), interest-cohort=()',
+          },
+          { key: 'X-DNS-Prefetch-Control', value: 'off' },
+          { key: 'Content-Security-Policy', value: cspDirectives.join('; ') },
+        ],
+      },
+    ];
+  },
   webpack: (config, { dev }) => {
     // HMR is disabled in AI Studio via DISABLE_HMR env var.
     // Do not modify—file watching is disabled to prevent flickering during agent edits.

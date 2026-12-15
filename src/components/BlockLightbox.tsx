@@ -32,6 +32,7 @@ import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { ConnectPopover } from "@/components/ConnectPopover";
 import { MarkdownProse } from "@/components/MarkdownProse";
+import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import {
   fetchAndCacheBlockDetail,
   invalidateCachedBlockDetail,
@@ -418,15 +419,15 @@ export function BlockLightbox({
     setReloadTick((t) => t + 1);
   }, [blockId]);
 
-  // Lock background scroll while full-viewport modal is mounted
-  useEffect(() => {
-    if (mode !== "modal") return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = prevOverflow;
-    };
-  }, [mode]);
+  const lightboxRef = useRef<HTMLDivElement>(null);
+
+  // Reference-counted scroll lock, Tab focus trap, and focus restore while modal is mounted
+  useModalAccessibility({
+    containerRef: lightboxRef,
+    open: mode === "modal",
+    onClose,
+    closeOnEscape: false,
+  });
 
   const activeItemKey = `${blockId ?? ""}|${discoveryItem?.id ?? ""}`;
   const [prevItemKey, setPrevItemKey] = useState(activeItemKey);
@@ -1767,7 +1768,7 @@ export function BlockLightbox({
                       <div
                         role="menu"
                         aria-label="Block actions"
-                        className="absolute top-full left-0 z-40 mt-1.5 w-48 min-w-[176px] rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg py-1 shadow-[var(--arena-shadow-1)]"
+                        className="arena-liquid-glass-subtle absolute top-full left-0 z-[50] mt-1.5 w-48 min-w-[176px] overflow-hidden rounded-xl py-1"
                       >
                         {canEditBlock && (
                           <button
@@ -2274,9 +2275,10 @@ export function BlockLightbox({
           onClose?.();
         }
       }}
-      className="arena-liquid-glass-veil fixed inset-0 z-50 h-full w-full max-w-full overflow-hidden p-0 min-[521px]:p-4 sm:p-5 lg:p-6"
+      className="arena-scrim fixed inset-0 z-[70] h-full w-full max-w-full overflow-hidden p-0 min-[521px]:p-4 sm:p-5 lg:p-6"
     >
       <motion.div
+        ref={lightboxRef}
         variants={glassModalVariants}
         initial="hidden"
         animate="visible"

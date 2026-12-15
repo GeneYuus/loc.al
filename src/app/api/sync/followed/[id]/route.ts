@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { blocks, channels, connections, users } from "@/db/schema";
@@ -10,6 +10,7 @@ import {
   removeDemoFollowedChannelMirror,
   updateDemoFollowedChannelMirror,
 } from "@/lib/demo-store";
+import { reclaimUnreferencedMediaFiles } from "@/lib/storage";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -243,6 +244,8 @@ export async function DELETE(
 
     let removedOrphanBlocks = 0;
     let preservedCollectedBlocks = 0;
+    let removedMediaFiles = 0;
+    let freedBytes = 0;
 
     if (candidateBlockIds.length > 0) {
       // Find which candidate blocks still belong to at least one other channel
@@ -261,7 +264,8 @@ export async function DELETE(
       preservedCollectedBlocks = candidateBlockIds.length - unreferencedIds.length;
 
       if (unreferencedIds.length > 0) {
-        // Delete only external mirrored blocks not authored by the current user
+        // Delete ONLY local external mirrored blocks not authored by the current user
+        // (ZERO remote Are.na API calls — remote content belongs to the external user)
         const deleted = await db
           .delete(blocks)
           .where(
@@ -271,9 +275,70 @@ export async function DELETE(
               eq(blocks.origin, "arena_bridged")
             )
           )
-          .returning({ id: blocks.id });
+          .returning({
+            id: blocks.id,
+            localFilePath: blocks.localFilePath,
+            thumbFilePath: blocks.thumbFilePath,
+          });
         removedOrphanBlocks = deleted.length;
         preservedCollectedBlocks += unreferencedIds.length - deleted.length;
+
+        const candidatePaths = Array.from(
+          new Set(
+            deleted
+              .flatMap((row) => [row.localFilePath, row.thumbFilePath])
+              .filter((p): p is string => Boolean(p && p.trim()))
+          )
+        );
+
+        if (candidatePaths.length > 0) {
+          const [remainingBlockRefs, remainingAvatarRefs] = await Promise.all([
+            db
+              .select({
+                localFilePath: blocks.localFilePath,
+                thumbFilePath: blocks.thumbFilePath,
+              })
+              .from(blocks)
+              .where(
+                or(
+                  inArray(blocks.localFilePath, candidatePaths),
+                  inArray(blocks.thumbFilePath, candidatePaths)
+                )
+              ),
+            db
+              .select({ avatarPath: users.avatarPath })
+              .from(users)
+              .where(inArray(users.avatarPath, candidatePaths)),
+          ]);
+
+          const stillReferencedPaths = new Set<string>();
+          for (const ref of remainingBlockRefs) {
+            if (ref.localFilePath) {
+              stillReferencedPaths.add(
+                ref.localFilePath.replace(/\\/g, "/").replace(/^\/+/, "")
+              );
+            }
+            if (ref.thumbFilePath) {
+              stillReferencedPaths.add(
+                ref.thumbFilePath.replace(/\\/g, "/").replace(/^\/+/, "")
+              );
+            }
+          }
+          for (const ref of remainingAvatarRefs) {
+            if (ref.avatarPath) {
+              stillReferencedPaths.add(
+                ref.avatarPath.replace(/\\/g, "/").replace(/^\/+/, "")
+              );
+            }
+          }
+
+          const reclaimed = await reclaimUnreferencedMediaFiles({
+            candidatePaths,
+            stillReferencedPaths,
+          });
+          removedMediaFiles = reclaimed.removedFiles;
+          freedBytes = reclaimed.freedBytes;
+        }
       }
     }
 
@@ -282,6 +347,8 @@ export async function DELETE(
       removedChannelTitle: target.title,
       removedOrphanBlocks,
       preservedCollectedBlocks,
+      removedMediaFiles,
+      freedBytes,
     });
   } catch (error) {
     return apiErrorResponse(error);

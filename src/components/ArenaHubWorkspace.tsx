@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { AnimatePresence, motion } from "motion/react";
 import {
   AlertTriangle,
   Archive,
@@ -34,6 +35,7 @@ import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { MarkdownProse } from "@/components/MarkdownProse";
 import { PaginationBar } from "@/components/PaginationBar";
 import { TopBar } from "@/components/TopBar";
+import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import {
   AUTOPILOT_INTERVAL_OPTIONS,
   DEFAULT_PRUNE_INTERVAL_MINUTES,
@@ -42,6 +44,7 @@ import {
   type AutopilotIntervalMinutes,
 } from "@/lib/autopilot";
 import { isSafeHttpUrl } from "@/lib/media-url";
+import { backdropVariants, glassModalVariants } from "@/lib/motion";
 import { buildUrlWithParams, parsePageParam } from "@/lib/pagination";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
@@ -726,16 +729,19 @@ export function ArenaHubWorkspace() {
     return () => window.clearInterval(interval);
   }, [hasRunningJobs, fetchJobs]);
 
-  useEffect(() => {
-    if (!dryRunOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !pruneRunning) {
-        setDryRunOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [dryRunOpen, pruneRunning]);
+  const dryRunDialogRef = useRef<HTMLDivElement>(null);
+
+  const handleCloseDryRun = useCallback(() => {
+    if (!pruneRunning) {
+      setDryRunOpen(false);
+    }
+  }, [pruneRunning]);
+
+  useModalAccessibility({
+    containerRef: dryRunDialogRef,
+    open: dryRunOpen,
+    onClose: handleCloseDryRun,
+  });
 
   // --- Browse & Mirror URL-synced Inspect ---
   useEffect(() => {
@@ -1189,6 +1195,8 @@ export function ArenaHubWorkspace() {
         removedChannelTitle?: string;
         removedOrphanBlocks?: number;
         preservedCollectedBlocks?: number;
+        removedMediaFiles?: number;
+        freedBytes?: number;
         error?: string;
       };
       if (!res.ok) {
@@ -1196,8 +1204,12 @@ export function ArenaHubWorkspace() {
         return;
       }
       setConfirmRemoveFollowedId(null);
+      const freedLabel =
+        data.freedBytes && data.freedBytes > 0
+          ? `, ${(data.freedBytes / (1024 * 1024)).toFixed(data.freedBytes >= 1024 * 1024 ? 1 : 2)} MB local media freed`
+          : "";
       setActionNotice(
-        `Removed mirror “${data.removedChannelTitle || "channel"}” (${data.removedOrphanBlocks ?? 0} uncollected blocks cleared; ${data.preservedCollectedBlocks ?? 0} blocks in your channels preserved).`
+        `Removed local mirror “${data.removedChannelTitle || "channel"}” (${data.removedOrphanBlocks ?? 0} uncollected blocks cleared${freedLabel}; ${data.preservedCollectedBlocks ?? 0} blocks in your channels preserved; Are.na untouched).`
       );
       await fetchSyncStatus();
     } catch {
@@ -1896,43 +1908,64 @@ export function ArenaHubWorkspace() {
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    aria-label="Channel mirror sync mode"
-                    value={mirrorSyncMode}
-                    onChange={(e) =>
-                      setMirrorSyncMode(
-                        e.target.value as "pull_mirror" | "bidirectional"
-                      )
-                    }
-                    className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg"
-                  >
-                    <option value="pull_mirror">Pull Mirror</option>
-                    <option value="bidirectional">Bidirectional</option>
-                  </select>
-                  <button
-                    type="button"
-                    disabled={syncingChannel}
-                    onClick={() =>
-                      void handleMirrorEntireChannel(inspectResult.channel!)
-                    }
-                    className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3.5 py-1.5 text-xs font-medium text-arena-bg disabled:opacity-50"
-                  >
-                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>
-                      {syncingChannel ? "Queueing…" : "Mirror Channel"}
-                    </span>
-                  </button>
-                  <a
-                    href={inspectResult.channel.arenaUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border px-2.5 py-1.5 text-xs text-arena-fg-muted hover:border-arena-border-strong hover:text-arena-fg"
-                  >
-                    <span>Are.na</span>
-                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                  </a>
-                </div>
+                {(() => {
+                  const ch = inspectResult.channel!;
+                  const myArenaId = status?.credential?.arenaUserId ?? null;
+                  const myArenaHandle =
+                    status?.credential?.arenaUsername?.trim().toLowerCase() ?? null;
+                  const isOwnInspectChannel =
+                    (myArenaId !== null &&
+                      ch.ownerArenaUserId !== null &&
+                      ch.ownerArenaUserId !== undefined &&
+                      ch.ownerArenaUserId === myArenaId) ||
+                    (myArenaHandle !== null &&
+                      Boolean(ch.ownerSlug) &&
+                      ch.ownerSlug!.trim().toLowerCase() === myArenaHandle);
+
+                  return (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {isOwnInspectChannel ? (
+                        <select
+                          aria-label="Channel mirror sync mode"
+                          value={mirrorSyncMode}
+                          onChange={(e) =>
+                            setMirrorSyncMode(
+                              e.target.value as "pull_mirror" | "bidirectional"
+                            )
+                          }
+                          className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg"
+                        >
+                          <option value="pull_mirror">Pull Mirror</option>
+                          <option value="bidirectional">Bidirectional</option>
+                        </select>
+                      ) : (
+                        <span className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-2.5 py-1.5 text-[11px] text-arena-fg-secondary">
+                          Pull Mirror · External owner · 0 quota impact
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        disabled={syncingChannel}
+                        onClick={() => void handleMirrorEntireChannel(ch)}
+                        className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3.5 py-1.5 text-xs font-medium text-arena-bg disabled:opacity-50"
+                      >
+                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>
+                          {syncingChannel ? "Queueing…" : "Mirror Channel"}
+                        </span>
+                      </button>
+                      <a
+                        href={ch.arenaUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border px-2.5 py-1.5 text-xs text-arena-fg-muted hover:border-arena-border-strong hover:text-arena-fg"
+                      >
+                        <span>Are.na</span>
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      </a>
+                    </div>
+                  );
+                })()}
               </section>
             )}
 
@@ -2827,7 +2860,7 @@ export function ArenaHubWorkspace() {
                                   {confirmingRemove ? (
                                     <span className="inline-flex items-center gap-2">
                                       <span className="text-[11px] text-arena-fg-muted">
-                                        Keep collected blocks?
+                                        Local disk only · Are.na untouched
                                       </span>
                                       <button
                                         type="button"
@@ -2837,7 +2870,7 @@ export function ArenaHubWorkspace() {
                                         }
                                         className="cursor-pointer font-medium text-arena-private-fg hover:underline disabled:opacity-50"
                                       >
-                                        {busy ? "Removing…" : "Remove"}
+                                        {busy ? "Removing…" : "Remove local"}
                                       </button>
                                       <button
                                         type="button"
@@ -3291,19 +3324,32 @@ export function ArenaHubWorkspace() {
       </main>
 
       {/* Dry-Run Preview & Confirmed Prune Modal */}
+      <AnimatePresence>
       {dryRunOpen && (
-        <div
+        <motion.div
+          key="dry-run-prune-modal"
           role="dialog"
           aria-modal="true"
           aria-label="Online prune dry-run preview"
-          className="arena-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
+          variants={backdropVariants}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+          className="arena-modal-backdrop fixed inset-0 z-[60] flex items-center justify-center p-4"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget && !pruneRunning) {
               setDryRunOpen(false);
             }
           }}
         >
-          <div className="max-h-[85dvh] w-full max-w-xl overflow-y-auto border border-arena-border-strong bg-arena-bg text-arena-fg shadow-[var(--arena-shadow-1)]">
+          <motion.div
+            ref={dryRunDialogRef}
+            variants={glassModalVariants}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            className="arena-liquid-glass max-h-[85dvh] w-full max-w-xl overflow-y-auto rounded-2xl text-arena-fg"
+          >
             <div className="flex items-center justify-between border-b border-arena-border px-5 py-3.5">
               <h2 className="text-sm font-medium text-arena-fg">
                 Auto-Prune Dry-Run Preview
@@ -3380,9 +3426,10 @@ export function ArenaHubWorkspace() {
                 </>
               ) : null}
             </div>
-          </div>
-        </div>
+          </motion.div>
+        </motion.div>
       )}
+      </AnimatePresence>
     </div>
   );
 }

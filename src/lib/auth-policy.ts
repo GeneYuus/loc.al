@@ -1,6 +1,25 @@
+import type { UserPreferencesSummary } from "@/lib/types";
+
 export const SESSION_COOKIE_NAME = "loc_al_session";
 export const LEGACY_SESSION_COOKIE_NAME = "localna_session";
 export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
+
+export const DEFAULT_USER_PREFERENCES: UserPreferencesSummary = {
+  theme: "system",
+  defaultChannelView: "grid",
+  gridDensity: "comfortable",
+  showLandingSplash: true,
+  autoPruneEnabled: false,
+  onlineBlockCap: 200,
+  pruneHighWater: 185,
+  pruneLowWater: 160,
+  syncIntervalMinutes: 15,
+  pruneIntervalMinutes: 15,
+  autoSyncNewChannels: false,
+  discoveryHalfLifeDays: 14,
+  discoveryCacheMaxGb: 10,
+  minifluxEnabled: false,
+};
 
 export interface SessionCookieOptions {
   httpOnly: boolean;
@@ -86,6 +105,9 @@ export function buildSessionCookieOptions(
 /**
  * Validates that cookie-authenticated state-changing requests originate from the same
  * host as loc.al (defends against CSRF when `SameSite=None` is used over HTTPS).
+ * Fails closed when `Origin`, `Sec-Fetch-Site`, and `Referer` are all omitted, and
+ * ignores client-supplied `X-Forwarded-Host` unless `TRUST_PROXY_HEADERS=true` or
+ * it matches the configured `APP_URL`/`BASE_URL` host.
  */
 export function isAllowedCookieOrigin(request: {
   headers: Headers;
@@ -99,8 +121,16 @@ export function isAllowedCookieOrigin(request: {
   const urlHost = extractHost(request.url);
   const appHost = extractHost(process.env.APP_URL);
   const baseHost = extractHost(process.env.BASE_URL);
+  const trustProxyHeaders = process.env.TRUST_PROXY_HEADERS === "true";
 
-  if (forwardedHost) allowedHosts.add(forwardedHost);
+  if (
+    forwardedHost &&
+    (trustProxyHeaders ||
+      forwardedHost === appHost ||
+      forwardedHost === baseHost)
+  ) {
+    allowedHosts.add(forwardedHost);
+  }
   if (host) allowedHosts.add(host);
   if (urlHost) allowedHosts.add(urlHost);
   if (appHost) allowedHosts.add(appHost);
@@ -114,7 +144,7 @@ export function isAllowedCookieOrigin(request: {
 
   const secFetchSite =
     request.headers.get("sec-fetch-site")?.trim().toLowerCase() || null;
-  if (secFetchSite && secFetchSite === "cross-site") {
+  if (secFetchSite === "cross-site") {
     return false;
   }
 
@@ -124,7 +154,11 @@ export function isAllowedCookieOrigin(request: {
     return Boolean(refererHost && allowedHosts.has(refererHost));
   }
 
-  return true;
+  if (secFetchSite === "same-origin") {
+    return true;
+  }
+
+  return false;
 }
 
 export function isPublicRegistrationOpen(

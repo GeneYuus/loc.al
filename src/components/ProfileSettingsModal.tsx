@@ -1,9 +1,12 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { AnimatePresence, motion } from "motion/react";
 import { ArrowRight, Moon, Sun, User, X } from "lucide-react";
+import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import { useTheme } from "@/hooks/use-theme";
+import { backdropVariants, glassModalVariants } from "@/lib/motion";
 import type { UserSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -25,6 +28,13 @@ export function ProfileSettingsModal({
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useModalAccessibility({
+    containerRef: dialogRef,
+    open,
+    onClose,
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -61,19 +71,6 @@ export function ProfileSettingsModal({
     };
   }, [open]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
-
-  if (!open) return null;
-
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     setSaving(true);
@@ -107,16 +104,30 @@ export function ProfileSettingsModal({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="profile-settings-heading"
-      className="arena-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg text-arena-fg shadow-[var(--arena-shadow-1)]">
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          key="profile-settings-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="profile-settings-heading"
+          variants={backdropVariants}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+          className="arena-modal-backdrop fixed inset-0 z-[60] flex items-center justify-center p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) onClose();
+          }}
+        >
+          <motion.div
+            ref={dialogRef}
+            variants={glassModalVariants}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            className="arena-liquid-glass max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl text-arena-fg"
+          >
         <div className="flex items-center justify-between border-b border-arena-border px-5 py-4">
           <div className="flex items-center gap-2">
             <User className="h-4 w-4 text-arena-fg-muted" aria-hidden="true" />
@@ -272,7 +283,9 @@ export function ProfileSettingsModal({
             </div>
           </div>
         </div>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

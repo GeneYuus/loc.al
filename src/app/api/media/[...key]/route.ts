@@ -1,9 +1,18 @@
 import { createReadStream, promises as fs } from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { eq, inArray, or } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
+import { db } from "@/db";
+import { blocks, channels, connections } from "@/db/schema";
+import { getOptionalSession } from "@/lib/auth";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { ensureDemoStoreLoaded } from "@/lib/demo-store";
+import {
+  buildMediaResponseHeaders,
+  evaluateMediaAccessPolicy,
+  type MediaReferenceRecord,
+} from "@/lib/media-access";
 import { resolveMediaPath } from "@/lib/storage";
 
 export const runtime = "nodejs";
@@ -21,6 +30,8 @@ const MIME_BY_EXT: Record<string, string> = {
   ".mp3": "audio/mpeg",
   ".txt": "text/plain; charset=utf-8",
   ".md": "text/markdown; charset=utf-8",
+  ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
 };
 
 function validateSegments(segments: string[]): string | null {
@@ -48,11 +59,51 @@ function buildEtag(filename: string, size: number, mtimeMs: number): string {
   return `"${size.toString(16)}-${Math.floor(mtimeMs).toString(16)}"`;
 }
 
+async function resolveProductionMediaAccess(
+  request: NextRequest,
+  relativeKey: string
+): Promise<{ allowed: boolean; isPrivateOnly: boolean }> {
+  const normalizedKey = relativeKey.replace(/^\/+/, "");
+  const keyCandidates = [normalizedKey, `/${normalizedKey}`];
+
+  const rows = await db
+    .select({
+      blockAuthorId: blocks.authorId,
+      channelVisibility: channels.visibility,
+      channelOwnerId: channels.ownerId,
+    })
+    .from(blocks)
+    .leftJoin(connections, eq(connections.blockId, blocks.id))
+    .leftJoin(channels, eq(channels.id, connections.channelId))
+    .where(
+      or(
+        inArray(blocks.localFilePath, keyCandidates),
+        inArray(blocks.thumbFilePath, keyCandidates)
+      )
+    );
+
+  const references: MediaReferenceRecord[] = rows.map((row) => ({
+    blockAuthorId: row.blockAuthorId,
+    channelVisibility: row.channelVisibility ?? null,
+    channelOwnerId: row.channelOwnerId ?? null,
+  }));
+
+  // Fast path: if open/closed or unlinked, skip session DB lookup
+  const guestDecision = evaluateMediaAccessPolicy(references, null);
+  if (guestDecision.allowed) {
+    return guestDecision;
+  }
+
+  const session = await getOptionalSession(request);
+  return evaluateMediaAccessPolicy(references, session?.user.id ?? null);
+}
+
 export async function GET(
   request: NextRequest,
   context: { params: Promise<{ key: string[] }> }
 ) {
-  if (isDemoModeEnabled()) {
+  const demoMode = isDemoModeEnabled();
+  if (demoMode) {
     await ensureDemoStoreLoaded();
   }
 
@@ -70,6 +121,20 @@ export async function GET(
     return NextResponse.json({ error: "Invalid media path." }, { status: 400 });
   }
 
+  let isPrivateOnly = false;
+  if (!demoMode) {
+    try {
+      const access = await resolveProductionMediaAccess(request, relativeKey);
+      if (!access.allowed) {
+        return NextResponse.json({ error: "Media not found." }, { status: 404 });
+      }
+      isPrivateOnly = access.isPrivateOnly;
+    } catch {
+      // Fail closed if DB visibility cannot be verified for a non-demo request
+      return NextResponse.json({ error: "Media not found." }, { status: 404 });
+    }
+  }
+
   let stat;
   try {
     stat = await fs.stat(absolutePath);
@@ -85,18 +150,12 @@ export async function GET(
   const filename = path.basename(absolutePath);
   const etag = buildEtag(filename, stat.size, stat.mtimeMs);
 
-  const baseHeaders: Record<string, string> = {
-    "Content-Type": contentType,
-    ETag: etag,
-    "Cache-Control": "public, max-age=31536000, immutable",
-    "Accept-Ranges": "bytes",
-    "X-Content-Type-Options": "nosniff",
-  };
-
-  if (ext === ".svg") {
-    baseHeaders["Content-Security-Policy"] =
-      "default-src 'none'; style-src 'unsafe-inline'; sandbox";
-  }
+  const baseHeaders = buildMediaResponseHeaders({
+    contentType,
+    etag,
+    ext,
+    isPrivateOnly,
+  });
 
   const ifNoneMatch = request.headers.get("if-none-match");
   if (ifNoneMatch && ifNoneMatch.trim() === etag) {

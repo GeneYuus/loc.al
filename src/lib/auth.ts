@@ -11,7 +11,7 @@ import {
   users,
   type User,
 } from "@/db/schema";
-import { ensureDbAndOwner } from "@/lib/api-helpers";
+import { ensureDbAndOwner } from "@/lib/db-bootstrap";
 import {
   resolveArenaTokenForUser,
   type ResolvedArenaToken,
@@ -29,6 +29,7 @@ import {
   canMutateOwnedResource,
   canViewChannel,
   computeBlockOwnershipAndCapabilities,
+  DEFAULT_USER_PREFERENCES,
   isAllowedCookieOrigin,
   isHttpsRequest,
   isPublicRegistrationOpen,
@@ -50,6 +51,7 @@ export {
   canMutateOwnedResource,
   canViewChannel,
   computeBlockOwnershipAndCapabilities,
+  DEFAULT_USER_PREFERENCES,
   isAllowedCookieOrigin,
   isHttpsRequest,
   isPublicRegistrationOpen,
@@ -59,23 +61,6 @@ export {
   SESSION_TTL_SECONDS,
   type ResolvedArenaToken,
   type SessionCookieOptions,
-};
-
-export const DEFAULT_USER_PREFERENCES: UserPreferencesSummary = {
-  theme: "system",
-  defaultChannelView: "grid",
-  gridDensity: "comfortable",
-  showLandingSplash: true,
-  autoPruneEnabled: false,
-  onlineBlockCap: 200,
-  pruneHighWater: 185,
-  pruneLowWater: 160,
-  syncIntervalMinutes: 15,
-  pruneIntervalMinutes: 15,
-  autoSyncNewChannels: false,
-  discoveryHalfLifeDays: 14,
-  discoveryCacheMaxGb: 10,
-  minifluxEnabled: false,
 };
 
 export interface SessionContext {

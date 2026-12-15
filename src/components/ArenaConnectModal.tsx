@@ -1,9 +1,12 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import Link from "next/link";
+import { AnimatePresence, motion } from "motion/react";
 import { ArrowRight, Check, ExternalLink, RefreshCw, Unlink, X } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
+import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
+import { backdropVariants, glassModalVariants } from "@/lib/motion";
 import type { ArenaConnectionSummary, SyncRunSummary } from "@/lib/types";
 
 export interface ArenaConnectModalProps {
@@ -23,24 +26,18 @@ export function ArenaConnectModal({
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open, onClose]);
-
-  if (!open) return null;
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   const isBusy = phase !== "idle";
+  const handleClose = useCallback(() => {
+    if (!isBusy) onClose();
+  }, [isBusy, onClose]);
+
+  useModalAccessibility({
+    containerRef: dialogRef,
+    open,
+    onClose: handleClose,
+  });
 
   const runLivePullSync = async (): Promise<boolean> => {
     setPhase("syncing");
@@ -151,16 +148,30 @@ export function ArenaConnectModal({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="arena-connect-modal-title"
-      className="arena-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !isBusy) onClose();
-      }}
-    >
-      <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg text-arena-fg shadow-[var(--arena-shadow-1)]">
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          key="arena-connect-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="arena-connect-modal-title"
+          variants={backdropVariants}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+          className="arena-modal-backdrop fixed inset-0 z-[60] flex items-center justify-center p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !isBusy) onClose();
+          }}
+        >
+          <motion.div
+            ref={dialogRef}
+            variants={glassModalVariants}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            className="arena-liquid-glass max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl text-arena-fg"
+          >
         <div className="flex items-center justify-between gap-4 border-b border-arena-border px-5 py-4">
           <h2
             id="arena-connect-modal-title"
@@ -315,7 +326,9 @@ export function ArenaConnectModal({
             </p>
           )}
         </div>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

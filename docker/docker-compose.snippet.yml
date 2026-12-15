@@ -94,7 +94,7 @@ services:
     volumes:
       - D:/Jellyserve/loc.al/media:/data/media
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3080/api/health || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3080/api/health >/dev/null || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3

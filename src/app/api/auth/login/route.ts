@@ -12,6 +12,12 @@ import {
   serializeUserSummary,
   setSessionCookie,
 } from "@/lib/auth";
+import {
+  checkLoginRateLimit,
+  clearLoginRateLimit,
+  extractClientIp,
+  recordLoginFailure,
+} from "@/lib/auth-ratelimit";
 import { verifyPassword } from "@/lib/crypto";
 import type { ArenaConnectionSummary, UserPreferencesSummary } from "@/lib/types";
 
@@ -44,6 +50,23 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const clientIp = extractClientIp(request);
+    const rateLimit = await checkLoginRateLimit(clientIp, rawUsername);
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        {
+          error:
+            "Too many failed login attempts. Please wait before trying again.",
+        },
+        {
+          status: 429,
+          headers: {
+            "Retry-After": String(rateLimit.retryAfterSeconds),
+          },
+        }
+      );
+    }
+
     await ensureDbAndOwner();
 
     const [foundUser] = await db
@@ -53,6 +76,7 @@ export async function POST(request: NextRequest) {
       .limit(1);
 
     if (!foundUser || !foundUser.passwordHash) {
+      await recordLoginFailure(clientIp, rawUsername);
       return NextResponse.json(
         { error: "Invalid username or password." },
         { status: 401 }
@@ -61,11 +85,14 @@ export async function POST(request: NextRequest) {
 
     const valid = await verifyPassword(password, foundUser.passwordHash);
     if (!valid) {
+      await recordLoginFailure(clientIp, rawUsername);
       return NextResponse.json(
         { error: "Invalid username or password." },
         { status: 401 }
       );
     }
+
+    await clearLoginRateLimit(clientIp, rawUsername);
 
     const now = new Date();
     const [updatedUser] = await db

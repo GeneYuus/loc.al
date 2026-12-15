@@ -1,9 +1,9 @@
 import type { Transition, Variants } from "motion/react";
 
 /**
- * Snappy iOS spring physics with crisp, zero-bounce settle.
- * Strictly animates compositor properties (transform & opacity)
- * so overlays, drawers, lightboxes, and nav slides feel fluid and tactile.
+ * Adaptive display-refresh-rate spring physics with crisp, zero-bounce settle.
+ * Strictly animates GPU compositor properties (transform & opacity) synchronized
+ * to native vsync (60Hz / 120Hz ProMotion / 144Hz+ — never frame-capped).
  */
 export const IOS_SPRING_SNAPPY: Transition = {
   type: "spring",
@@ -65,6 +65,22 @@ export const glassPopoverVariants: Variants = {
     opacity: 0,
     scale: 0.97,
     y: -4,
+    transition: { duration: 0.12, ease: [0.16, 1, 0.3, 1] },
+  },
+};
+
+export const glassPopoverUpVariants: Variants = {
+  hidden: { opacity: 0, scale: 0.96, y: 8 },
+  visible: {
+    opacity: 1,
+    scale: 1,
+    y: 0,
+    transition: IOS_SPRING_SNAPPY,
+  },
+  exit: {
+    opacity: 0,
+    scale: 0.97,
+    y: 6,
     transition: { duration: 0.12, ease: [0.16, 1, 0.3, 1] },
   },
 };

@@ -5,17 +5,21 @@ export const OFFLINE_VIEWS = ["all", "channels", "blocks", "pruned"] as const;
 export type OfflineViewTab = (typeof OFFLINE_VIEWS)[number];
 
 export const GUEST_SHOW_LANDING_SPLASH_KEY = "loc-al-show-landing-splash";
+export const SESSION_SPLASH_SEEN_KEY = "loc-al-splash-seen";
 
 /**
  * Determine whether the Liquid Glass database splash screen should open
- * automatically on a home page visit based on the active account preference.
+ * automatically on a home page visit based on the active account preference
+ * and whether the splash was already shown in the current browser session.
  */
 export function shouldAutoOpenLandingSplash(params: {
   pathname: string;
   search: string;
   showLandingSplash: boolean;
+  seenThisSession?: boolean;
 }): boolean {
   if (!params.showLandingSplash) return false;
+  if (params.seenThisSession) return false;
   if (params.pathname !== "/") return false;
   if (params.search.trim().length > 1) return false;
   return true;

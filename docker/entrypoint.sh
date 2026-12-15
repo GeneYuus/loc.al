@@ -20,6 +20,23 @@ if [ ! -w "${MEDIA_ROOT}" ]; then
   echo "[loc.al] Warning: MEDIA_ROOT (${MEDIA_ROOT}) is not writable by uid $(id -u)." >&2
 fi
 
+# Startup secret hygiene check (warns loudly without breaking existing installs)
+if [ -z "${SESSION_ENCRYPTION_KEY:-}" ]; then
+  echo "[loc.al][SECURITY WARNING] SESSION_ENCRYPTION_KEY is unset. Generate a 32-byte hex key in your .env file to protect per-user Are.na credentials." >&2
+fi
+EFFECTIVE_DB_PASS="${LOC_AL_DB_PASSWORD:-${ARENA_DB_PASSWORD:-${PGPASSWORD:-}}}"
+case "${EFFECTIVE_DB_PASS}" in
+  *change_me_*)
+    echo "[loc.al][SECURITY WARNING] Database password still contains a 'change_me_' placeholder. Replace LOC_AL_DB_PASSWORD with a strong random secret." >&2
+    ;;
+esac
+EFFECTIVE_API_KEY="${LOCAL_API_KEY:-${LOCAL_NA_API_KEY:-}}"
+case "${EFFECTIVE_API_KEY}" in
+  *change_me_*)
+    echo "[loc.al][SECURITY WARNING] LOCAL_API_KEY still contains a 'change_me_' placeholder and will be rejected in production. Set a strong random secret." >&2
+    ;;
+esac
+
 echo "[loc.al] Running idempotent PostgreSQL 17 startup migration..."
 MIGRATE_ATTEMPTS=0
 MAX_MIGRATE_ATTEMPTS=15

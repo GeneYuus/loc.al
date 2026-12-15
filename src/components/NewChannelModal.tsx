@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { X } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
+import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import { backdropVariants, glassModalVariants } from "@/lib/motion";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type { ChannelSummary } from "@/lib/types";
@@ -55,15 +56,13 @@ export function NewChannelModal({
   const [visibility, setVisibility] = useState<ChannelVisibility>("closed");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  useModalAccessibility({
+    containerRef: dialogRef,
+    open,
+    onClose,
+  });
 
   // Modal visibility is handled by AnimatePresence below for smooth spring exits
 
@@ -122,12 +121,13 @@ export function NewChannelModal({
           initial="hidden"
           animate="visible"
           exit="exit"
-          className="arena-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
+          className="arena-modal-backdrop fixed inset-0 z-[60] flex items-center justify-center p-4"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) onClose();
           }}
         >
           <motion.div
+            ref={dialogRef}
             variants={glassModalVariants}
             initial="hidden"
             animate="visible"

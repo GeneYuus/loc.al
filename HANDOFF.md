@@ -276,3 +276,97 @@
 - **Production Build (`compile_applet`)**: `Build succeeded - the applet is compiled`.
 - **ESLint (`lint_applet` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
 - **Unresolved Items**: None.
+
+---
+
+## 6. Pass 22 Update — CI/CD Docker ABI Parity, Node.js 24 Actions, Worker Decoupling & Jellyserve PowerShell Hardening
+
+### Summary of Changes
+1. **Docker Buildx glibc ABI Parity & Deterministic `esbuild` (`docker/Dockerfile`, `package.json`, `package-lock.json`)**:
+   - Switched `docker/Dockerfile` base image from `node:22-alpine` (musl) to `node:22-bookworm-slim` (glibc) so `npm ci` matches `package-lock.json` native prebuilds (`@next/swc`, `@tailwindcss/oxide`, `lightningcss`, `sharp`/`libvips`) 1:1.
+   - Replaced `apk` with `apt-get install -y --no-install-recommends ca-certificates curl libvips42`, switched non-root user creation to `groupadd`/`useradd` (`nextjs`, UID/GID `1001`), updated `HEALTHCHECK` (and Compose snippet / installer healthchecks) to `curl -fsS http://127.0.0.1:3080/api/health >/dev/null || exit 1`, and separated Stage 3 `RUN` layers (`npm run build`, `migrate.cjs`, `worker.cjs`) for immediate BuildKit failure isolation.
+   - Explicitly pinned `esbuild` (`0.25.12`) in `package.json` `devDependencies` and `package-lock.json` so `npx --no-install esbuild` never depends on transitive resolution.
+2. **GitHub Actions Node.js 24-Native Upgrade (`.github/workflows/docker-publish.yml`)**:
+   - Upgraded all five actions to Node.js 24-native majors: `actions/checkout@v6`, `docker/setup-buildx-action@v4`, `docker/login-action@v4`, `docker/metadata-action@v6`, and `docker/build-push-action@v7`, while preserving `permissions`, `platforms: linux/amd64`, `NODE_BUILD_HEAP_MB=4096`, and GHA BuildKit caching.
+3. **Zero-`next/*` Worker & Migration Graph + `motion` Optimization**:
+   - Added framework-free `src/lib/db-bootstrap.ts` (`ensureDbAndOwner`, `slugifyTitle`, `isValidUuid`), re-exported from `src/lib/api-helpers.ts`, and moved `DEFAULT_USER_PREFERENCES` into framework-free `src/lib/auth-policy.ts` (re-exported from `src/lib/auth.ts`).
+   - Updated `src/lib/arena-bridge-core.ts`, `src/lib/sync-engine.ts`, `src/lib/ownership-repair.ts`, `src/lib/demo-store.ts`, and `src/lib/auth.ts` so both `src/worker/index.ts` and `src/db/migrate.ts` have **zero** transitive imports of `next/*` or `server-only`.
+   - Restored `'motion'` in `next.config.ts` `experimental.optimizePackageImports` (`['@aredotna/icons', 'lucide-react', 'motion']`).
+4. **Windows PowerShell 5.1 ASCII Fix & Jellyserve Invariants (`docker/install-jellyserve.ps1`, `docker/docker-compose.snippet.yml`)**:
+   - Replaced all 8 BOM-less UTF-8 em-dashes (`—`) in `docker/install-jellyserve.ps1` with pure ASCII `-` (zero bytes `> 0x7F` across both `install-jellyserve.ps1` and `update-jellyserve.ps1`).
+   - Added optional `-UseNamedPostgresVolume` switch (`loc_al_postgres:/var/lib/postgresql/data` + idempotent top-level `volumes:` declaration) as a clean 1-flag fallback for Docker Desktop WSL2 NTFS permission issues.
+   - Preserved all Jellyserve target invariants (`media-server`, `100.78.162.22`, forward-slash mounts, `dev.quenary.tugtainer.protected: "true"` on all 3 services, port `0.0.0.0:3080:3080`, `MINIFLUX_URL`, `TZ=America/New_York`, and admin-gated `"loc.al 3080"` firewall rule).
+5. **Regression Tests (`src/lib/pass22.test.ts`)**:
+   - Added 6 `node:test` invariant checks covering transitive worker/migration imports, `db-bootstrap` exports, pure-ASCII PowerShell byte validation, Node 24 workflow action majors, Bookworm Slim Dockerfile + `esbuild` pin + `motion` optimization, and Jellyserve Compose snippet invariants.
+
+### Exact Verification Outputs (Pass 22)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **142 pass, 0 fail** across 19 files in `1096.00ms` (including all 6 new tests in `src/lib/pass22.test.ts`).
+- **Standalone Runtime Bundles (`npx --no-install esbuild`)**: `migrate.cjs` (`40.7kb`, `10ms`) and `worker.cjs` (`335.0kb`, `48ms`) compiled cleanly with zero `next/*` or `server-only` `require()` calls.
+- **ESLint (`npm run lint` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`npm run build` / `node scripts/run-next-build.mjs`)**: `Build succeeded - the applet is compiled`.
+- **Unresolved Items**: None.
+
+---
+
+## 7. Pass 23 Update — Security Hardening: CSRF Origin Enforcement, Global HTTP Headers, Private Media Isolation & Auth Rate Limiting
+
+### Summary of Changes
+1. **Cookie-Mutation Origin Enforcement & Strict Sync Ownership**:
+   - Enforced `isAllowedCookieOrigin(request)` (HTTP `403 { error: "Cross-origin cookie mutation blocked." }`) on `src/app/api/sync/trigger/route.ts` and `src/app/api/sync/resolve/route.ts` so 100% of `POST`/`PATCH`/`PUT`/`DELETE` routes under `src/app/api/` enforce either `requireWriteActor` or `isAllowedCookieOrigin`.
+   - Replaced `canEditOwnedResource` with strict `canMutateOwnedResource` in `src/app/api/sync/resolve/route.ts` so admins cannot mutate external mirrored Are.na items.
+   - Hardened `isAllowedCookieOrigin` (`src/lib/auth-policy.ts`) and `collectAllowedHosts` (`src/lib/local-api-auth.ts`) to fail closed when `Origin`, `Sec-Fetch-Site`, and `Referer` are all omitted, and to ignore client-supplied `X-Forwarded-Host` unless `TRUST_PROXY_HEADERS=true` or matching `APP_URL`/`BASE_URL`.
+2. **Fail-Closed API Key Verification & Container Secret Hygiene**:
+   - Updated `verifyLocalApiKey` (`src/lib/local-api-auth.ts`) to always return `false` for empty/whitespace configured keys and to reject `change_me_` placeholder values when `NODE_ENV === "production"`.
+   - Added non-fatal startup security warning checks in `docker/entrypoint.sh` when `SESSION_ENCRYPTION_KEY` is unset or when `LOC_AL_DB_PASSWORD` / `LOCAL_API_KEY` still contain `change_me_` placeholders, and documented `TRUST_PROXY_HEADERS` and `ALLOW_IFRAME_EMBED` in `.env.example`.
+3. **Global HTTP Security Headers (`next.config.ts`)**:
+   - Added `async headers()` on `/(.*)` emitting `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`, `X-DNS-Prefetch-Control: off`, and `Content-Security-Policy` (including `frame-ancestors 'self'` in Docker production builds unless `ALLOW_IFRAME_EMBED=true`, while keeping AI Studio preview iframes, `THEME_INIT_SCRIPT`, `data:`/`blob:` previews, and Are.na CDN images working).
+4. **Private-Channel Media Isolation & Sandbox Headers (`src/lib/media-access.ts`, `src/app/api/media/[...key]/route.ts`)**:
+   - In production (non-demo) mode, queries blocks linked to the requested `local_file_path` or `thumb_file_path`; files referenced exclusively by `private` channel(s) return `404` for unauthenticated or non-owner callers and emit `Cache-Control: private, max-age=31536000, immutable` for authorized channel owners/block authors.
+   - Added `Content-Disposition: inline` across media responses and `Content-Security-Policy: default-src 'none'; sandbox` for `.html`/`.htm` alongside existing `.svg` sandboxing.
+5. **Sliding-Window Auth Rate Limiter (`src/lib/auth-ratelimit.ts`, `/api/auth/login`, `/api/auth/register`)**:
+   - Added a bounded in-memory sliding-window limiter with optional Redis backing and graceful memory fallback: max `10` failed logins per `(ip, username)` per `15` minutes (cleared immediately on successful login) and max `5` registration attempts per `ip` per `15` minutes, returning HTTP `429` with `Retry-After`.
+6. **Tests (`src/lib/pass23.test.ts`, `src/lib/autopilot.test.ts`)**:
+   - Added 8 new tests in `src/lib/pass23.test.ts` verifying cross-origin/headerless `403` blocking on sync routes, 100% mutation route audit, `isAllowedCookieOrigin` fail-closed & spoofed proxy-host defense, fail-closed `verifyLocalApiKey`, sliding-window `429` + `Retry-After` + reset on login/register, private-channel media isolation + sandbox headers, and global headers/startup warnings.
+   - Updated synthetic browser `PATCH` requests in `src/lib/autopilot.test.ts` to include a same-origin `Origin` header.
+
+### Exact Verification Outputs (Pass 23)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **150 pass, 0 fail** across 20 files in `1198.00ms` (including all 8 new tests in `src/lib/pass23.test.ts`).
+- **ESLint (`npm run lint` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`npm run build` / `node scripts/run-next-build.mjs`)**: `Build succeeded - the applet is compiled`.
+- **Unresolved Items**: None.
+
+---
+
+## 8. Pass 24 Update — Pulled-Media Non-Ownership, Zero Quota Impact, Local Mirror Disk Reclamation & Apple iOS Liquid Glass + Adaptive GPU Motion Polish
+
+### Summary of Changes
+1. **Fail-Closed Pulled-Media External Ownership & Zero Block-Quota Impact**:
+   - Exported fail-closed `isRemoteIdentityLocalOwner` and `ensureExternalArenaPlaceholderUser` (`@arena-external`, `isLocalOwner = false`) in `src/lib/arena-bridge-core.ts`, and hardened `upsertArenaUser`, `mirrorAndUpsertArenaBlock`, `syncArenaChannel`, `src/lib/sync-engine.ts`, `src/lib/ownership-repair.ts`, `src/lib/quota-pruner.ts`, `src/lib/demo-store.ts`, and `src/app/api/bridge/sync/route.ts`.
+   - Pulling a mirror or mirroring remote Are.na channels/blocks never falls back to assigning ownership to the signed-in local user—even when remote author/owner metadata is missing or `myArenaUserId` is unset. External blocks/channels stay strictly read-only (`ownership: "external_arena"`, `canEdit: false`, `canDelete: false`, `bridgeSyncMode: "pull_mirror"`).
+   - Pulled external media and external mirrored channels contribute **0** blocks to the user's online block quota (`ownedSyncedBlocks` / `activeOnlineLocalCount`) and auto-prune eligibility (`evaluatePruneSafetyGate` rejects external `channelOwnerId` with `not_authored_by_user`), including when collected into the user's own channels.
+2. **Local-Only External Mirror Removal & Disk Media Reclamation**:
+   - Added path-confined, reference-counted `reclaimUnreferencedMediaFiles` in `src/lib/storage.ts`.
+   - Upgraded `DELETE /api/sync/followed/[id]` (PostgreSQL + Demo Mode) to remove the local external channel mirror and orphan external blocks, unlink only unreferenced `/data/media` files, preserve any blocks collected into the user's own channels (and their disk media), and return `removedMediaFiles` + `freedBytes`—with **zero** Are.na remote delete calls (`DELETE /api/channels/[slug]` remains strictly `403` for external mirrors).
+   - Surfaced local-only `"Remove local mirror"` actions with inline confirmation and freed-disk reporting in `ChannelHeader.tsx`, `ProfileWorkspace.tsx`, and `ArenaHubWorkspace.tsx`.
+3. **4-Theme Apple iOS Liquid Frosted Glass Optical Polish (`src/app/globals.css`)**:
+   - Tuned `--arena-glass-bg`, `--arena-glass-bar-bg`, `--arena-glass-well`, `--arena-glass-sheen`, `--arena-scrim`, top specular catchlights, and soft bottom rims across all 4 themes (`light`, `dark`, `dawn`, `dusk`).
+   - Added `.arena-liquid-glass-bar`, `.arena-liquid-glass-well`, `.arena-scrim`, and `@media (prefers-reduced-transparency: reduce)` opaque fallbacks while keeping archival content canvases untouched.
+4. **Adaptive Native-Refresh-Rate GPU Motion, Modal Accessibility & Semantic Z-Index Ladder**:
+   - Wrapped root motion in `<LazyMotion features={domAnimation}><MotionConfig reducedMotion="user">` (`src/components/MotionShell.tsx`), added `glassPopoverUpVariants` (`src/lib/motion.ts`), and kept all spring animations display-refresh-rate-adaptive via GPU compositor properties (`transform`, `opacity`) with no hardcoded 60fps throttling.
+   - Replaced `layout` projection on switch thumbs (`VaultOverlayProvider.tsx`, `SettingsWorkspace.tsx`) with compositor-only `x` transforms, eliminated stacked full-viewport `backdrop-filter` in `BlockLightbox.tsx` and `VaultOverlayProvider.tsx` (using tint-only `.arena-scrim`), and switched `AddBlockModal.tsx` to `sheetBottomVariants` on mobile (`<= 520px`).
+   - Added shared `src/hooks/use-modal-accessibility.ts` (reference-counted scroll lock with scrollbar compensation, Tab focus trap, top-of-stack Escape close, focus restore) and unified all modals/overlays (`TopBar`, `AddBlockModal`, `NewChannelModal`, `ArenaConnectModal`, `ProfileSettingsModal`, `GuestAuthPromptModal`, `ArenaHubWorkspace` Dry-Run modal, `BlockLightbox`, `PresentationMode`, `VaultOverlayProvider`, `BridgeConnectPopover`) onto `.arena-liquid-glass*` and the semantic z-index ladder (`z-[30]` -> `z-[40]` -> `z-[50]` -> `z-[60]` -> `z-[70]` -> `z-[80]`).
+   - Gated home splash auto-open to at most once per browser session (`SESSION_SPLASH_SEEN_KEY = "loc-al-splash-seen"`).
+5. **Tests (`src/lib/pass24.test.ts`)**:
+   - Added 10 `node:test` tests covering fail-closed remote identity matching, external channel quota/prune isolation, end-to-end external pull-mirror attribution & disk reclamation (preserving collected files), path-traversal safety, Liquid Glass 4-theme tokens, adaptive GPU motion, modal accessibility, z-index hierarchy, and per-session splash gating.
+
+### Exact Verification Outputs (Pass 24)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **160 pass, 0 fail** across 21 files in `1076.00ms` (including all 10 new tests in `src/lib/pass24.test.ts`).
+- **ESLint (`npm run lint` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`npm run build` / `node scripts/run-next-build.mjs`)**: `Build succeeded - the applet is compiled`.
+- **Unresolved Items**: None.
+
+
+

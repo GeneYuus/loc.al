@@ -35,7 +35,7 @@ import { NewChannelModal } from "@/components/NewChannelModal";
 import { useVaultOverlay } from "@/components/VaultOverlayProvider";
 import { useTheme } from "@/hooks/use-theme";
 import { toMediaUrl } from "@/lib/media-url";
-import { glassPopoverVariants } from "@/lib/motion";
+import { glassPopoverUpVariants, glassPopoverVariants } from "@/lib/motion";
 import {
   ARENA_THEME_METADATA,
   type ChannelVisibility,
@@ -666,7 +666,7 @@ export function TopBar({
   return (
     <>
       {/* Desktop Fixed 55px Are.na Top Bar (> 520px) */}
-      <header className="fixed inset-x-0 top-0 z-30 hidden h-[55px] border-b border-arena-border/40 bg-arena-bg/85 backdrop-blur-xl min-[521px]:block">
+      <header className="arena-liquid-glass-bar fixed inset-x-0 top-0 z-[30] hidden h-[55px] border-x-0 border-t-0 min-[521px]:block">
         <div className="flex h-full w-full items-center justify-between gap-4 px-5 sm:px-6">
           {/* Left: Are.na Mark + Quiet Inline Search */}
           <div className="flex min-w-0 flex-1 items-center gap-3.5">
@@ -719,7 +719,7 @@ export function TopBar({
                     initial="hidden"
                     animate="visible"
                     exit="exit"
-                    className="arena-liquid-glass-subtle absolute top-full right-0 left-0 z-50 mt-2 overflow-hidden rounded-xl"
+                    className="arena-liquid-glass-subtle absolute top-full right-0 left-0 z-[50] mt-2 overflow-hidden rounded-xl"
                   >
                     {previewLoading ? (
                       <p className="px-3.5 py-4 text-xs text-arena-fg-muted">
@@ -900,7 +900,7 @@ export function TopBar({
                   initial="hidden"
                   animate="visible"
                   exit="exit"
-                  className="arena-liquid-glass-subtle absolute right-0 z-50 mt-2 w-56 divide-y divide-arena-border/60 overflow-hidden rounded-xl py-1"
+                  className="arena-liquid-glass-subtle absolute right-0 z-[50] mt-2 w-56 divide-y divide-arena-border/60 overflow-hidden rounded-xl py-1"
                 >
                   <button
                     type="button"
@@ -986,7 +986,7 @@ export function TopBar({
                   initial="hidden"
                   animate="visible"
                   exit="exit"
-                  className="arena-liquid-glass-subtle absolute right-0 z-50 mt-2 w-80 overflow-hidden rounded-xl sm:w-[22rem]"
+                  className="arena-liquid-glass-subtle absolute right-0 z-[50] mt-2 w-80 overflow-hidden rounded-xl sm:w-[22rem]"
                 >
                   <div className="flex items-center justify-between gap-2 border-b border-arena-border px-3.5 py-2.5">
                     <span className="text-xs font-medium text-arena-fg">
@@ -1274,7 +1274,7 @@ export function TopBar({
                   initial="hidden"
                   animate="visible"
                   exit="exit"
-                  className="arena-liquid-glass-subtle absolute right-0 z-50 mt-2 w-64 overflow-hidden rounded-xl py-1"
+                  className="arena-liquid-glass-subtle absolute right-0 z-[50] mt-2 w-64 overflow-hidden rounded-xl py-1"
                 >
                   {renderProfileMenuItems(() => setProfileOpen(false))}
                 </motion.div>
@@ -1292,7 +1292,7 @@ export function TopBar({
       <nav
         ref={mobileMenuRef}
         aria-label="Mobile navigation"
-        className="fixed inset-x-0 bottom-0 z-40 pb-[env(safe-area-inset-bottom)] min-[521px]:hidden"
+        className="fixed inset-x-0 bottom-0 z-[40] pb-[env(safe-area-inset-bottom)] min-[521px]:hidden"
       >
         {/* Subtle bottom gradient fade mask matching Are.na mobile chrome */}
         <div
@@ -1306,11 +1306,11 @@ export function TopBar({
             key="mobile-create-sheet"
             role="menu"
             aria-label="Create block or channel"
-            variants={glassPopoverVariants}
+            variants={glassPopoverUpVariants}
             initial="hidden"
             animate="visible"
             exit="exit"
-            className="arena-liquid-glass absolute bottom-full left-1/2 z-50 mb-2.5 w-64 max-w-[calc(100%-1.5rem)] -translate-x-1/2 divide-y divide-arena-border/60 overflow-hidden rounded-2xl py-1"
+            className="arena-liquid-glass absolute bottom-full left-1/2 z-[50] mb-2.5 w-64 max-w-[calc(100%-1.5rem)] -translate-x-1/2 divide-y divide-arena-border/60 overflow-hidden rounded-2xl py-1"
           >
             <button
               type="button"
@@ -1360,18 +1360,18 @@ export function TopBar({
             key="mobile-profile-sheet"
             role="menu"
             aria-label="Mobile profile and settings menu"
-            variants={glassPopoverVariants}
+            variants={glassPopoverUpVariants}
             initial="hidden"
             animate="visible"
             exit="exit"
-            className="arena-liquid-glass absolute right-3 bottom-full z-50 mb-2.5 w-64 max-w-[calc(100%-1.5rem)] overflow-hidden rounded-2xl py-1"
+            className="arena-liquid-glass absolute right-3 bottom-full z-[50] mb-2.5 w-64 max-w-[calc(100%-1.5rem)] overflow-hidden rounded-2xl py-1"
           >
             {renderProfileMenuItems(() => setMobileMenuOpen(false))}
           </motion.div>
         )}
         </AnimatePresence>
 
-        <div className="arena-liquid-glass-subtle relative grid h-[55px] grid-cols-5 items-center border-x-0 border-b-0">
+        <div className="arena-liquid-glass-bar relative grid h-[55px] grid-cols-5 items-center border-x-0 border-b-0">
           {/* Slot 1: Home */}
           <Link
             href="/"

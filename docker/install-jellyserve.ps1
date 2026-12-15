@@ -28,6 +28,7 @@ param(
     [string]$Branch = "main",
     [switch]$SkipBuild,
     [switch]$PullImage,
+    [switch]$UseNamedPostgresVolume,
     [int]$HealthTimeoutSec = 120
 )
 
@@ -100,7 +101,7 @@ function Ensure-EnvSecret {
 # -----------------------------------------------------------------------------
 # Step 1: Create D:\Jellyserve\loc.al\{src,postgres,redis,media} & ensure source
 # -----------------------------------------------------------------------------
-Write-Step "Step 1/7 — Ensuring host directories exist under $BaseDir"
+Write-Step "Step 1/7 - Ensuring host directories exist under $BaseDir"
 foreach ($sub in @("src", "postgres", "redis", "media")) {
     $targetDir = Join-Path $BaseDir $sub
     if (-not (Test-Path -LiteralPath $targetDir)) {
@@ -134,7 +135,7 @@ if (-not (Test-Path -LiteralPath $ComposePath)) {
 # -----------------------------------------------------------------------------
 # Step 2: Back up D:\Jellyserve\docker-compose.yml
 # -----------------------------------------------------------------------------
-Write-Step "Step 2/7 — Backing up $ComposePath"
+Write-Step "Step 2/7 - Backing up $ComposePath"
 $timestamp = Get-Date -Format "yyyyMMdd_HHmmss"
 $backupPath = "$ComposePath.loc_al.$timestamp.bak"
 Copy-Item -LiteralPath $ComposePath -Destination $backupPath -Force
@@ -143,7 +144,7 @@ Write-Ok "Backup saved to $backupPath"
 # -----------------------------------------------------------------------------
 # Step 3: Idempotently inject loc-al-db, loc-al-redis, and loc-al (UTF-8 no BOM)
 # -----------------------------------------------------------------------------
-Write-Step "Step 3/7 — Checking and injecting loc.al services into $ComposePath"
+Write-Step "Step 3/7 - Checking and injecting loc.al services into $ComposePath"
 
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 $originalContent = [System.IO.File]::ReadAllText($ComposePath, $utf8NoBom)
@@ -158,6 +159,11 @@ if ($hasDb -and $hasRedis -and $hasApp) {
     throw "Partial loc.al services detected in $ComposePath (loc-al-db=$hasDb, loc-al-redis=$hasRedis, loc-al=$hasApp). Please reconcile manually against docker/docker-compose.snippet.yml before re-running."
 } else {
     $forwardBase = ($BaseDir -replace '\\', '/').TrimEnd('/')
+    $postgresVolumeMount = if ($UseNamedPostgresVolume) {
+        "loc_al_postgres:/var/lib/postgresql/data"
+    } else {
+        "$forwardBase/postgres:/var/lib/postgresql/data"
+    }
 
     $servicesBlock = @"
   loc-al-db:
@@ -172,7 +178,7 @@ if ($hasDb -and $hasRedis -and $hasApp) {
       POSTGRES_DB: loc_al
       TZ: America/New_York
     volumes:
-      - $forwardBase/postgres:/var/lib/postgresql/data
+      - $postgresVolumeMount
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U loc_al -d loc_al"]
       interval: 10s
@@ -241,7 +247,7 @@ if ($hasDb -and $hasRedis -and $hasApp) {
     volumes:
       - $forwardBase/media:/data/media
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3080/api/health || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3080/api/health >/dev/null || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -284,14 +290,31 @@ if ($hasDb -and $hasRedis -and $hasApp) {
     }
 
     $updatedContent = ($newLines -join "`n").TrimEnd() + "`n"
+    if ($UseNamedPostgresVolume -and $updatedContent -notmatch '(?m)^[ \t]{2}loc_al_postgres:\s*$') {
+        if ($updatedContent -match '(?m)^volumes:\s*(#.*)?$') {
+            $updatedContent = [System.Text.RegularExpressions.Regex]::Replace(
+                $updatedContent,
+                '(?m)^(volumes:\s*(?:#.*)?)$',
+                "`$1`n  loc_al_postgres:",
+                1
+            )
+        } else {
+            $updatedContent = $updatedContent.TrimEnd() + "`n`nvolumes:`n  loc_al_postgres:`n"
+        }
+    }
+
     [System.IO.File]::WriteAllText($ComposePath, $updatedContent, $utf8NoBom)
-    Write-Ok "Injected loc-al-db, loc-al-redis, and loc-al (UTF-8 without BOM)."
+    if ($UseNamedPostgresVolume) {
+        Write-Ok "Injected loc-al-db (named volume loc_al_postgres), loc-al-redis, and loc-al (UTF-8 without BOM)."
+    } else {
+        Write-Ok "Injected loc-al-db, loc-al-redis, and loc-al (UTF-8 without BOM)."
+    }
 }
 
 # -----------------------------------------------------------------------------
 # Step 4: Validate Compose syntax (auto-restore backup on failure)
 # -----------------------------------------------------------------------------
-Write-Step "Step 4/7 — Validating Compose configuration & .env secrets"
+Write-Step "Step 4/7 - Validating Compose configuration & .env secrets"
 & docker compose -f $ComposePath config --quiet
 if ($LASTEXITCODE -ne 0) {
     Write-Host "  [ERROR] docker compose config validation failed! Restoring backup from $backupPath..." -ForegroundColor Red
@@ -334,7 +357,7 @@ if ($envModified) {
 # -----------------------------------------------------------------------------
 # Step 5: Build (or pull) and start ONLY the loc.al services
 # -----------------------------------------------------------------------------
-Write-Step "Step 5/7 — Launching loc-al-db, loc-al-redis, and loc-al (existing Jellyserve services untouched)"
+Write-Step "Step 5/7 - Launching loc-al-db, loc-al-redis, and loc-al (existing Jellyserve services untouched)"
 if ($PullImage) {
     & docker compose -f $ComposePath pull loc-al
     if ($LASTEXITCODE -ne 0) {
@@ -380,7 +403,7 @@ if ($healthy) {
 # -----------------------------------------------------------------------------
 # Step 6: Windows Firewall rule "loc.al 3080" (Inbound TCP 3080, Profile Any)
 # -----------------------------------------------------------------------------
-Write-Step "Step 6/7 — Checking Windows Firewall rule 'loc.al 3080'"
+Write-Step "Step 6/7 - Checking Windows Firewall rule 'loc.al 3080'"
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
@@ -399,14 +422,14 @@ if ($isAdmin) {
         Write-Ok "Windows Firewall rule 'loc.al 3080' already exists."
     }
 } else {
-    Write-WarnTip "Not running as Administrator — skipped Windows Firewall rule 'loc.al 3080'."
+    Write-WarnTip "Not running as Administrator - skipped Windows Firewall rule 'loc.al 3080'."
     Write-WarnTip "Run this script once as Administrator if lukes-phone (100.115.99.89) cannot reach http://100.78.162.22:3080."
 }
 
 # -----------------------------------------------------------------------------
 # Step 7: Verify mounts and Tugtainer protection via PowerShell-safe JSON inspect
 # -----------------------------------------------------------------------------
-Write-Step "Step 7/7 — Verifying bind mounts and Tugtainer protection labels"
+Write-Step "Step 7/7 - Verifying bind mounts and Tugtainer protection labels"
 foreach ($svc in @("loc-al-db", "loc-al-redis", "loc-al")) {
     $rawInspect = & docker inspect $svc 2>$null
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($rawInspect)) {

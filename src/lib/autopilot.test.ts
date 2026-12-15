@@ -121,10 +121,15 @@ describe("autopilot preferences & status APIs (demo mode)", () => {
       const { GET: getQuota } = await import("@/app/api/sync/quota/route");
       const { NextRequest } = await import("next/server");
 
+      const browserHeaders = {
+        "Content-Type": "application/json",
+        Origin: "http://localhost:3000",
+      };
+
       // 1. Reject non-allowlisted sync interval
       const badSyncReq = new NextRequest("http://localhost:3000/api/auth/preferences", {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: browserHeaders,
         body: JSON.stringify({ syncIntervalMinutes: 7 }),
       });
       const badSyncRes = await PATCH(badSyncReq);
@@ -133,7 +138,7 @@ describe("autopilot preferences & status APIs (demo mode)", () => {
       // 2. Reject non-allowlisted prune interval
       const badPruneReq = new NextRequest("http://localhost:3000/api/auth/preferences", {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: browserHeaders,
         body: JSON.stringify({ pruneIntervalMinutes: 12 }),
       });
       const badPruneRes = await PATCH(badPruneReq);
@@ -142,7 +147,7 @@ describe("autopilot preferences & status APIs (demo mode)", () => {
       // 3. Reject autoSyncNewChannels=true when no write-scoped credential is connected
       const badAutoChannelReq = new NextRequest("http://localhost:3000/api/auth/preferences", {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: browserHeaders,
         body: JSON.stringify({ autoSyncNewChannels: true }),
       });
       const badAutoChannelRes = await PATCH(badAutoChannelReq);
@@ -151,7 +156,7 @@ describe("autopilot preferences & status APIs (demo mode)", () => {
       // 4. Accept valid preset intervals and reflect them in /api/sync/status & /api/sync/quota
       const okReq = new NextRequest("http://localhost:3000/api/auth/preferences", {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: browserHeaders,
         body: JSON.stringify({
           syncIntervalMinutes: 5,
           pruneIntervalMinutes: 30,
@@ -198,7 +203,7 @@ describe("autopilot preferences & status APIs (demo mode)", () => {
       // Restore defaults so demo store stays clean
       const resetReq = new NextRequest("http://localhost:3000/api/auth/preferences", {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: browserHeaders,
         body: JSON.stringify({
           syncIntervalMinutes: DEFAULT_SYNC_INTERVAL_MINUTES,
           pruneIntervalMinutes: DEFAULT_PRUNE_INTERVAL_MINUTES,

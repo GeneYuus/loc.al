@@ -61,6 +61,7 @@ export interface PruneCandidateRecord {
   blockId: string;
   blockAuthorId?: string;
   channelId: string;
+  channelOwnerId?: string;
   channelSlug: string;
   channelTitle: string;
   channelBridgeSyncMode: BridgeSyncMode;
@@ -146,17 +147,17 @@ export function evaluatePruneSafetyGate(params: {
   const enforceAutoPrune = params.enforceAutoPruneEnabled ?? true;
   const mediaRequired = requiresLocalMediaVerification(candidate.blockType);
 
-  // Check 0: Never count or auto-prune blocks authored by another user
+  // Check 0: Never count or auto-prune blocks authored by another user or inside another user's mirrored channel
   if (
     expectedAuthorId &&
-    candidate.blockAuthorId &&
-    candidate.blockAuthorId !== expectedAuthorId
+    ((candidate.blockAuthorId && candidate.blockAuthorId !== expectedAuthorId) ||
+      (candidate.channelOwnerId && candidate.channelOwnerId !== expectedAuthorId))
   ) {
     return {
       eligible: false,
       skipReason: "not_authored_by_user",
       skipMessage:
-        "Block was authored by another user and does not count against your online block cap.",
+        "External mirrored block or channel belongs to another user and does not count against your online block cap.",
       verifiedSha256: null,
       mediaRequired,
     };
@@ -779,6 +780,7 @@ async function loadUserQuotaContext(
       blockId: blocks.id,
       blockAuthorId: blocks.authorId,
       channelId: channels.id,
+      channelOwnerId: channels.ownerId,
       channelSlug: channels.slug,
       channelTitle: channels.title,
       channelBridgeSyncMode: channels.bridgeSyncMode,

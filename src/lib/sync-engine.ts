@@ -17,12 +17,17 @@ import {
   userPreferences,
   users,
 } from "@/db/schema";
-import { slugifyTitle } from "@/lib/api-helpers";
+import { slugifyTitle } from "@/lib/db-bootstrap";
 import {
   buildArenaBlockUrl,
   mapArenaBlockType,
   mapArenaVisibility,
 } from "@/lib/arena-bridge-parser";
+import {
+  ensureExternalArenaPlaceholderUser,
+  isRemoteIdentityLocalOwner,
+  type RemoteIdentityCandidate,
+} from "@/lib/arena-bridge-core";
 import { resolveArenaTokenForUser } from "@/lib/arena-credentials";
 import {
   createArenaV3Client,
@@ -331,77 +336,128 @@ async function ensureUniqueChannelSlug(baseSlug: string): Promise<string> {
 }
 
 export async function upsertRemoteAuthor(
-  embeddedUser:
-    | {
-        id?: number;
-        name?: string;
-        slug?: string;
-        username?: string | null;
-      }
-    | null
-    | undefined,
-  fallbackUserId: string,
-  myArenaUserId?: number | null
+  embeddedUser: RemoteIdentityCandidate | null | undefined,
+  localOwnerUserId: string,
+  myArenaUserId?: number | null,
+  options?: {
+    myArenaSlug?: string | null;
+    fallbackExternalUserId?: string | null;
+    forceExternal?: boolean;
+  }
 ): Promise<string> {
-  if (!embeddedUser?.id) {
-    return fallbackUserId;
-  }
-
   if (
-    myArenaUserId !== null &&
-    myArenaUserId !== undefined &&
-    embeddedUser.id === myArenaUserId
+    !options?.forceExternal &&
+    isRemoteIdentityLocalOwner(embeddedUser, {
+      myArenaUserId,
+      myArenaSlug: options?.myArenaSlug,
+    })
   ) {
-    return fallbackUserId;
+    return localOwnerUserId;
   }
 
-  const existing = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(eq(users.arenaUserId, embeddedUser.id))
-    .limit(1);
+  const remoteId =
+    typeof embeddedUser?.id === "number" && Number.isFinite(embeddedUser.id)
+      ? embeddedUser.id
+      : null;
 
-  if (existing[0]) {
-    return existing[0].id;
+  if (remoteId !== null) {
+    const existing = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.arenaUserId, remoteId))
+      .limit(1);
+
+    if (existing[0]) {
+      return existing[0].id;
+    }
   }
 
-  const baseUsername = slugifyTitle(
-    embeddedUser.username ||
-      embeddedUser.slug ||
-      embeddedUser.name ||
-      `arena-${embeddedUser.id}`
-  );
+  const rawHandle =
+    embeddedUser?.username?.trim() ||
+    embeddedUser?.slug?.trim() ||
+    embeddedUser?.name?.trim() ||
+    (remoteId !== null ? `arena-${remoteId}` : "");
+
+  if (!rawHandle) {
+    if (
+      options?.fallbackExternalUserId &&
+      options.fallbackExternalUserId !== localOwnerUserId
+    ) {
+      return options.fallbackExternalUserId;
+    }
+    return ensureExternalArenaPlaceholderUser();
+  }
+
+  const baseUsername = slugifyTitle(rawHandle);
   const taken = await db
-    .select({ id: users.id })
+    .select({
+      id: users.id,
+      isLocalOwner: users.isLocalOwner,
+      arenaUserId: users.arenaUserId,
+    })
     .from(users)
     .where(eq(users.username, baseUsername))
     .limit(1);
 
+  if (
+    taken[0] &&
+    !taken[0].isLocalOwner &&
+    taken[0].id !== localOwnerUserId &&
+    (remoteId === null ||
+      taken[0].arenaUserId === null ||
+      taken[0].arenaUserId === remoteId)
+  ) {
+    return taken[0].id;
+  }
+
   const safeUsername = taken[0]
-    ? `${baseUsername}-arena-${embeddedUser.id}`
+    ? `${baseUsername}-arena-${remoteId ?? Date.now().toString(36)}`
     : baseUsername;
 
   const [created] = await db
     .insert(users)
     .values({
       username: safeUsername,
-      fullName: embeddedUser.name || embeddedUser.slug || null,
+      fullName: embeddedUser?.name || embeddedUser?.slug || null,
       isLocalOwner: false,
       role: "member",
-      arenaUserId: embeddedUser.id,
+      arenaUserId: remoteId,
     })
-    .onConflictDoNothing({ target: users.arenaUserId })
+    .onConflictDoNothing()
     .returning({ id: users.id });
 
   if (created) return created.id;
 
-  const [reloaded] = await db
-    .select({ id: users.id })
+  if (remoteId !== null) {
+    const [reloaded] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.arenaUserId, remoteId))
+      .limit(1);
+    if (reloaded) return reloaded.id;
+  }
+
+  const [reloadedByName] = await db
+    .select({ id: users.id, isLocalOwner: users.isLocalOwner })
     .from(users)
-    .where(eq(users.arenaUserId, embeddedUser.id))
+    .where(eq(users.username, safeUsername))
     .limit(1);
 
-  return reloaded?.id ?? fallbackUserId;
+  if (
+    reloadedByName &&
+    !reloadedByName.isLocalOwner &&
+    reloadedByName.id !== localOwnerUserId
+  ) {
+    return reloadedByName.id;
+  }
+
+  if (
+    options?.fallbackExternalUserId &&
+    options.fallbackExternalUserId !== localOwnerUserId
+  ) {
+    return options.fallbackExternalUserId;
+  }
+  return ensureExternalArenaPlaceholderUser();
 }
 
 async function mirrorAndVerifyMediaUrl(
@@ -508,6 +564,8 @@ async function pullSingleRemoteBlock(params: {
   localChannelId: string;
   actorUserId: string;
   myArenaUserId?: number | null;
+  myArenaSlug?: string | null;
+  fallbackExternalAuthorId?: string | null;
   position: number;
   isPinned: boolean;
   arenaConnectionId: number | null;
@@ -518,13 +576,24 @@ async function pullSingleRemoteBlock(params: {
   conflictDetected: boolean;
   skippedUnchanged: boolean;
 }> {
-  const { remoteBlock, localChannelId, actorUserId, myArenaUserId } = params;
+  const {
+    remoteBlock,
+    localChannelId,
+    actorUserId,
+    myArenaUserId,
+    myArenaSlug,
+    fallbackExternalAuthorId,
+  } = params;
   const mappedType = mapArenaBlockType(remoteBlock.type);
   const remoteMeta = extractRemoteBlockMetadata(remoteBlock);
   const authorId = await upsertRemoteAuthor(
     remoteBlock.user,
     actorUserId,
-    myArenaUserId
+    myArenaUserId,
+    {
+      myArenaSlug,
+      fallbackExternalUserId: fallbackExternalAuthorId,
+    }
   );
 
   const [existing] = await db
@@ -1192,7 +1261,8 @@ export async function runUserPullSync(params: {
       const channelOwnerId = await upsertRemoteAuthor(
         embeddedOwner,
         params.userId,
-        myArenaUserId
+        myArenaUserId,
+        { myArenaSlug: arenaUsername }
       );
       const isExternalChannel = channelOwnerId !== params.userId;
 
@@ -1299,6 +1369,8 @@ export async function runUserPullSync(params: {
             localChannelId: localChannel.id,
             actorUserId: params.userId,
             myArenaUserId,
+            myArenaSlug: arenaUsername,
+            fallbackExternalAuthorId: isExternalChannel ? channelOwnerId : null,
             position: item.connection?.position ?? fallbackPosition,
             isPinned: Boolean(item.connection?.pinned),
             arenaConnectionId: remoteConnId,

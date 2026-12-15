@@ -13,6 +13,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
+import { useAuth } from "@/components/AuthProvider";
 import { ConnectPopover } from "@/components/ConnectPopover";
 import { MarkdownProse } from "@/components/MarkdownProse";
 import type { ChannelVisibility } from "@/lib/tokens";
@@ -79,11 +80,16 @@ export function ChannelHeader({
   );
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [confirmRemoveMirror, setConfirmRemoveMirror] = useState(false);
+  const [removingMirror, setRemovingMirror] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement>(null);
+  const { authenticated } = useAuth();
   const isOwnChannel = channel.isOwnChannel !== false;
+  const canRemoveLocalMirror =
+    !isOwnChannel && Boolean(channel.arenaChannelId) && authenticated;
 
   useEffect(() => {
     if (!exportOpen) return;
@@ -167,6 +173,29 @@ export function ChannelHeader({
       setError("Network error while deleting channel.");
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const handleRemoveLocalMirror = async () => {
+    setRemovingMirror(true);
+    setError(null);
+    try {
+      const response = await fetch(
+        `/api/sync/followed/${encodeURIComponent(channel.id)}`,
+        { method: "DELETE" }
+      );
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => ({}))) as {
+          error?: string;
+        };
+        setError(payload.error ?? "Failed to remove local mirror.");
+        return;
+      }
+      onChannelDeleted();
+    } catch {
+      setError("Network error while removing local mirror.");
+    } finally {
+      setRemovingMirror(false);
     }
   };
 
@@ -426,8 +455,66 @@ export function ChannelHeader({
               <span>{editing ? "Close" : "Settings"}</span>
             </button>
           )}
+
+          {/* Local-Only Mirror Removal (External Mirrored Channels Only — Never Deletes on Are.na) */}
+          {canRemoveLocalMirror && (
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmRemoveMirror((prev) => !prev);
+                setError(null);
+              }}
+              className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-private-border hover:text-arena-private-fg"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{confirmRemoveMirror ? "Cancel" : "Remove local mirror"}</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Inline Local Mirror Removal Confirmation (External Channels) */}
+      {canRemoveLocalMirror && confirmRemoveMirror && (
+        <div
+          role="region"
+          aria-label="Remove local mirror confirmation"
+          className="mt-5 flex flex-col justify-between gap-4 rounded-[3px] border border-arena-private-border bg-arena-private-bg/50 p-4 sm:flex-row sm:items-center"
+        >
+          <div className="space-y-1 text-xs">
+            <p className="font-medium text-arena-fg">
+              Remove local mirror of @{channel.ownerUsername} / {channel.title}?
+            </p>
+            <p className="text-arena-fg-secondary">
+              Deletes this mirrored channel and unreferenced disk media from your
+              local server only. Never deletes anything on Are.na, and preserves
+              any blocks you collected into your own channels.
+            </p>
+            {error && (
+              <p role="alert" className="pt-1 font-medium text-arena-private-fg">
+                {error}
+              </p>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              disabled={removingMirror}
+              onClick={() => setConfirmRemoveMirror(false)}
+              className="cursor-pointer whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg-secondary hover:text-arena-fg"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={removingMirror}
+              onClick={() => void handleRemoveLocalMirror()}
+              className="cursor-pointer whitespace-nowrap rounded-[3px] border border-arena-private-fg bg-arena-private-fg px-3.5 py-1.5 text-xs font-medium text-arena-bg disabled:opacity-60"
+            >
+              {removingMirror ? "Removing…" : "Remove local mirror"}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Inline Settings / Edit Drawer */}
       {isOwnChannel && editing && (

@@ -466,3 +466,54 @@ export async function verifyMediaFileSha256(
     return null;
   }
 }
+
+function isLocalRelativeMediaKey(
+  candidate: string | null | undefined
+): candidate is string {
+  if (!candidate) return false;
+  const trimmed = candidate.trim();
+  if (!trimmed) return false;
+  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith("data:")) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Safely unlinks local media/thumbnail files under `MEDIA_ROOT` that are no longer
+ * referenced by any remaining block or user record. Ignores remote URLs, missing files,
+ * and paths still present in `stillReferencedPaths`. Never touches Are.na.
+ */
+export async function reclaimUnreferencedMediaFiles(params: {
+  candidatePaths: Iterable<string | null | undefined>;
+  stillReferencedPaths: ReadonlySet<string>;
+}): Promise<{ removedFiles: number; freedBytes: number }> {
+  const uniquePaths = new Set<string>();
+  for (const raw of params.candidatePaths) {
+    if (!isLocalRelativeMediaKey(raw)) continue;
+    const normalized = raw.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!normalized) continue;
+    if (params.stillReferencedPaths.has(normalized) || params.stillReferencedPaths.has(raw.trim())) {
+      continue;
+    }
+    uniquePaths.add(normalized);
+  }
+
+  let removedFiles = 0;
+  let freedBytes = 0;
+
+  for (const relPath of uniquePaths) {
+    try {
+      const absolutePath = resolveMediaPath(relPath);
+      const stat = await fs.stat(absolutePath);
+      if (!stat.isFile()) continue;
+      await fs.unlink(absolutePath);
+      removedFiles += 1;
+      freedBytes += stat.size;
+    } catch {
+      // File already removed, missing, or invalid path outside MEDIA_ROOT — skip safely
+    }
+  }
+
+  return { removedFiles, freedBytes };
+}

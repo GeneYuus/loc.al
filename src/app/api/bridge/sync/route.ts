@@ -1,18 +1,26 @@
+import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/db";
 import { channels } from "@/db/schema";
 import { ensureDbAndOwner } from "@/lib/api-helpers";
-import { formatArenaBridgeError, isArenaWriteEnabled } from "@/lib/arena-bridge";
+import {
+  formatArenaBridgeError,
+  inspectArenaTarget,
+  isArenaWriteEnabled,
+} from "@/lib/arena-bridge";
 import {
   canEditOwnedResource,
   canViewChannel,
   getOptionalSession,
+  isAllowedCookieOrigin,
   requireWriteActor,
   resolveArenaTokenForUser,
 } from "@/lib/auth";
+import { getDemoArenaConnectionSummary } from "@/lib/demo-arena-cred";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
+import { upsertDemoArenaChannelAndBlocks } from "@/lib/demo-store";
 import {
   enqueueSyncChannel,
   getBridgeJobStatus,
@@ -102,6 +110,78 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    if (isDemoModeEnabled()) {
+      if (!isAllowedCookieOrigin(request)) {
+        return NextResponse.json(
+          { error: "Cross-origin cookie mutation blocked." },
+          { status: 403 }
+        );
+      }
+      const body = await request.json();
+      const parsed = syncChannelSchema.safeParse(body);
+      if (!parsed.success) {
+        return NextResponse.json(
+          {
+            error:
+              parsed.error.issues[0]?.message ?? "Invalid sync-channel payload.",
+          },
+          { status: 400 }
+        );
+      }
+
+      const inspected = await inspectArenaTarget(parsed.data.channelInput, {
+        page: 1,
+        per: 24,
+      });
+      if (!inspected.channel) {
+        return NextResponse.json(
+          { error: "No Are.na channel found for that input." },
+          { status: 404 }
+        );
+      }
+
+      const demoConn = getDemoArenaConnectionSummary();
+      const upserted = await upsertDemoArenaChannelAndBlocks({
+        channel: inspected.channel,
+        blocks: inspected.blocks,
+        syncMode: parsed.data.syncMode,
+        myArenaUserId: demoConn?.arenaUserId ?? null,
+        myArenaSlug: demoConn?.arenaUsername ?? null,
+      });
+
+      const nowIso = new Date().toISOString();
+      return NextResponse.json(
+        {
+          job: {
+            jobId: `demo-mirror-${randomUUID()}`,
+            type: "sync-channel",
+            state: "completed",
+            progress: {
+              phase: "completed",
+              processed: upserted.blocksUpserted,
+              total: upserted.blocksUpserted,
+              percent: 100,
+              message: `Mirrored ${upserted.blocksUpserted} blocks from @${upserted.channel.ownerUsername}/${upserted.channel.slug} (${upserted.channel.isOwnChannel ? "owned" : "external read-only mirror · 0 quota impact"}).`,
+            },
+            result: {
+              localChannelId: upserted.channel.id,
+              localChannelSlug: upserted.channel.slug,
+              ownerUsername: upserted.channel.ownerUsername,
+              arenaChannelId: upserted.channel.arenaChannelId,
+              arenaSlug: upserted.channel.arenaSlug,
+              syncMode: upserted.channel.bridgeSyncMode,
+              syncedBlocks: upserted.blocksUpserted,
+              skippedItems: 0,
+              lastSyncedAt: upserted.channel.lastSyncedAt ?? nowIso,
+            },
+            createdAt: nowIso,
+            finishedAt: nowIso,
+          },
+        },
+        { status: 202 }
+      );
+    }
+
     await ensureDbAndOwner();
     const writeAuth = await requireWriteActor(request);
     if (!writeAuth.ok) {

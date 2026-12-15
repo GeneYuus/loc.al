@@ -9,7 +9,11 @@ import {
   connections,
 } from "@/db/schema";
 import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
-import { canEditOwnedResource, getOptionalSession } from "@/lib/auth";
+import {
+  canMutateOwnedResource,
+  getOptionalSession,
+  isAllowedCookieOrigin,
+} from "@/lib/auth";
 import { scheduleDebouncedUserPush } from "@/lib/queue";
 import {
   canRunPushSyncForScope,
@@ -36,6 +40,13 @@ const resolveActionSchema = z.discriminatedUnion("action", [
 
 export async function POST(request: NextRequest) {
   try {
+    if (!isAllowedCookieOrigin(request)) {
+      return NextResponse.json(
+        { error: "Cross-origin cookie mutation blocked." },
+        { status: 403 }
+      );
+    }
+
     await ensureDbAndOwner();
     const session = await getOptionalSession(request);
     if (!session) {
@@ -66,7 +77,7 @@ export async function POST(request: NextRequest) {
       if (!blockRow) {
         return NextResponse.json({ error: "Block not found." }, { status: 404 });
       }
-      if (!canEditOwnedResource(blockRow.authorId, session.user)) {
+      if (!canMutateOwnedResource(blockRow.authorId, session.user)) {
         return NextResponse.json(
           { error: "You do not have permission to resolve this block." },
           { status: 403 }
@@ -181,7 +192,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!canEditOwnedResource(row.channelOwnerId, session.user)) {
+    if (!canMutateOwnedResource(row.channelOwnerId, session.user)) {
       return NextResponse.json(
         { error: "You do not have permission to restore this connection." },
         { status: 403 }

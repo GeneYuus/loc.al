@@ -15,7 +15,12 @@ import {
 } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
-import { backdropVariants, glassModalVariants } from "@/lib/motion";
+import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
+import {
+  backdropVariants,
+  glassModalVariants,
+  sheetBottomVariants,
+} from "@/lib/motion";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import {
   dispatchBlockCreatedEvent,
@@ -91,7 +96,18 @@ export function AddBlockModal({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const queuedFilesRef = useRef<QueuedFile[]>([]);
+  const [isMobileSheet, setIsMobileSheet] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(max-width: 520px)");
+    const sync = () => setIsMobileSheet(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
 
   useEffect(() => {
     queuedFilesRef.current = queuedFiles;
@@ -124,15 +140,11 @@ export function AddBlockModal({
     onClose();
   }, [onClose, submitting]);
 
-  // Escape to close
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") handleClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, handleClose]);
+  useModalAccessibility({
+    containerRef: dialogRef,
+    open,
+    onClose: handleClose,
+  });
 
   // Load owned channels whenever the modal opens and auto-select current route's channel
   useEffect(() => {
@@ -482,13 +494,14 @@ export function AddBlockModal({
           initial="hidden"
           animate="visible"
           exit="exit"
-          className="arena-modal-backdrop fixed inset-0 z-50 flex items-end justify-center p-0 min-[521px]:items-center min-[521px]:p-4"
+          className="arena-modal-backdrop fixed inset-0 z-[60] flex items-end justify-center p-0 min-[521px]:items-center min-[521px]:p-4"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) handleClose();
           }}
         >
           <motion.div
-            variants={glassModalVariants}
+            ref={dialogRef}
+            variants={isMobileSheet ? sheetBottomVariants : glassModalVariants}
             initial="hidden"
             animate="visible"
             exit="exit"

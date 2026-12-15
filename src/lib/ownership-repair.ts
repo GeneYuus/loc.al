@@ -1,7 +1,13 @@
 import { and, eq, isNotNull, or } from "drizzle-orm";
 import { db } from "@/db";
-import { arenaCredentials, blocks, channels, users } from "@/db/schema";
-import { slugifyTitle } from "@/lib/api-helpers";
+import {
+  arenaCredentials,
+  blocks,
+  channels,
+  connections,
+  users,
+} from "@/db/schema";
+import { slugifyTitle } from "@/lib/db-bootstrap";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { repairDemoSyncedOwnership } from "@/lib/demo-store";
 import type { OwnershipRepairResult } from "@/lib/types";
@@ -60,7 +66,7 @@ function isSameAsConnectedOwner(
     .trim()
     .toLowerCase();
   if (!candidateSlug) {
-    return true;
+    return false;
   }
 
   if (
@@ -70,7 +76,10 @@ function isSameAsConnectedOwner(
     return true;
   }
 
-  if (candidateSlug === ownerContext.localUsername.trim().toLowerCase()) {
+  if (
+    !ownerContext.myArenaUsername &&
+    candidateSlug === ownerContext.localUsername.trim().toLowerCase()
+  ) {
     return true;
   }
 
@@ -225,18 +234,40 @@ export async function repairSyncedOwnershipForUser(params: {
       "user",
       "author",
     ]);
-    if (!embeddedAuthor) continue;
-    if (isSameAsConnectedOwner(embeddedAuthor, ownerContext)) continue;
+    if (embeddedAuthor) {
+      if (isSameAsConnectedOwner(embeddedAuthor, ownerContext)) continue;
 
-    const remote = await upsertRemoteUserRecord(embeddedAuthor);
-    if (!remote || remote.userId === params.userId) continue;
-    if (remote.created) remoteUsersCreated += 1;
+      const remote = await upsertRemoteUserRecord(embeddedAuthor);
+      if (!remote || remote.userId === params.userId) continue;
+      if (remote.created) remoteUsersCreated += 1;
 
-    await db
-      .update(blocks)
-      .set({ authorId: remote.userId })
-      .where(eq(blocks.id, row.id));
-    blocksRepaired += 1;
+      await db
+        .update(blocks)
+        .set({ authorId: remote.userId })
+        .where(eq(blocks.id, row.id));
+      blocksRepaired += 1;
+      continue;
+    }
+
+    // Fallback repair: if a bridged block lacks embedded author metadata and lives
+    // exclusively inside external mirrored channels, re-parent it to the external channel owner.
+    const parentChannels = await db
+      .select({ ownerId: channels.ownerId })
+      .from(connections)
+      .innerJoin(channels, eq(connections.channelId, channels.id))
+      .where(eq(connections.blockId, row.id));
+
+    if (
+      parentChannels.length > 0 &&
+      parentChannels.every((c) => c.ownerId !== params.userId)
+    ) {
+      const externalOwnerId = parentChannels[0].ownerId;
+      await db
+        .update(blocks)
+        .set({ authorId: externalOwnerId })
+        .where(eq(blocks.id, row.id));
+      blocksRepaired += 1;
+    }
   }
 
   // 2. Repair misattributed mirrored channels whose embedded owner metadata (if captured

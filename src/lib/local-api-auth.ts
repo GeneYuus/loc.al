@@ -40,10 +40,22 @@ function collectAllowedHosts(headers: Headers, requestUrl?: string): Set<string>
   const forwardedHost = normalizeHost(headers.get("x-forwarded-host"));
   const host = normalizeHost(headers.get("host"));
   const urlHost = requestUrl ? extractUrlHost(requestUrl) : null;
+  const appHost = extractUrlHost(process.env.APP_URL ?? null);
+  const baseHost = extractUrlHost(process.env.BASE_URL ?? null);
+  const trustProxyHeaders = process.env.TRUST_PROXY_HEADERS === "true";
 
-  if (forwardedHost) hosts.add(forwardedHost);
+  if (
+    forwardedHost &&
+    (trustProxyHeaders ||
+      forwardedHost === appHost ||
+      forwardedHost === baseHost)
+  ) {
+    hosts.add(forwardedHost);
+  }
   if (host) hosts.add(host);
   if (urlHost) hosts.add(urlHost);
+  if (appHost) hosts.add(appHost);
+  if (baseHost) hosts.add(baseHost);
 
   return hosts;
 }
@@ -90,8 +102,18 @@ export function isSameOriginBrowserRequest(
   return false;
 }
 
+function isPlaceholderLocalApiKey(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  return (
+    normalized === "change_me_clipper_key" ||
+    normalized.startsWith("change_me_")
+  );
+}
+
 /**
  * Constant-time API key comparison using SHA-256 digests to avoid leaking key length.
+ * Always fails closed (`false`) when `configuredKey` is empty or a `change_me_`
+ * placeholder in production.
  */
 export function verifyLocalApiKey(
   providedKey: string | null | undefined,
@@ -99,7 +121,14 @@ export function verifyLocalApiKey(
 ): boolean {
   const expected = configuredKey?.trim() ?? "";
   if (!expected) {
-    return true;
+    return false;
+  }
+
+  if (
+    process.env.NODE_ENV === "production" &&
+    isPlaceholderLocalApiKey(expected)
+  ) {
+    return false;
   }
 
   const candidate = providedKey?.trim() ?? "";

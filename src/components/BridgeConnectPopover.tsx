@@ -227,7 +227,7 @@ export function BridgeConnectPopover({
       role="dialog"
       aria-label={`Connect remote block ${blockTitle ?? arenaBlockId} to local channels`}
       onClick={(e) => e.stopPropagation()}
-      className="w-76 rounded-[3px] border border-arena-border-strong bg-arena-bg text-arena-fg shadow-[var(--arena-shadow-popover)]"
+      className="arena-liquid-glass-subtle w-76 overflow-hidden rounded-xl text-arena-fg"
     >
       <div className="flex items-center justify-between border-b border-arena-border px-3 py-2">
         <span className="truncate text-xs font-medium text-arena-fg">

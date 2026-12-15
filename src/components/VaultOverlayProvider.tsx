@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { ArenaIcon } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
+import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import {
   backdropVariants,
   glassModalVariants,
@@ -28,6 +29,7 @@ import {
 import type { SyncStatusResponse, UserPreferencesSummary } from "@/lib/types";
 import {
   GUEST_SHOW_LANDING_SPLASH_KEY,
+  SESSION_SPLASH_SEEN_KEY,
   shouldAutoOpenLandingSplash,
   summarizeSyncBridgeStatus,
 } from "@/lib/vault-navigation";
@@ -67,6 +69,24 @@ function writeGuestSplashPreference(next: boolean): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(GUEST_SHOW_LANDING_SPLASH_KEY, next ? "true" : "false");
+  } catch {
+    // ignore storage restrictions
+  }
+}
+
+function readSessionSplashSeen(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.sessionStorage.getItem(SESSION_SPLASH_SEEN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function markSessionSplashSeen(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(SESSION_SPLASH_SEEN_KEY, "1");
   } catch {
     // ignore storage restrictions
   }
@@ -116,6 +136,7 @@ export function VaultOverlayProvider({
   });
   const [refreshing, setRefreshing] = useState(false);
   const evaluatedHomeVisitRef = useRef(false);
+  const splashRef = useRef<HTMLDivElement>(null);
 
   // Sync unauthenticated guest browser preference on client mount
   useEffect(() => {
@@ -237,7 +258,7 @@ export function VaultOverlayProvider({
     }
   }, []);
 
-  // Open the Liquid Glass splash screen on every home page visit when enabled for the active account
+  // Open the Liquid Glass splash screen at most once per browser session on home visits
   useEffect(() => {
     if (pathname !== "/") {
       evaluatedHomeVisitRef.current = false;
@@ -256,8 +277,10 @@ export function VaultOverlayProvider({
         pathname,
         search: window.location.search,
         showLandingSplash: effectivePref,
+        seenThisSession: readSessionSplashSeen(),
       })
     ) {
+      markSessionSplashSeen();
       const timer = window.setTimeout(() => {
         setOpen(true);
       }, 0);
@@ -281,6 +304,7 @@ export function VaultOverlayProvider({
   }, [open, refreshVaultSummary]);
 
   const dismiss = useCallback(() => {
+    markSessionSplashSeen();
     setOpen(false);
   }, []);
 
@@ -288,18 +312,11 @@ export function VaultOverlayProvider({
     setOpen(true);
   }, []);
 
-  // Escape closes splash screen
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        dismiss();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, dismiss]);
+  useModalAccessibility({
+    containerRef: splashRef,
+    open,
+    onClose: dismiss,
+  });
 
   const syncSummary = useMemo(
     () => summarizeSyncBridgeStatus(syncStatus),
@@ -357,9 +374,10 @@ export function VaultOverlayProvider({
             onClick={(e) => {
               if (e.target === e.currentTarget) dismiss();
             }}
-            className="arena-liquid-glass-veil fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6"
+            className="arena-scrim fixed inset-0 z-[80] flex items-center justify-center p-4 sm:p-6"
           >
             <motion.div
+              ref={splashRef}
               variants={glassModalVariants}
               initial="hidden"
               animate="visible"
@@ -391,7 +409,7 @@ export function VaultOverlayProvider({
               </div>
 
               {/* Three ultra-simple primary vault destinations */}
-              <div className="mt-6 divide-y divide-arena-border/60 rounded-xl border border-arena-border/60 bg-arena-bg/40">
+              <div className="arena-liquid-glass-well mt-6 divide-y divide-arena-border/60 rounded-xl">
                 {/* 1. Prominent Pruned Files label */}
                 <button
                   type="button"
@@ -510,13 +528,14 @@ export function VaultOverlayProvider({
                     )}
                   >
                     <motion.span
-                      layout
+                      initial={false}
+                      animate={{ x: showLandingSplash ? 16 : 0 }}
                       transition={IOS_SPRING_SNAPPY}
                       className={cn(
                         "block h-3.5 w-3.5 rounded-full shadow-sm",
                         showLandingSplash
-                          ? "ml-auto bg-arena-bg"
-                          : "mr-auto bg-arena-fg-muted"
+                          ? "bg-arena-bg"
+                          : "bg-arena-fg-muted"
                       )}
                     />
                   </span>

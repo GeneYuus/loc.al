@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, Plus, RefreshCw } from "lucide-react";
+import { ArrowRight, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { BlockCard } from "@/components/BlockCard";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
@@ -61,7 +61,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const { openBlockModal } = useLightboxNav();
-  const { user: authUser } = useAuth();
+  const { user: authUser, authenticated } = useAuth();
 
   const rawTab = searchParams.get("tab");
   const activeTab: ProfileTab =
@@ -100,6 +100,10 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
   const [dbUnavailable, setDbUnavailable] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [newChannelOpen, setNewChannelOpen] = useState(false);
+  const [confirmRemoveMirrorId, setConfirmRemoveMirrorId] = useState<string | null>(null);
+  const [removingMirrorId, setRemovingMirrorId] = useState<string | null>(null);
+  const [mirrorActionNotice, setMirrorActionNotice] = useState<string | null>(null);
+  const [mirrorActionError, setMirrorActionError] = useState<string | null>(null);
 
   const requestKey = `${username}|${sort}|${visibility}|${origin}|${reloadTick}`;
   const loading = loadedKey !== requestKey;
@@ -107,6 +111,46 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
   const reload = useCallback(() => {
     setReloadTick((t) => t + 1);
   }, []);
+
+  const handleRemoveExternalMirror = useCallback(async (channel: ChannelSummary) => {
+    setRemovingMirrorId(channel.id);
+    setMirrorActionError(null);
+    setMirrorActionNotice(null);
+    try {
+      const res = await fetch(
+        `/api/sync/followed/${encodeURIComponent(channel.id)}`,
+        { method: "DELETE" }
+      );
+      const payload = (await res.json().catch(() => ({}))) as {
+        removed?: boolean;
+        removedChannelTitle?: string;
+        removedOrphanBlocks?: number;
+        preservedCollectedBlocks?: number;
+        removedMediaFiles?: number;
+        freedBytes?: number;
+        error?: string;
+      };
+      if (!res.ok) {
+        setMirrorActionError(
+          payload.error ?? "Unable to remove local channel mirror."
+        );
+        return;
+      }
+      setConfirmRemoveMirrorId(null);
+      const freedLabel =
+        payload.freedBytes && payload.freedBytes > 0
+          ? `, ${(payload.freedBytes / (1024 * 1024)).toFixed(payload.freedBytes >= 1024 * 1024 ? 1 : 2)} MB disk freed`
+          : "";
+      setMirrorActionNotice(
+        `Removed local mirror “${payload.removedChannelTitle || channel.title}” (${payload.removedOrphanBlocks ?? 0} uncollected blocks cleared${freedLabel}; ${payload.preservedCollectedBlocks ?? 0} collected blocks preserved; Are.na untouched).`
+      );
+      reload();
+    } catch {
+      setMirrorActionError("Network error while removing local mirror.");
+    } finally {
+      setRemovingMirrorId(null);
+    }
+  }, [reload]);
 
   useEffect(() => {
     return subscribeBlockCreatedEvent(() => {
@@ -437,6 +481,22 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
             {/* Body */}
             {activeTab === "channels" ? (
               <section aria-label="Profile channels" className="pt-8">
+                {mirrorActionNotice && (
+                  <p
+                    role="status"
+                    className="mb-4 rounded-[3px] border border-arena-open-border bg-arena-open-bg px-3.5 py-2.5 text-xs text-arena-open-fg"
+                  >
+                    {mirrorActionNotice}
+                  </p>
+                )}
+                {mirrorActionError && (
+                  <p
+                    role="alert"
+                    className="mb-4 rounded-[3px] border border-arena-private-border bg-arena-private-bg px-3.5 py-2.5 text-xs text-arena-private-fg"
+                  >
+                    {mirrorActionError}
+                  </p>
+                )}
                 {data.channels.length === 0 ? (
                   <div className="rounded-[3px] border border-arena-border bg-arena-surface px-6 py-12 text-center">
                     <p className="text-sm text-arena-fg-secondary">
@@ -445,103 +505,174 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                   </div>
                 ) : (
                   <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-                    {paginatedChannels.items.map((channel) => (
-                      <Link
-                        key={channel.id}
-                        href={`/${channel.ownerUsername}/${channel.slug}`}
-                        className={cn(
-                          "group flex min-w-0 flex-col justify-between rounded-[3px] border bg-arena-bg p-5 transition-colors hover:bg-arena-surface",
-                          VISIBILITY_BORDER[channel.visibility]
-                        )}
-                      >
-                        <div className="min-w-0 space-y-1.5">
-                          <div className="flex items-center justify-between gap-2 text-xs text-arena-fg-muted">
-                            <span
-                              className={cn(
-                                "inline-flex items-center gap-1.5 capitalize",
-                                VISIBILITY_TEXT[channel.visibility]
-                              )}
-                            >
-                              <ArenaIcon
-                                name={VISIBILITY_ICON[channel.visibility]}
-                                size={12}
-                              />
-                              <span>{channel.visibility}</span>
-                            </span>
-                            <div className="flex shrink-0 items-center gap-2">
-                              {channel.arenaChannelId && (
-                                <span className="text-[11px] font-medium text-arena-fg">
-                                  ↗ Are.na
-                                </span>
-                              )}
-                              <span className="arena-mono-axis">
-                                {channel.blockCount}{" "}
-                                {channel.blockCount === 1 ? "block" : "blocks"}
-                              </span>
-                            </div>
-                          </div>
+                    {paginatedChannels.items.map((channel) => {
+                      const canRemoveMirror =
+                        !data.user.isLocalOwner &&
+                        channel.isOwnChannel === false &&
+                        authenticated &&
+                        Boolean(channel.arenaChannelId);
+                      const confirming = confirmRemoveMirrorId === channel.id;
+                      const busy = removingMirrorId === channel.id;
 
-                          <h2
-                            className={cn(
-                              "truncate text-lg font-medium tracking-tight",
-                              VISIBILITY_TEXT[channel.visibility]
-                            )}
+                      return (
+                        <div
+                          key={channel.id}
+                          className={cn(
+                            "group flex min-w-0 flex-col justify-between rounded-[3px] border bg-arena-bg transition-colors hover:bg-arena-surface",
+                            VISIBILITY_BORDER[channel.visibility]
+                          )}
+                        >
+                          <Link
+                            href={`/${channel.ownerUsername}/${channel.slug}`}
+                            className="flex min-w-0 flex-1 flex-col justify-between p-5"
                           >
-                            {channel.title}
-                          </h2>
+                            <div className="min-w-0 space-y-1.5">
+                              <div className="flex items-center justify-between gap-2 text-xs text-arena-fg-muted">
+                                <span
+                                  className={cn(
+                                    "inline-flex items-center gap-1.5 capitalize",
+                                    VISIBILITY_TEXT[channel.visibility]
+                                  )}
+                                >
+                                  <ArenaIcon
+                                    name={VISIBILITY_ICON[channel.visibility]}
+                                    size={12}
+                                  />
+                                  <span>{channel.visibility}</span>
+                                </span>
+                                <div className="flex shrink-0 items-center gap-2">
+                                  {channel.arenaChannelId && (
+                                    <span className="text-[11px] font-medium text-arena-fg">
+                                      ↗ Are.na
+                                    </span>
+                                  )}
+                                  <span className="arena-mono-axis">
+                                    {channel.blockCount}{" "}
+                                    {channel.blockCount === 1
+                                      ? "block"
+                                      : "blocks"}
+                                  </span>
+                                </div>
+                              </div>
 
-                          {channel.descriptionMd && (
-                            <p className="arena-wrap-anywhere line-clamp-2 text-xs leading-relaxed text-arena-fg-muted">
-                              {channel.descriptionMd}
-                            </p>
+                              <h2
+                                className={cn(
+                                  "truncate text-lg font-medium tracking-tight",
+                                  VISIBILITY_TEXT[channel.visibility]
+                                )}
+                              >
+                                {channel.title}
+                              </h2>
+
+                              {channel.descriptionMd && (
+                                <p className="arena-wrap-anywhere line-clamp-2 text-xs leading-relaxed text-arena-fg-muted">
+                                  {channel.descriptionMd}
+                                </p>
+                              )}
+                            </div>
+
+                            {/* 4-slot preview strip */}
+                            <div className="mt-4 grid grid-cols-4 gap-2">
+                              {[0, 1, 2, 3].map((slot) => {
+                                const preview = channel.previewBlocks?.[slot];
+                                const thumbUrl = preview
+                                  ? toMediaUrl(
+                                      preview.thumbFilePath ||
+                                        preview.localFilePath
+                                    )
+                                  : null;
+
+                                return (
+                                  <div
+                                    key={slot}
+                                    className="flex aspect-square items-center justify-center overflow-hidden rounded-[2px] border border-arena-border bg-arena-surface"
+                                  >
+                                    {preview ? (
+                                      thumbUrl ? (
+                                        // eslint-disable-next-line @next/next/no-img-element
+                                        <img
+                                          src={thumbUrl}
+                                          alt={preview.title || preview.type}
+                                          referrerPolicy="no-referrer"
+                                          className="h-full w-full object-cover"
+                                        />
+                                      ) : (
+                                        <span className="line-clamp-3 p-1.5 text-[10px] leading-tight text-arena-fg-muted">
+                                          {preview.title ||
+                                            preview.contentMd ||
+                                            preview.type}
+                                        </span>
+                                      )
+                                    ) : (
+                                      <span
+                                        aria-hidden="true"
+                                        className="text-arena-fg-subtle opacity-30"
+                                      >
+                                        ·
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </Link>
+
+                          {canRemoveMirror && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-arena-border/70 px-5 py-2.5 text-[11px]">
+                              {confirming ? (
+                                <>
+                                  <span className="text-arena-fg-muted">
+                                    Local only · Are.na untouched
+                                  </span>
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() =>
+                                        void handleRemoveExternalMirror(channel)
+                                      }
+                                      className="cursor-pointer font-medium text-arena-private-fg hover:underline disabled:opacity-50"
+                                    >
+                                      {busy ? "Removing…" : "Confirm remove"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() =>
+                                        setConfirmRemoveMirrorId(null)
+                                      }
+                                      className="cursor-pointer text-arena-fg-muted hover:text-arena-fg"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                </>
+                              ) : (
+                                <>
+                                  <span className="text-arena-fg-muted">
+                                    Read-only local mirror
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      setConfirmRemoveMirrorId(channel.id)
+                                    }
+                                    className="inline-flex cursor-pointer items-center gap-1 text-arena-fg-muted transition-colors hover:text-arena-private-fg hover:underline disabled:opacity-50"
+                                  >
+                                    <Trash2
+                                      className="h-3 w-3"
+                                      aria-hidden="true"
+                                    />
+                                    <span>Remove local mirror</span>
+                                  </button>
+                                </>
+                              )}
+                            </div>
                           )}
                         </div>
-
-                        {/* 4-slot preview strip */}
-                        <div className="mt-4 grid grid-cols-4 gap-2">
-                          {[0, 1, 2, 3].map((slot) => {
-                            const preview = channel.previewBlocks?.[slot];
-                            const thumbUrl = preview
-                              ? toMediaUrl(
-                                  preview.thumbFilePath || preview.localFilePath
-                                )
-                              : null;
-
-                            return (
-                              <div
-                                key={slot}
-                                className="flex aspect-square items-center justify-center overflow-hidden rounded-[2px] border border-arena-border bg-arena-surface"
-                              >
-                                {preview ? (
-                                  thumbUrl ? (
-                                    // eslint-disable-next-line @next/next/no-img-element
-                                    <img
-                                      src={thumbUrl}
-                                      alt={preview.title || preview.type}
-                                      referrerPolicy="no-referrer"
-                                      className="h-full w-full object-cover"
-                                    />
-                                  ) : (
-                                    <span className="line-clamp-3 p-1.5 text-[10px] leading-tight text-arena-fg-muted">
-                                      {preview.title ||
-                                        preview.contentMd ||
-                                        preview.type}
-                                    </span>
-                                  )
-                                ) : (
-                                  <span
-                                    aria-hidden="true"
-                                    className="text-arena-fg-subtle opacity-30"
-                                  >
-                                    ·
-                                  </span>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </Link>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
                 {data.channels.length > 0 && (

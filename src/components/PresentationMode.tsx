@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Markdown from "react-markdown";
 import {
@@ -13,6 +13,7 @@ import {
   Paperclip,
   X,
 } from "lucide-react";
+import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import { isSafeHttpUrl, toMediaUrl } from "@/lib/media-url";
 import type { BlockSummary, ConnectionWithBlock } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -34,6 +35,14 @@ export function PresentationMode({
 }: PresentationModeProps) {
   const [index, setIndex] = useState(initialIndex);
   const [showInfo, setShowInfo] = useState(true);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useModalAccessibility({
+    containerRef,
+    open: true,
+    onClose: onExit,
+    closeOnEscape: false,
+  });
 
   const safeIndex =
     connections.length === 0
@@ -103,10 +112,11 @@ export function PresentationMode({
 
   return (
     <div
+      ref={containerRef}
       role="dialog"
       aria-modal="true"
       aria-label={`Presentation mode for ${channelTitle}`}
-      className="fixed inset-0 z-50 flex flex-col bg-arena-bg text-arena-fg"
+      className="fixed inset-0 z-[70] flex flex-col bg-arena-bg text-arena-fg"
     >
       {/* Minimal Top Controls */}
       <header className="flex shrink-0 items-center justify-between gap-4 border-b border-arena-border px-6 py-3.5">

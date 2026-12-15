@@ -20,6 +20,10 @@ import {
   serializeUserSummary,
   setSessionCookie,
 } from "@/lib/auth";
+import {
+  consumeRegisterRateLimit,
+  extractClientIp,
+} from "@/lib/auth-ratelimit";
 import { hashPassword } from "@/lib/crypto";
 
 export const runtime = "nodejs";
@@ -50,6 +54,23 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         { error: "Cross-origin registration request blocked." },
         { status: 403 }
+      );
+    }
+
+    const clientIp = extractClientIp(request);
+    const rateLimit = await consumeRegisterRateLimit(clientIp);
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        {
+          error:
+            "Too many registration attempts from this network. Please try again later.",
+        },
+        {
+          status: 429,
+          headers: {
+            "Retry-After": String(rateLimit.retryAfterSeconds),
+          },
+        }
       );
     }
 

@@ -4,7 +4,7 @@ import { z } from "zod";
 import { db } from "@/db";
 import { arenaCredentials, syncRuns } from "@/db/schema";
 import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
-import { getOptionalSession } from "@/lib/auth";
+import { getOptionalSession, isAllowedCookieOrigin } from "@/lib/auth";
 import { getDemoArenaConnectionSummary } from "@/lib/demo-arena-cred";
 import { runDemoArenaSync } from "@/lib/demo-arena-sync";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
@@ -42,6 +42,13 @@ function serializeSyncRun(row: typeof syncRuns.$inferSelect): SyncRunSummary {
 
 export async function POST(request: NextRequest) {
   try {
+    if (!isAllowedCookieOrigin(request)) {
+      return NextResponse.json(
+        { error: "Cross-origin cookie mutation blocked." },
+        { status: 403 }
+      );
+    }
+
     let rawBody: unknown = {};
     try {
       rawBody = await request.json();
