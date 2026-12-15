@@ -11,6 +11,7 @@ import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { enqueueUserSyncJob, RedisUnavailableError } from "@/lib/queue";
 import {
   canRunPushSyncForScope,
+  findActiveSyncRunForUser,
   READ_ONLY_PUSH_SKIP_NOTICE,
 } from "@/lib/sync-engine";
 import type { SyncRunSummary } from "@/lib/types";
@@ -68,10 +69,11 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const { direction } = parsed.data;
+      const { direction, forceFull } = parsed.data;
       if (direction === "push" && demoCred.scope !== "write") {
         return NextResponse.json({
           skipped: true,
+          coalesced: false,
           notice: READ_ONLY_PUSH_SKIP_NOTICE,
           run: null,
           job: null,
@@ -79,9 +81,10 @@ export async function POST(request: NextRequest) {
       }
 
       try {
-        const result = await runDemoArenaSync(direction);
+        const result = await runDemoArenaSync(direction, { forceFull });
         return NextResponse.json({
           skipped: false,
+          coalesced: Boolean(result.coalesced),
           notice: result.notice,
           run: result.run,
           job: null,
@@ -145,6 +148,21 @@ export async function POST(request: NextRequest) {
         ? (scopeCheck.notice ?? READ_ONLY_PUSH_SKIP_NOTICE)
         : null;
 
+    // Single-flight guard: reuse any active/queued sync run instead of double syncing
+    const activeRun = await findActiveSyncRunForUser(session.user.id);
+    if (activeRun) {
+      return NextResponse.json(
+        {
+          skipped: false,
+          coalesced: true,
+          notice: "Sync already in progress — reusing active run.",
+          run: serializeSyncRun(activeRun),
+          job: null,
+        },
+        { status: 200 }
+      );
+    }
+
     const [runRow] = await db
       .insert(syncRuns)
       .values({
@@ -161,9 +179,32 @@ export async function POST(request: NextRequest) {
         forceFull,
       });
 
+      if (job.coalesced) {
+        await db
+          .update(syncRuns)
+          .set({
+            status: "completed",
+            errorSummary: "Coalesced onto existing active sync job.",
+            finishedAt: new Date(),
+          })
+          .where(eq(syncRuns.id, runRow.id));
+
+        return NextResponse.json(
+          {
+            skipped: false,
+            coalesced: true,
+            notice: "Sync already in progress — reusing active run.",
+            run: serializeSyncRun(runRow),
+            job,
+          },
+          { status: 200 }
+        );
+      }
+
       return NextResponse.json(
         {
           skipped: false,
+          coalesced: false,
           notice,
           run: serializeSyncRun(runRow),
           job,

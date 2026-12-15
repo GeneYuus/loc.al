@@ -1,10 +1,12 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { Check, Plus, Search, X } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { useKeyboardListNavigation } from "@/hooks/use-keyboard-list-navigation";
+import { glassPopoverVariants } from "@/lib/motion";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type { ChannelSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -84,11 +86,13 @@ export function ConnectPopover({
             setError(channelsData.error);
           } else {
             setError(null);
-            const allChannels = channelsData.channels ?? [];
+            const ownChannels = (channelsData.channels ?? []).filter(
+              (c) => c.isOwnChannel !== false
+            );
             setChannels(
               isChannelNestMode
-                ? allChannels.filter((c) => c.id !== linkedChannelId)
-                : allChannels
+                ? ownChannels.filter((c) => c.id !== linkedChannelId)
+                : ownChannels
             );
           }
           if (connData.connections) {
@@ -311,24 +315,29 @@ export function ConnectPopover({
       onEscape: onClose,
     });
 
-  if (!open) return null;
-
   return (
-    <div
-      ref={containerRef}
-      role="dialog"
-      aria-label={
-        isChannelNestMode
-          ? `Connect channel ${blockTitle || ""} into other channels`
-          : `Connect ${blockTitle || "block"} to channels`
-      }
-      onKeyDown={handleKeyDown}
-      onClick={(e) => e.stopPropagation()}
-      className={cn(
-        "z-50 w-72 max-w-full box-border border border-arena-border-strong bg-arena-bg shadow-sm",
-        className
-      )}
-    >
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          key="connect-popover"
+          ref={containerRef}
+          role="dialog"
+          aria-label={
+            isChannelNestMode
+              ? `Connect channel ${blockTitle || ""} into other channels`
+              : `Connect ${blockTitle || "block"} to channels`
+          }
+          variants={glassPopoverVariants}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+          onKeyDown={handleKeyDown}
+          onClick={(e) => e.stopPropagation()}
+          className={cn(
+            "arena-liquid-glass-subtle z-50 w-72 max-w-full box-border overflow-hidden rounded-xl",
+            className
+          )}
+        >
       <div className="flex items-center justify-between gap-2 border-b border-arena-border px-3 py-2">
         <span className="truncate text-xs font-medium text-arena-fg">
           {isChannelNestMode ? "Connect channel to..." : "Connect to channel"}
@@ -464,10 +473,12 @@ export function ConnectPopover({
         </div>
       )}
 
-      <div className="flex items-center justify-between border-t border-arena-border px-3 py-1.5 text-[11px] text-arena-fg-subtle">
+      <div className="flex items-center justify-between border-t border-arena-border/60 px-3 py-1.5 text-[11px] text-arena-fg-subtle">
         <span>↑↓ navigate · Enter toggle</span>
         <span>Esc close</span>
       </div>
-    </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

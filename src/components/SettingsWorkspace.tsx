@@ -2,15 +2,15 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { motion } from "motion/react";
 import {
   ArrowRight,
   Check,
-  KeyRound,
   LayoutGrid,
   Moon,
   Palette,
-  RefreshCw,
+  PanelTop,
   Sun,
   Sunrise,
   Sunset,
@@ -20,7 +20,9 @@ import {
 import { ArenaIcon } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { TopBar } from "@/components/TopBar";
+import { useVaultOverlay } from "@/components/VaultOverlayProvider";
 import { useTheme } from "@/hooks/use-theme";
+import { IOS_SPRING_SNAPPY } from "@/lib/motion";
 import {
   ARENA_THEME_METADATA,
   COLORS,
@@ -36,7 +38,7 @@ import type {
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-type SettingsTab = "appearance" | "profile" | "sync";
+type SettingsTab = "appearance" | "profile";
 
 function renderThemeIcon(id: UserThemePreference) {
   switch (id) {
@@ -193,22 +195,36 @@ function ThemeSwatchPreview({
 }
 
 export function SettingsWorkspace() {
+  const router = useRouter();
+  const pathname = usePathname();
   const searchParams = useSearchParams();
-  const initialTab = ((): SettingsTab => {
-    const raw = searchParams.get("tab");
-    if (raw === "profile" || raw === "sync") return raw;
-    return "appearance";
-  })();
+  const activeTab: SettingsTab =
+    searchParams.get("tab") === "profile" ? "profile" : "appearance";
 
-  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const handleTabChange = (nextTab: SettingsTab) => {
+    const params = new URLSearchParams(searchParams.toString());
+    if (nextTab === "appearance") {
+      params.delete("tab");
+    } else {
+      params.set("tab", nextTab);
+    }
+    const query = params.toString();
+    router.push(query ? `${pathname}?${query}` : pathname, { scroll: false });
+  };
+
   const {
     authenticated,
     user,
     preferences,
-    arenaConnection,
     applyAuthSnapshot,
   } = useAuth();
   const { theme, themePreference, setTheme } = useTheme();
+  const {
+    showLandingSplash,
+    savingSplashPref,
+    setShowLandingSplash,
+    openSplash,
+  } = useVaultOverlay();
 
   const [savingPref, setSavingPref] = useState(false);
   const [prefNotice, setPrefNotice] = useState<string | null>(null);
@@ -334,8 +350,8 @@ export function SettingsWorkspace() {
             </h1>
             <p className="max-w-2xl text-xs leading-relaxed text-arena-fg-secondary sm:text-sm">
               Customize loc.al with Are.na&apos;s official Light, Dark, Dawn,
-              Dusk, and solar Twilight themes, manage your profile, or open sync
-              and archive controls.
+              Dusk, and solar Twilight themes, layout defaults, and your local
+              profile.
             </p>
           </div>
 
@@ -349,7 +365,6 @@ export function SettingsWorkspace() {
               [
                 { id: "appearance", label: "Appearance" },
                 { id: "profile", label: "Profile" },
-                { id: "sync", label: "Are.na & Sync" },
               ] as const
             ).map((tab) => (
               <button
@@ -357,7 +372,7 @@ export function SettingsWorkspace() {
                 type="button"
                 role="tab"
                 aria-selected={activeTab === tab.id}
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => handleTabChange(tab.id)}
                 className={cn(
                   "cursor-pointer whitespace-nowrap rounded-[2px] px-3 py-1.5 text-xs font-medium transition-colors",
                   activeTab === tab.id
@@ -546,6 +561,82 @@ export function SettingsWorkspace() {
                 </div>
               </div>
             </section>
+
+            {/* Home Splash Screen Preference */}
+            <section className="flex flex-col gap-4 rounded-[3px] border border-arena-border bg-arena-surface p-5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 space-y-1">
+                <div className="flex items-center gap-2">
+                  <PanelTop
+                    className="h-4 w-4 text-arena-fg-secondary"
+                    aria-hidden="true"
+                  />
+                  <h2 className="text-sm font-medium text-arena-fg">
+                    Home Splash Screen
+                  </h2>
+                </div>
+                <p className="text-xs leading-relaxed text-arena-fg-muted">
+                  Show the Liquid Glass vault overview (Pruned Files, Sync Bridge,
+                  and Offline View) every time you visit the home page. You can
+                  always open it manually from your profile menu or Offline View.
+                </p>
+              </div>
+
+              <div className="flex shrink-0 flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={openSplash}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-border bg-arena-bg px-3 py-2 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
+                >
+                  <span>Preview</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={showLandingSplash}
+                  aria-label="Show splash screen on home visits"
+                  disabled={savingSplashPref}
+                  onClick={async () => {
+                    const next = !showLandingSplash;
+                    setPrefError(null);
+                    await setShowLandingSplash(next);
+                    setPrefNotice(
+                      authenticated
+                        ? next
+                          ? "Home splash screen enabled for your account."
+                          : "Home splash screen disabled for your account."
+                        : next
+                          ? "Home splash screen enabled in this browser."
+                          : "Home splash screen disabled in this browser."
+                    );
+                  }}
+                  className="inline-flex cursor-pointer items-center gap-2.5 disabled:opacity-60"
+                >
+                  <span
+                    className={cn(
+                      "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors",
+                      showLandingSplash
+                        ? "border-arena-fg bg-arena-fg"
+                        : "border-arena-border-strong bg-arena-bg"
+                    )}
+                  >
+                    <motion.span
+                      layout
+                      transition={IOS_SPRING_SNAPPY}
+                      className={cn(
+                        "block h-3.5 w-3.5 rounded-full shadow-sm",
+                        showLandingSplash
+                          ? "ml-auto bg-arena-bg"
+                          : "mr-auto bg-arena-fg-muted"
+                      )}
+                    />
+                  </span>
+                  <span className="arena-mono-axis min-w-[2.25rem] text-xs font-medium text-arena-fg">
+                    {showLandingSplash ? "On" : "Off"}
+                  </span>
+                </button>
+              </div>
+            </section>
           </div>
         )}
 
@@ -666,78 +757,6 @@ export function SettingsWorkspace() {
           </section>
         )}
 
-        {/* TAB 3: ARE.NA & SYNC */}
-        {activeTab === "sync" && (
-          <section className="grid gap-5 md:grid-cols-2">
-            <div className="flex flex-col justify-between gap-4 rounded-[3px] border border-arena-border bg-arena-surface p-6">
-              <div className="space-y-2">
-                <div className="flex items-center gap-2 text-xs font-medium text-arena-fg-muted">
-                  <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Are.na Account Bridge</span>
-                </div>
-                <h2 className="text-base font-medium text-arena-fg">
-                  {arenaConnection?.connected
-                    ? `Connected as @${arenaConnection.arenaUsername || "are.na"}`
-                    : "Connect your Are.na account"}
-                </h2>
-                <p className="text-xs leading-relaxed text-arena-fg-secondary">
-                  {arenaConnection?.connected
-                    ? `Authenticated via ${
-                        arenaConnection.authMethod === "oauth2"
-                          ? "OAuth 2.0"
-                          : "Personal Access Token"
-                      } (${arenaConnection.scope} scope${
-                        arenaConnection.arenaTier
-                          ? ` · ${arenaConnection.arenaTier} tier`
-                          : ""
-                      }).`
-                    : "Link your Are.na Personal Access Token or OAuth 2.0 account to unlock live Feed, Notifications, Groups, Following, and Bidirectional Sync."}
-                </p>
-              </div>
-              <div>
-                <Link
-                  href="/setup?step=2"
-                  className="inline-flex items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
-                >
-                  <span>
-                    {arenaConnection?.connected
-                      ? "Manage Are.na Credentials"
-                      : "Connect Are.na"}
-                  </span>
-                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                </Link>
-              </div>
-            </div>
-
-            <div className="flex flex-col justify-between gap-4 rounded-[3px] border border-arena-border bg-arena-surface p-6">
-              <div className="space-y-2">
-                <div className="flex items-center gap-2 text-xs font-medium text-arena-fg-muted">
-                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Bidirectional Sync &amp; Auto-Pruner</span>
-                </div>
-                <h2 className="text-base font-medium text-arena-fg">
-                  Sync Dashboard &amp; Local Vault
-                </h2>
-                <p className="text-xs leading-relaxed text-arena-fg-secondary">
-                  Manage Pull Mirror vs. Bidirectional channels, monitor live
-                  Are.na dual-bucket rate limits, configure automatic online
-                  block-space pruning ({preferences.pruneLowWater}–
-                  {preferences.pruneHighWater} of {preferences.onlineBlockCap}),
-                  and restore archived blocks.
-                </p>
-              </div>
-              <div>
-                <Link
-                  href="/settings/sync"
-                  className="inline-flex items-center gap-1.5 rounded-[3px] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
-                >
-                  <span>Open Sync &amp; Archive Dashboard</span>
-                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                </Link>
-              </div>
-            </div>
-          </section>
-        )}
       </main>
     </div>
   );

@@ -52,6 +52,7 @@ export async function GET(request: NextRequest) {
         channelSlug: channels.slug,
         channelTitle: channels.title,
         channelVisibility: channels.visibility,
+        channelOwnerId: channels.ownerId,
         channelOwnerUsername: channelOwnerUsers.username,
         channelArenaId: channels.arenaChannelId,
         channelBlockCount: sql<number>`coalesce((select count(*)::int from connections c2 where c2.channel_id = ${channels.id}), 0)`,
@@ -153,6 +154,7 @@ export async function GET(request: NextRequest) {
         channelOwnerUsername: row.channelOwnerUsername,
         channelBlockCount: Number(row.channelBlockCount ?? 0),
         channelArenaId: row.channelArenaId,
+        channelIsOwn: viewerId ? row.channelOwnerId === viewerId : false,
         block: blockSummary,
       };
     });

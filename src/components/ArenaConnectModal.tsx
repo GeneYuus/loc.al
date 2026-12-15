@@ -222,11 +222,11 @@ export function ArenaConnectModal({
                 </button>
 
                 <Link
-                  href="/settings/sync"
+                  href="/bridge?tab=sync"
                   onClick={onClose}
                   className="ml-auto inline-flex items-center gap-1 text-xs text-arena-fg-muted hover:text-arena-fg hover:underline"
                 >
-                  <span>Sync settings</span>
+                  <span>Manage sync</span>
                   <ArrowRight className="h-3 w-3" aria-hidden="true" />
                 </Link>
               </div>

@@ -65,7 +65,9 @@ export function BridgeConnectPopover({
           return;
         }
         setError(null);
-        setChannels(data.channels ?? []);
+        setChannels(
+          (data.channels ?? []).filter((c) => c.isOwnChannel !== false)
+        );
       })
       .catch(() => {
         if (!cancelled) {

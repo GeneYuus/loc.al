@@ -23,6 +23,7 @@ import type {
   DiscoveryFeedItem,
   DiscoveryFeedResponse,
   DiscoveryItemSource,
+  DiscoveryScope,
 } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -61,14 +62,29 @@ export async function GET(request: NextRequest) {
       Math.min(48, Number.isFinite(parsedLimit) ? parsedLimit : 24)
     );
 
+    const rawScope = searchParams.get("scope");
+    const scope: DiscoveryScope =
+      rawScope === "mine" || rawScope === "all" ? rawScope : "network";
+
     if (isDemoModeEnabled()) {
-      const demoResponse = await getDemoDiscoveryFeed({ seed, cursor, limit });
+      const demoResponse = await getDemoDiscoveryFeed({
+        seed,
+        cursor,
+        limit,
+        scope,
+      });
       return NextResponse.json(demoResponse);
     }
 
     await ensureDbAndOwner();
     const session = await getOptionalSession(request);
     const viewerId = session?.user.id ?? null;
+    const mySlugs = new Set(
+      [
+        session?.user.username?.trim().toLowerCase() ?? "",
+        session?.arenaConnection?.arenaUsername?.trim().toLowerCase() ?? "",
+      ].filter(Boolean)
+    );
 
     const halfLifeDays = normalizeHalfLifeDays(
       session?.preferences.discoveryHalfLifeDays ??
@@ -80,6 +96,7 @@ export async function GET(request: NextRequest) {
     const vaultRows = await db
       .select({
         id: blocks.id,
+        authorId: blocks.authorId,
         type: blocks.type,
         title: blocks.title,
         descriptionMd: blocks.descriptionMd,
@@ -110,6 +127,10 @@ export async function GET(request: NextRequest) {
       if (typeof row.arenaBlockId === "number") {
         savedArenaBlockIds.add(row.arenaBlockId);
       }
+      const isMine = viewerId !== null && row.authorId === viewerId;
+      if (scope === "network" && isMine) continue;
+      if (scope === "mine" && !isMine) continue;
+
       candidates.push({
         id: `vault:${row.id}`,
         source: "local_vault",
@@ -139,18 +160,28 @@ export async function GET(request: NextRequest) {
       ? ["arena_view_cache", "miniflux_rss", "local_folder"]
       : ["arena_view_cache", "local_folder"];
 
-    const ephemeralRows = await db
-      .select()
-      .from(discoveryItems)
-      .where(inArray(discoveryItems.source, allowedEphemeralSources))
-      .orderBy(desc(discoveryItems.publishedAt))
-      .limit(350);
+    const ephemeralRows =
+      scope === "mine"
+        ? []
+        : await db
+            .select()
+            .from(discoveryItems)
+            .where(inArray(discoveryItems.source, allowedEphemeralSources))
+            .orderBy(desc(discoveryItems.publishedAt))
+            .limit(350);
 
     for (const row of ephemeralRows) {
       // Deduplicate against blocks already permanently saved in the user's vault
       if (
         typeof row.arenaBlockId === "number" &&
         savedArenaBlockIds.has(row.arenaBlockId)
+      ) {
+        continue;
+      }
+      if (
+        scope === "network" &&
+        row.authorSlug &&
+        mySlugs.has(row.authorSlug.trim().toLowerCase())
       ) {
         continue;
       }
@@ -256,6 +287,7 @@ export async function GET(request: NextRequest) {
       totalPoolCount: page.totalPoolCount,
       halfLifeDays,
       minifluxIncluded,
+      scope,
       sourceCounts,
       items,
     };

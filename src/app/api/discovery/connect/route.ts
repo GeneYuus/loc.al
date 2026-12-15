@@ -13,6 +13,7 @@ import {
 } from "@/lib/cache-budget";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { promoteDemoDiscoveryItem } from "@/lib/demo-store";
+import { scheduleDebouncedUserPush } from "@/lib/queue";
 import { ssrfSafeFetch } from "@/lib/scraper";
 import { storeMediaBuffer } from "@/lib/storage";
 
@@ -128,6 +129,15 @@ export async function POST(request: NextRequest) {
     }
     const permittedIds = permittedChannels.map((ch) => ch.id);
 
+    const bidirectionalOwnerIds = new Set<string>();
+    const bidirectionalChannelIds = new Set<string>();
+    for (const ch of permittedChannels) {
+      if (ch.bridgeSyncMode === "bidirectional") {
+        bidirectionalChannelIds.add(ch.id);
+        bidirectionalOwnerIds.add(ch.ownerId);
+      }
+    }
+
     // Path A: Are.na item -> full mirror via mirrorAndUpsertArenaBlock (with offline fallback)
     if (typeof item.arenaBlockId === "number") {
       try {
@@ -136,6 +146,22 @@ export async function POST(request: NextRequest) {
           includeRemoteConnections: false,
           actorUserId: actor.id,
         });
+        if (bidirectionalChannelIds.size > 0) {
+          const bidirIds = Array.from(bidirectionalChannelIds);
+          await db
+            .update(connections)
+            .set({ syncState: "pending_push" })
+            .where(
+              and(
+                eq(connections.blockId, mirrored.localBlockId),
+                inArray(connections.channelId, bidirIds),
+                sql`${connections.arenaConnectionId} is null`
+              )
+            );
+          for (const ownerId of bidirectionalOwnerIds) {
+            void scheduleDebouncedUserPush(ownerId);
+          }
+        }
         return NextResponse.json({
           blockId: mirrored.localBlockId,
           connectedChannelIds: permittedIds,
@@ -266,7 +292,9 @@ export async function POST(request: NextRequest) {
     }
 
     const now = new Date();
+    let anyBidirectionalCreated = false;
     for (const chId of permittedIds) {
+      const isBidirectional = bidirectionalChannelIds.has(chId);
       const [existingConn] = await db
         .select({ id: connections.id })
         .from(connections)
@@ -290,14 +318,29 @@ export async function POST(request: NextRequest) {
           connectedById: actor.id,
           position: nextPos,
           connectedAt: now,
-          syncState: "local_only",
+          syncState: isBidirectional ? "pending_push" : "local_only",
         });
+        if (isBidirectional) {
+          anyBidirectionalCreated = true;
+        }
       }
 
       await db
         .update(channels)
         .set({ updatedAt: now })
         .where(eq(channels.id, chId));
+    }
+
+    if (anyBidirectionalCreated) {
+      await db
+        .update(blocks)
+        .set({ syncState: "pending_push", updatedAt: now })
+        .where(
+          and(eq(blocks.id, blockId), eq(blocks.syncState, "local_only"))
+        );
+      for (const ownerId of bidirectionalOwnerIds) {
+        void scheduleDebouncedUserPush(ownerId);
+      }
     }
 
     return NextResponse.json({

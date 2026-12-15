@@ -1,4 +1,4 @@
-import React from "react";
+import React, { Suspense } from "react";
 import { ProfileWorkspace } from "@/components/ProfileWorkspace";
 
 export default async function UserProfilePage({
@@ -7,5 +7,15 @@ export default async function UserProfilePage({
   params: Promise<{ username: string }>;
 }) {
   const { username } = await params;
-  return <ProfileWorkspace username={decodeURIComponent(username)} />;
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center bg-arena-bg text-sm text-arena-fg-muted">
+          Loading profile…
+        </div>
+      }
+    >
+      <ProfileWorkspace username={decodeURIComponent(username)} />
+    </Suspense>
+  );
 }

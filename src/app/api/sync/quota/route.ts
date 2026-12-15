@@ -2,10 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
 import { createArenaV3ClientForUser } from "@/lib/arena-v3-client";
 import { getOptionalSession } from "@/lib/auth";
+import {
+  computeNextScheduledRunAt,
+  DEFAULT_PRUNE_INTERVAL_MINUTES,
+} from "@/lib/autopilot";
 import { getDemoArenaConnectionSummary } from "@/lib/demo-arena-cred";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
-import { getDemoSyncStatsAndChannels } from "@/lib/demo-store";
-import { getQuotaSummaryForUser } from "@/lib/quota-pruner";
+import { computeTargetPruneCount, getQuotaSummaryForUser } from "@/lib/quota-pruner";
+import { ensureDemoStoreLoaded, getDemoSyncStatsAndChannels } from "@/lib/demo-store";
 import type { QuotaSummaryResponse } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -15,27 +19,51 @@ export async function GET(request: NextRequest) {
   try {
     if (isDemoModeEnabled()) {
       const cred = getDemoArenaConnectionSummary();
-      const [{ stats }, client] = await Promise.all([
+      const [store, { stats }, client] = await Promise.all([
+        ensureDemoStoreLoaded(),
         getDemoSyncStatsAndChannels(),
         createArenaV3ClientForUser(null),
       ]);
       const rateLimit = await client.getRateLimitTelemetry();
+      const onlineBlockCap = store.preferences.onlineBlockCap ?? 200;
+      const pruneHighWater = store.preferences.pruneHighWater ?? 185;
+      const pruneLowWater = store.preferences.pruneLowWater ?? 160;
+      const pruneIntervalMinutes =
+        store.preferences.pruneIntervalMinutes ?? DEFAULT_PRUNE_INTERVAL_MINUTES;
+      const activeOnlineLocalCount = stats.ownedSyncedBlocks;
+      const { overHighWater, targetPruneCount } = computeTargetPruneCount({
+        effectiveOnlineCount: activeOnlineLocalCount,
+        pruneHighWater,
+        pruneLowWater,
+      });
+
+      const connected = Boolean(cred?.connected);
+      const writeEnabled = cred?.scope === "write";
+      const autoPruneEnabled = Boolean(store.preferences.autoPruneEnabled);
+
       const demoQuota: QuotaSummaryResponse = {
-        connected: Boolean(cred?.connected),
-        writeEnabled: cred?.scope === "write",
-        autoPruneEnabled: false,
-        onlineBlockCap: 200,
-        pruneHighWater: 185,
-        pruneLowWater: 150,
-        activeOnlineLocalCount: stats.syncedBlocks,
+        connected,
+        writeEnabled,
+        autoPruneEnabled,
+        onlineBlockCap,
+        pruneHighWater,
+        pruneLowWater,
+        activeOnlineLocalCount,
+        externalSyncedBlockCount: stats.externalSyncedBlocks,
         remoteMeBlockCount: null,
-        effectiveOnlineCount: stats.syncedBlocks,
-        overHighWater: false,
-        targetPruneCount: 0,
+        effectiveOnlineCount: activeOnlineLocalCount,
+        overHighWater,
+        targetPruneCount,
         skippedProtectedCount: 0,
         rateLimit,
         nextEligibleQueue: [],
         auditLog: [],
+        pruneIntervalMinutes,
+        lastAutoPruneAt: null,
+        nextAutoPruneAt:
+          connected && writeEnabled && autoPruneEnabled
+            ? computeNextScheduledRunAt(pruneIntervalMinutes, null)
+            : null,
       };
       return NextResponse.json(demoQuota);
     }

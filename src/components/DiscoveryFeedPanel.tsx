@@ -2,14 +2,26 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Check, CheckCircle2, Plus, RefreshCw, X } from "lucide-react";
 import { ArenaConnectModal } from "@/components/ArenaConnectModal";
 import { useAuth } from "@/components/AuthProvider";
 import { BlockLightbox } from "@/components/BlockLightbox";
+import { useLightboxNav } from "@/components/LightboxNavProvider";
+import { PaginationBar } from "@/components/PaginationBar";
+import { seedBlockPreviews } from "@/lib/block-cache";
 import { generateDiscoverySeed } from "@/lib/feed-ranker";
 import { toMediaUrl } from "@/lib/media-url";
+import {
+  buildCanonicalBlockId,
+  buildUrlWithParams,
+  DEFAULT_GRID_PAGE_SIZE,
+  paginateItems,
+  parsePageParam,
+} from "@/lib/pagination";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
+  BlockSummary,
   ChannelSummary,
   DiscoveryFeedItem,
   DiscoveryFeedResponse,
@@ -120,16 +132,21 @@ function DiscoveryPromotePopover({
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const ownChannels = useMemo(
+    () => channels.filter((c) => c.isOwnChannel !== false),
+    [channels]
+  );
+
   const filteredChannels = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return channels.slice(0, 12);
-    return channels
+    if (!q) return ownChannels.slice(0, 12);
+    return ownChannels
       .filter(
         (c) =>
           c.title.toLowerCase().includes(q) || c.slug.toLowerCase().includes(q)
       )
       .slice(0, 12);
-  }, [channels, query]);
+  }, [ownChannels, query]);
 
   const promoteToChannel = async (channel: ChannelSummary) => {
     if (!item.discoveryItemId) return;
@@ -295,13 +312,70 @@ export function DiscoveryFeedPanel({
   onVaultUpdated,
   onChannelCreated,
 }: DiscoveryFeedPanelProps) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const { openBlockModal } = useLightboxNav();
   const { authenticated, arenaConnection, promptSignIn } = useAuth();
 
-  const [viewFilter, setViewFilter] = useState<ExploreViewFilter>(initialView);
-  const [sortMode, setSortMode] = useState<ExploreSortMode>("recent");
+  const rawView = searchParams.get("view");
+  const viewFilter: ExploreViewFilter =
+    rawView === "all" || rawView === "channels" || rawView === "blocks"
+      ? rawView
+      : initialView;
+  const rawSort = searchParams.get("sort");
+  const sortMode: ExploreSortMode = rawSort === "random" ? "random" : "recent";
+  const includeMyBlocks = searchParams.get("mine") === "1";
+  const currentPage = parsePageParam(searchParams.get("page"));
+  const baseTabParam = searchParams.get("tab");
+  const baseModeParam = searchParams.get("mode");
+
   const [seed, setSeed] = useState<number>(() => generateDiscoverySeed());
   const [reloadTick, setReloadTick] = useState(0);
   const [loadedRequestKey, setLoadedRequestKey] = useState<string | null>(null);
+
+  const buildExploreHref = useCallback(
+    (overrides: {
+      view?: ExploreViewFilter;
+      sort?: ExploreSortMode;
+      mine?: boolean;
+      page?: number;
+    }) => {
+      const nextView = overrides.view ?? viewFilter;
+      const nextSort = overrides.sort ?? sortMode;
+      const nextMine = overrides.mine ?? includeMyBlocks;
+      const nextPage = overrides.page ?? currentPage;
+      const isChannelsRoot = baseTabParam === "channels";
+      return buildUrlWithParams("/", {
+        tab: isChannelsRoot ? "channels" : undefined,
+        mode: isChannelsRoot ? undefined : baseModeParam || "discovery",
+        view: nextView !== initialView ? nextView : undefined,
+        sort: nextSort !== "recent" ? nextSort : undefined,
+        mine: nextMine ? "1" : undefined,
+        page: nextPage > 1 ? String(nextPage) : undefined,
+      });
+    },
+    [
+      baseModeParam,
+      baseTabParam,
+      currentPage,
+      includeMyBlocks,
+      initialView,
+      sortMode,
+      viewFilter,
+    ]
+  );
+
+  const navigateExplore = useCallback(
+    (overrides: {
+      view?: ExploreViewFilter;
+      sort?: ExploreSortMode;
+      mine?: boolean;
+      page?: number;
+    }) => {
+      router.push(buildExploreHref(overrides), { scroll: false });
+    },
+    [buildExploreHref, router]
+  );
 
   const [items, setItems] = useState<DiscoveryFeedItem[]>([]);
   const [nextCursor, setNextCursor] = useState<number | null>(null);
@@ -325,15 +399,16 @@ export function DiscoveryFeedPanel({
 
   const sentinelRef = useRef<HTMLDivElement>(null);
   const arenaConnected = Boolean(authenticated && arenaConnection?.connected);
-  const requestKey = `${seed}|${reloadTick}`;
+  const discoveryScope = includeMyBlocks ? "all" : "network";
+  const requestKey = `${seed}|${discoveryScope}|${reloadTick}`;
   const loading = loadedRequestKey !== requestKey;
 
   useEffect(() => {
     let cancelled = false;
-    const currentKey = `${seed}|${reloadTick}`;
+    const currentKey = `${seed}|${discoveryScope}|${reloadTick}`;
 
     fetch(
-      `/api/feed/discovery?seed=${encodeURIComponent(String(seed))}&limit=24`,
+      `/api/feed/discovery?seed=${encodeURIComponent(String(seed))}&limit=24&scope=${encodeURIComponent(discoveryScope)}`,
       { cache: "no-store" }
     )
       .then(async (res) => {
@@ -346,9 +421,48 @@ export function DiscoveryFeedPanel({
           return;
         }
         setError(null);
-        setItems(data.items ?? []);
+        const nextItems = data.items ?? [];
+        setItems(nextItems);
         setNextCursor(data.nextCursor ?? null);
         setHasMore(Boolean(data.hasMore));
+        // Seed local vault previews so clicking any local block in Explore opens in 0ms
+        const seedable: BlockSummary[] = [];
+        for (const entry of nextItems) {
+          if (!entry.localBlockId) continue;
+          seedable.push({
+            id: entry.localBlockId,
+            authorId: entry.authorSlug || "local",
+            type: entry.type,
+            title: entry.title,
+            descriptionMd: entry.descriptionMd,
+            contentMd: entry.contentMd,
+            sourceUrl: entry.sourceUrl,
+            embedHtml: null,
+            localFilePath: entry.thumbPath,
+            thumbFilePath: entry.thumbPath,
+            mimeType: null,
+            fileSizeBytes: null,
+            width: null,
+            height: null,
+            linkedChannelId: null,
+            linkedChannel: null,
+            altText: entry.title,
+            origin:
+              entry.source === "local_vault" ? "local" : "arena_bridged",
+            arenaBlockId: entry.arenaBlockId,
+            authorUsername: entry.authorSlug || "local",
+            authorFullName: entry.authorName,
+            ownership:
+              entry.source === "local_vault" ? "mine" : "external_arena",
+            connectionCount: entry.connectionsCount,
+            commentCount: 0,
+            createdAt: entry.publishedAt,
+            updatedAt: entry.publishedAt,
+          });
+        }
+        if (seedable.length > 0) {
+          seedBlockPreviews(seedable);
+        }
       })
       .catch(() => {
         if (!cancelled) {
@@ -364,7 +478,7 @@ export function DiscoveryFeedPanel({
     return () => {
       cancelled = true;
     };
-  }, [seed, reloadTick]);
+  }, [seed, discoveryScope, reloadTick]);
 
   const loadNextPage = useCallback(async () => {
     if (
@@ -382,6 +496,7 @@ export function DiscoveryFeedPanel({
         seed: String(seed),
         cursor: String(nextCursor),
         limit: "24",
+        scope: discoveryScope,
       });
       const res = await fetch(`/api/feed/discovery?${params.toString()}`, {
         cache: "no-store",
@@ -411,7 +526,7 @@ export function DiscoveryFeedPanel({
     } finally {
       setLoadingMore(false);
     }
-  }, [hasMore, loading, loadingMore, nextCursor, seed, viewFilter]);
+  }, [discoveryScope, hasMore, loading, loadingMore, nextCursor, seed, viewFilter]);
 
   const handleLoadMoreFromArena = useCallback(async () => {
     if (!authenticated) {
@@ -489,24 +604,38 @@ export function DiscoveryFeedPanel({
     setOpenPromoteId(null);
     setNotice(null);
     setActiveLightboxIndex(null);
-    setSortMode(nextSort);
     if (nextSort === "random") {
       setSeed(generateDiscoverySeed());
     }
+    navigateExplore({ sort: nextSort, page: 1 });
   };
 
   const handleSelectView = (nextView: ExploreViewFilter) => {
     setOpenPromoteId(null);
     setActiveLightboxIndex(null);
-    setViewFilter(nextView);
+    navigateExplore({ view: nextView, page: 1 });
   };
+
+  const handleToggleIncludeMyBlocks = (nextMine: boolean) => {
+    setOpenPromoteId(null);
+    setActiveLightboxIndex(null);
+    navigateExplore({ mine: nextMine, page: 1 });
+  };
+
+  const scopedChannels = useMemo(
+    () =>
+      includeMyBlocks
+        ? channels
+        : channels.filter((c) => c.isOwnChannel === false),
+    [channels, includeMyBlocks]
+  );
 
   // Combine channels & blocks according to View and Sort filters
   const exploreEntries = useMemo<ExploreGridEntry[]>(() => {
     const combined: ExploreGridEntry[] = [];
 
     if (viewFilter === "all" || viewFilter === "channels") {
-      for (const channel of channels) {
+      for (const channel of scopedChannels) {
         const ts = new Date(channel.updatedAt || channel.createdAt).getTime();
         combined.push({
           kind: "channel",
@@ -534,18 +663,24 @@ export function DiscoveryFeedPanel({
     }
 
     return [...combined].sort((a, b) => b.timestampMs - a.timestampMs);
-  }, [channels, items, seed, sortMode, viewFilter]);
+  }, [scopedChannels, items, seed, sortMode, viewFilter]);
 
-  // Flat list of block items in visual grid order for Lightbox prev/next stepping
+  // Page-enumerated slice of Explore entries (URL-synced via ?page=N)
+  const paginatedExplore = useMemo(
+    () => paginateItems(exploreEntries, currentPage, DEFAULT_GRID_PAGE_SIZE),
+    [currentPage, exploreEntries]
+  );
+
+  // Flat list of block items on the active page in visual grid order for Lightbox prev/next stepping
   const visibleBlockItems = useMemo<DiscoveryFeedItem[]>(
     () =>
-      exploreEntries
+      paginatedExplore.items
         .filter(
           (entry): entry is Extract<ExploreGridEntry, { kind: "block" }> =>
             entry.kind === "block"
         )
         .map((entry) => entry.item),
-    [exploreEntries]
+    [paginatedExplore.items]
   );
 
   const blockIndexById = useMemo(() => {
@@ -555,6 +690,117 @@ export function DiscoveryFeedPanel({
     });
     return map;
   }, [visibleBlockItems]);
+
+  const openExploreBlock = useCallback(
+    (item: DiscoveryFeedItem, blockIdx: number) => {
+      setOpenPromoteId(null);
+      const effectiveLocalId =
+        item.localBlockId ?? promotedMap[item.id]?.localBlockId ?? null;
+      if (effectiveLocalId) {
+        const localSiblings = visibleBlockItems
+          .map((b) => b.localBlockId ?? promotedMap[b.id]?.localBlockId ?? null)
+          .filter((id): id is string => Boolean(id));
+        const seedSummary: BlockSummary = {
+          id: effectiveLocalId,
+          authorId: item.authorSlug || "local",
+          type: item.type,
+          title: item.title,
+          descriptionMd: item.descriptionMd,
+          contentMd: item.contentMd,
+          sourceUrl: item.sourceUrl,
+          embedHtml: null,
+          localFilePath: item.thumbPath || item.remoteThumbUrl,
+          thumbFilePath: item.thumbPath || item.remoteThumbUrl,
+          mimeType: null,
+          fileSizeBytes: null,
+          width: null,
+          height: null,
+          linkedChannelId: null,
+          linkedChannel: null,
+          altText: item.title,
+          origin: item.source === "local_vault" ? "local" : "arena_bridged",
+          arenaBlockId: item.arenaBlockId,
+          authorUsername: item.authorSlug || "local",
+          authorFullName: item.authorName,
+          ownership:
+            item.source === "local_vault" ? "mine" : "external_arena",
+          connectionCount: item.connectionsCount,
+          commentCount: 0,
+          createdAt: item.publishedAt,
+          updatedAt: item.publishedAt,
+        };
+        openBlockModal(
+          effectiveLocalId,
+          localSiblings.length > 0 ? localSiblings : [effectiveLocalId],
+          onVaultUpdated,
+          seedSummary
+        );
+        return;
+      }
+
+      setActiveLightboxIndex(blockIdx);
+      const canonicalId = buildCanonicalBlockId({
+        localBlockId: null,
+        arenaBlockId: item.arenaBlockId,
+      });
+      if (canonicalId && typeof window !== "undefined") {
+        window.history.pushState(
+          { locAlExploreLightbox: true, blockId: canonicalId },
+          "",
+          `/block/${encodeURIComponent(canonicalId)}`
+        );
+      }
+    },
+    [onVaultUpdated, openBlockModal, promotedMap, visibleBlockItems]
+  );
+
+  const stepExploreLightbox = useCallback(
+    (nextIdx: number) => {
+      if (nextIdx < 0 || nextIdx >= visibleBlockItems.length) return;
+      setActiveLightboxIndex(nextIdx);
+      const nextItem = visibleBlockItems[nextIdx];
+      const canonicalId = nextItem
+        ? buildCanonicalBlockId({
+            localBlockId:
+              nextItem.localBlockId ??
+              promotedMap[nextItem.id]?.localBlockId ??
+              null,
+            arenaBlockId: nextItem.arenaBlockId,
+          })
+        : null;
+      if (canonicalId && typeof window !== "undefined") {
+        window.history.replaceState(
+          { locAlExploreLightbox: true, blockId: canonicalId },
+          "",
+          `/block/${encodeURIComponent(canonicalId)}`
+        );
+      }
+    },
+    [promotedMap, visibleBlockItems]
+  );
+
+  const closeExploreLightbox = useCallback(() => {
+    setActiveLightboxIndex(null);
+    if (
+      typeof window !== "undefined" &&
+      (window.history.state as { locAlExploreLightbox?: boolean } | null)
+        ?.locAlExploreLightbox
+    ) {
+      window.history.back();
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPopState = (event: PopStateEvent) => {
+      const state = event.state as { locAlExploreLightbox?: boolean } | null;
+      if (!state?.locAlExploreLightbox) {
+        setActiveLightboxIndex(null);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   const activeItem =
     activeLightboxIndex !== null &&
@@ -657,6 +903,15 @@ export function DiscoveryFeedPanel({
 
           {/* Quiet Right-Aligned Secondary Controls */}
           <div className="flex shrink-0 flex-wrap items-center gap-4 pt-0.5 text-xs text-arena-fg-muted">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-arena-fg-secondary transition-colors hover:text-arena-fg">
+              <input
+                type="checkbox"
+                checked={includeMyBlocks}
+                onChange={(e) => handleToggleIncludeMyBlocks(e.target.checked)}
+                className="h-3.5 w-3.5 cursor-pointer accent-black"
+              />
+              <span>Include my blocks</span>
+            </label>
             {arenaConnected ? (
               arenaHasMore && (
                 <button
@@ -682,10 +937,10 @@ export function DiscoveryFeedPanel({
               </button>
             )}
             <Link
-              href="/settings/sync#discovery-cache"
+              href="/bridge?tab=storage#discovery-cache"
               className="text-arena-fg-muted transition-colors hover:text-arena-fg"
             >
-              Settings
+              Cache settings
             </Link>
           </div>
         </div>
@@ -767,6 +1022,32 @@ export function DiscoveryFeedPanel({
               })}
             </div>
           </div>
+
+          <div className="flex items-center justify-between border-t border-arena-border pt-3 text-xs">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-arena-fg-secondary">
+              <input
+                type="checkbox"
+                checked={includeMyBlocks}
+                onChange={(e) => handleToggleIncludeMyBlocks(e.target.checked)}
+                className="h-3.5 w-3.5 cursor-pointer accent-black"
+              />
+              <span>Include my blocks</span>
+            </label>
+            {arenaConnected && arenaHasMore && (
+              <button
+                type="button"
+                disabled={arenaLoading}
+                onClick={() => void handleLoadMoreFromArena()}
+                className="inline-flex cursor-pointer items-center gap-1 text-arena-fg-secondary hover:text-arena-fg disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={cn("h-3 w-3", arenaLoading && "animate-spin")}
+                  aria-hidden="true"
+                />
+                <span>{arenaLoading ? "Loading..." : "Load more"}</span>
+              </button>
+            )}
+          </div>
         </div>
       </section>
 
@@ -791,15 +1072,29 @@ export function DiscoveryFeedPanel({
       ) : exploreEntries.length === 0 ? (
         <div className="py-16 text-center">
           <p className="text-sm text-arena-fg">
-            {viewFilter === "channels"
-              ? "No channels in Explore yet."
-              : "Nothing in Explore yet."}
+            {!includeMyBlocks
+              ? viewFilter === "channels"
+                ? "No network channels from other Are.na users yet."
+                : "No network items from other Are.na users yet."
+              : viewFilter === "channels"
+                ? "No channels in Explore yet."
+                : "Nothing in Explore yet."}
           </p>
           <p className="mt-1 text-xs text-arena-fg-muted">
-            Add channels and blocks locally or connect your Are.na token to
-            browse live feeds.
+            {!includeMyBlocks
+              ? "Explore shows other Are.na users’ blocks and followed channels by default. Pull your Are.na feed or include your own blocks below."
+              : "Add channels and blocks locally or connect your Are.na token to browse live feeds."}
           </p>
-          <div className="mt-5 flex flex-wrap items-center justify-center gap-4 text-xs">
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-3 text-xs">
+            {!includeMyBlocks && (
+              <button
+                type="button"
+                onClick={() => handleToggleIncludeMyBlocks(true)}
+                className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg px-4 py-2 font-medium text-arena-fg transition-colors hover:bg-arena-surface"
+              >
+                Include my blocks
+              </button>
+            )}
             {arenaConnected ? (
               <button
                 type="button"
@@ -823,7 +1118,7 @@ export function DiscoveryFeedPanel({
       ) : (
         <>
           <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,150px),1fr))] gap-x-[15px] gap-y-[30px] min-[521px]:grid-cols-[repeat(auto-fill,minmax(min(100%,260px),1fr))] min-[521px]:gap-x-[15px] min-[521px]:gap-y-[45px]">
-            {exploreEntries.map((entry) => {
+            {paginatedExplore.items.map((entry) => {
               if (entry.kind === "channel") {
                 const { channel } = entry;
                 const authorLabel =
@@ -897,10 +1192,7 @@ export function DiscoveryFeedPanel({
                   >
                     <button
                       type="button"
-                      onClick={() => {
-                        setOpenPromoteId(null);
-                        setActiveLightboxIndex(blockIdx);
-                      }}
+                      onClick={() => openExploreBlock(item, blockIdx)}
                       aria-label={item.title || `Inspect ${item.type}`}
                       className="flex h-full w-full cursor-pointer items-center justify-center text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-arena-focus"
                     >
@@ -993,7 +1285,19 @@ export function DiscoveryFeedPanel({
             })}
           </div>
 
-          {/* Minimal Scroll Sentinel */}
+          {/* Numbered Page Controls + Optional Are.na Fetch */}
+          {paginatedExplore.totalPages > 1 && (
+            <PaginationBar
+              page={paginatedExplore.page}
+              totalPages={paginatedExplore.totalPages}
+              totalItems={paginatedExplore.totalItems}
+              itemLabel={viewFilter === "channels" ? "channels" : "items"}
+              onPageChange={(nextPage) => navigateExplore({ page: nextPage })}
+              getPageHref={(page) => buildExploreHref({ page })}
+            />
+          )}
+
+          {/* Minimal Scroll Sentinel & Are.na Pull */}
           {viewFilter !== "channels" && (
             <div
               ref={sentinelRef}
@@ -1007,7 +1311,7 @@ export function DiscoveryFeedPanel({
                   onClick={() => void loadNextPage()}
                   className="cursor-pointer text-arena-fg hover:underline"
                 >
-                  Load more
+                  Load more items
                 </button>
               ) : (
                 <>
@@ -1043,22 +1347,16 @@ export function DiscoveryFeedPanel({
           blockId={activeLocalBlockId}
           discoveryItem={activeLocalBlockId ? null : activeItem}
           mode="modal"
-          onClose={() => setActiveLightboxIndex(null)}
+          onClose={closeExploreLightbox}
           onPrev={
             activeLightboxIndex !== null && activeLightboxIndex > 0
-              ? () =>
-                  setActiveLightboxIndex((i) =>
-                    i !== null && i > 0 ? i - 1 : i
-                  )
+              ? () => stepExploreLightbox(activeLightboxIndex - 1)
               : undefined
           }
           onNext={
             activeLightboxIndex !== null &&
             activeLightboxIndex < visibleBlockItems.length - 1
-              ? () =>
-                  setActiveLightboxIndex((i) =>
-                    i !== null && i < visibleBlockItems.length - 1 ? i + 1 : i
-                  )
+              ? () => stepExploreLightbox(activeLightboxIndex + 1)
               : undefined
           }
           onBlockChanged={() => {

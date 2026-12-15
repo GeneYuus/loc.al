@@ -9,6 +9,7 @@ import React, {
   useSyncExternalStore,
 } from "react";
 import Link from "next/link";
+import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowRight,
   Check,
@@ -31,7 +32,19 @@ import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { ConnectPopover } from "@/components/ConnectPopover";
 import { MarkdownProse } from "@/components/MarkdownProse";
+import {
+  fetchAndCacheBlockDetail,
+  invalidateCachedBlockDetail,
+  resolveInstantBlockDetail,
+  setCachedBlockDetail,
+} from "@/lib/block-cache";
 import { isSafeHttpUrl, toMediaUrl } from "@/lib/media-url";
+import {
+  backdropVariants,
+  glassModalVariants,
+  lightboxSlideVariants,
+} from "@/lib/motion";
+import { buildCanonicalBlockId } from "@/lib/pagination";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   BlockDetail,
@@ -233,20 +246,48 @@ export function BlockLightbox({
   onBlockDeleted,
   onDiscoveryPromoted,
 }: BlockLightboxProps) {
-  const { authenticated, promptSignIn } = useAuth();
+  const { authenticated, arenaConnection, promptSignIn } = useAuth();
   const isEphemeralDiscovery = Boolean(!blockId && discoveryItem);
 
-  const [block, setBlock] = useState<BlockDetail | null>(null);
-  const [loadedBlockId, setLoadedBlockId] = useState<string | null>(null);
+  const initialResolved = resolveInstantBlockDetail(
+    isEphemeralDiscovery ? null : blockId
+  );
+  const [block, setBlock] = useState<BlockDetail | null>(initialResolved.detail);
+  const [loadedBlockId, setLoadedBlockId] = useState<string | null>(
+    initialResolved.detail && !initialResolved.isOptimistic ? (blockId ?? null) : null
+  );
   const [reloadTick, setReloadTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const loading = !isEphemeralDiscovery && Boolean(blockId) && loadedBlockId !== blockId && !error;
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [slideDirection, setSlideDirection] = useState(0);
 
-  const [title, setTitle] = useState("");
-  const [descriptionMd, setDescriptionMd] = useState("");
-  const [contentMd, setContentMd] = useState("");
-  const [altText, setAltText] = useState("");
-  const [sourceUrl, setSourceUrl] = useState("");
+  const handleStepPrev = useCallback(() => {
+    setSlideDirection(-1);
+    onPrev?.();
+  }, [onPrev]);
+
+  const handleStepNext = useCallback(() => {
+    setSlideDirection(1);
+    onNext?.();
+  }, [onNext]);
+  const loading =
+    !isEphemeralDiscovery &&
+    Boolean(blockId) &&
+    !block &&
+    loadedBlockId !== blockId &&
+    !error;
+
+  const [title, setTitle] = useState(initialResolved.detail?.title ?? "");
+  const [descriptionMd, setDescriptionMd] = useState(
+    initialResolved.detail?.descriptionMd ?? ""
+  );
+  const [contentMd, setContentMd] = useState(
+    initialResolved.detail?.contentMd ?? ""
+  );
+  const [altText, setAltText] = useState(initialResolved.detail?.altText ?? "");
+  const [sourceUrl, setSourceUrl] = useState(
+    initialResolved.detail?.sourceUrl ?? ""
+  );
   const [editingMeta, setEditingMeta] = useState(false);
   const [savingMeta, setSavingMeta] = useState(false);
   const [metaSavedNotice, setMetaSavedNotice] = useState(false);
@@ -270,7 +311,7 @@ export function BlockLightbox({
   const [discConnectMsg, setDiscConnectMsg] = useState<string | null>(null);
   const [discConnectErr, setDiscConnectErr] = useState<string | null>(null);
 
-  const [bridgeWriteEnabled, setBridgeWriteEnabled] = useState(false);
+  const bridgeWriteEnabled = arenaConnection?.scope === "write";
   const [pushOpen, setPushOpen] = useState(false);
   const [pushTargetChannel, setPushTargetChannel] = useState("");
   const [pushSubmitting, setPushSubmitting] = useState(false);
@@ -373,8 +414,9 @@ export function BlockLightbox({
   }, []);
 
   const loadBlock = useCallback(() => {
+    invalidateCachedBlockDetail(blockId);
     setReloadTick((t) => t + 1);
-  }, []);
+  }, [blockId]);
 
   // Lock background scroll while full-viewport modal is mounted
   useEffect(() => {
@@ -390,12 +432,26 @@ export function BlockLightbox({
   const [prevItemKey, setPrevItemKey] = useState(activeItemKey);
   if (prevItemKey !== activeItemKey) {
     setPrevItemKey(activeItemKey);
+    const nextResolved = resolveInstantBlockDetail(
+      isEphemeralDiscovery ? null : blockId
+    );
+    setBlock(nextResolved.detail);
+    setLoadedBlockId(
+      nextResolved.detail && !nextResolved.isOptimistic ? (blockId ?? null) : null
+    );
+    setError(null);
+    setTitle(nextResolved.detail?.title ?? "");
+    setDescriptionMd(nextResolved.detail?.descriptionMd ?? "");
+    setContentMd(nextResolved.detail?.contentMd ?? "");
+    setAltText(nextResolved.detail?.altText ?? "");
+    setSourceUrl(nextResolved.detail?.sourceUrl ?? "");
     setConnectOpen(false);
     setMoreMenuOpen(false);
     setActiveTab("connections");
     setConfirmDelete(false);
     setEditingMeta(false);
     setPushOpen(false);
+    setCopiedLink(false);
     setDiscConnectMsg(null);
     setDiscConnectErr(null);
     setDiscSelectedIds([]);
@@ -416,22 +472,6 @@ export function BlockLightbox({
     document.addEventListener("mousedown", handleOutsideClick);
     return () => document.removeEventListener("mousedown", handleOutsideClick);
   }, [moreMenuOpen]);
-
-  useEffect(() => {
-    if (isEphemeralDiscovery) return;
-    let cancelled = false;
-    fetch("/api/bridge/inspect", { cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { writeEnabled?: boolean } | null) => {
-        if (!cancelled && data && typeof data.writeEnabled === "boolean") {
-          setBridgeWriteEnabled(data.writeEnabled);
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [isEphemeralDiscovery]);
 
   useEffect(() => {
     if (!isEphemeralDiscovery || !connectOpen) return;
@@ -482,35 +522,38 @@ export function BlockLightbox({
     if (isEphemeralDiscovery || !blockId) return;
     let cancelled = false;
 
-    fetch(`/api/blocks/${encodeURIComponent(blockId)}`, {
-      cache: "no-store",
-    })
-      .then(async (response) => {
-        const payload = (await response.json()) as {
-          block?: BlockDetail;
-          error?: string;
-        };
+    const applyHydratedBlock = (hydrated: BlockDetail) => {
+      setCachedBlockDetail(hydrated);
+      setError(null);
+      setBlock(hydrated);
+      setTitle(hydrated.title ?? "");
+      setDescriptionMd(hydrated.descriptionMd ?? "");
+      setContentMd(hydrated.contentMd ?? "");
+      setAltText(hydrated.altText ?? "");
+      setSourceUrl(hydrated.sourceUrl ?? "");
+      setLoadedBlockId(blockId);
+    };
+
+    const cached = resolveInstantBlockDetail(blockId);
+    if (cached.detail && !cached.isOptimistic && reloadTick === 0) {
+      applyHydratedBlock(cached.detail);
+      return;
+    }
+
+    fetchAndCacheBlockDetail(blockId, { force: reloadTick > 0 })
+      .then((hydrated) => {
         if (cancelled) return;
-        if (!response.ok || !payload.block) {
-          setError(payload.error ?? "Block not found.");
+        if (!hydrated) {
+          setError("Block not found.");
           setBlock(null);
+          setLoadedBlockId(blockId);
           return;
         }
-        setError(null);
-        setBlock(payload.block);
-        setTitle(payload.block.title ?? "");
-        setDescriptionMd(payload.block.descriptionMd ?? "");
-        setContentMd(payload.block.contentMd ?? "");
-        setAltText(payload.block.altText ?? "");
-        setSourceUrl(payload.block.sourceUrl ?? "");
+        applyHydratedBlock(hydrated);
       })
       .catch(() => {
         if (!cancelled) {
           setError("Unable to load block details.");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
           setLoadedBlockId(blockId);
         }
       });
@@ -537,14 +580,23 @@ export function BlockLightbox({
           onClose?.();
         }
       } else if (!isTyping && e.key === "ArrowLeft" && onPrev) {
-        onPrev();
+        handleStepPrev();
       } else if (!isTyping && e.key === "ArrowRight" && onNext) {
-        onNext();
+        handleStepNext();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mode, moreMenuOpen, connectOpen, onClose, onNext, onPrev]);
+  }, [
+    mode,
+    moreMenuOpen,
+    connectOpen,
+    onClose,
+    onNext,
+    onPrev,
+    handleStepPrev,
+    handleStepNext,
+  ]);
 
   const handleSaveMeta = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -942,13 +994,28 @@ export function BlockLightbox({
   );
 
   const filteredDiscChannels = useMemo(() => {
+    const own = discChannels.filter((c) => c.isOwnChannel !== false);
     const q = discQuery.trim().toLowerCase();
-    if (!q) return discChannels;
-    return discChannels.filter(
+    if (!q) return own;
+    return own.filter(
       (c) =>
         c.title.toLowerCase().includes(q) || c.slug.toLowerCase().includes(q)
     );
   }, [discChannels, discQuery]);
+
+  const canEditBlock = Boolean(block && (block.canEdit ?? true));
+  const canDeleteBlock = Boolean(block && (block.canDelete ?? true));
+  const canShieldBlock = Boolean(
+    block && (block.canShield ?? block.type !== "Channel")
+  );
+  const canPushBlock = Boolean(
+    block &&
+      bridgeWriteEnabled &&
+      (block.canPushToArena ?? block.type !== "Channel")
+  );
+  const isExternalArenaBlock = Boolean(
+    !isEphemeralDiscovery && block?.ownership === "external_arena"
+  );
 
   const isAutoHeightStageType =
     displayType === "Text" ||
@@ -1290,7 +1357,7 @@ export function BlockLightbox({
               <button
                 type="button"
                 disabled={!onPrev}
-                onClick={() => onPrev?.()}
+                onClick={handleStepPrev}
                 aria-label="Previous block"
                 className="cursor-pointer p-1 text-arena-fg-muted transition-colors hover:text-arena-fg disabled:cursor-default disabled:opacity-30"
               >
@@ -1299,7 +1366,7 @@ export function BlockLightbox({
               <button
                 type="button"
                 disabled={!onNext}
-                onClick={() => onNext?.()}
+                onClick={handleStepNext}
                 aria-label="Next block"
                 className="cursor-pointer p-1 text-arena-fg-muted transition-colors hover:text-arena-fg disabled:cursor-default disabled:opacity-30"
               >
@@ -1347,6 +1414,70 @@ export function BlockLightbox({
 
                   {/* Structured Are.na <dl> Metadata Rows */}
                   <dl className="w-full min-w-0 pt-2">
+                    {(() => {
+                      const canonicalId = buildCanonicalBlockId({
+                        localBlockId: block?.id ?? discoveryItem?.localBlockId,
+                        arenaBlockId:
+                          block?.arenaBlockId ?? discoveryItem?.arenaBlockId,
+                      });
+                      if (!canonicalId) return null;
+                      const shortId =
+                        canonicalId.length > 18
+                          ? `${canonicalId.slice(0, 8)}…${canonicalId.slice(-4)}`
+                          : canonicalId;
+                      return (
+                        <div className="flex items-baseline justify-between gap-3 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                          <dt className="shrink-0">Block ID</dt>
+                          <dd className="flex min-w-0 items-center gap-2 text-right">
+                            <span
+                              title={canonicalId}
+                              className="arena-mono-axis truncate text-[11px] text-arena-fg-secondary"
+                            >
+                              {shortId}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (typeof window === "undefined") return;
+                                const permalink = `${window.location.origin}/block/${encodeURIComponent(canonicalId)}`;
+                                void navigator.clipboard
+                                  .writeText(permalink)
+                                  .then(() => {
+                                    setCopiedLink(true);
+                                    window.setTimeout(
+                                      () => setCopiedLink(false),
+                                      1800
+                                    );
+                                  })
+                                  .catch(() => undefined);
+                              }}
+                              title="Copy internal link to this block"
+                              className="inline-flex shrink-0 cursor-pointer items-center gap-1 text-[11px] text-arena-fg-muted transition-colors hover:text-arena-fg"
+                            >
+                              {copiedLink ? (
+                                <>
+                                  <Check
+                                    className="h-3 w-3 text-arena-open-fg"
+                                    aria-hidden="true"
+                                  />
+                                  <span className="text-arena-open-fg">
+                                    Copied
+                                  </span>
+                                </>
+                              ) : (
+                                <>
+                                  <Link2
+                                    className="h-3 w-3"
+                                    aria-hidden="true"
+                                  />
+                                  <span>Copy link</span>
+                                </>
+                              )}
+                            </button>
+                          </dd>
+                        </div>
+                      );
+                    })()}
                     {displayDate && (
                       <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
                         <dt className="shrink-0">Added</dt>
@@ -1374,7 +1505,17 @@ export function BlockLightbox({
                     <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
                       <dt className="shrink-0">By</dt>
                       <dd className="min-w-0 truncate text-right font-semibold text-arena-fg">
-                        {displayAuthor}
+                        {!isEphemeralDiscovery && block?.authorUsername ? (
+                          <Link
+                            href={`/${encodeURIComponent(block.authorUsername)}`}
+                            onClick={() => onClose?.()}
+                            className="hover:underline"
+                          >
+                            {displayAuthor}
+                          </Link>
+                        ) : (
+                          displayAuthor
+                        )}
                       </dd>
                     </div>
 
@@ -1446,7 +1587,21 @@ export function BlockLightbox({
                     )}
                   </dl>
 
-                  {block?.syncState === "archived_local_only" && (
+                  {isExternalArenaBlock && block && (
+                    <p className="pt-1 text-xs text-arena-fg-muted">
+                      Created by{" "}
+                      <Link
+                        href={`/${encodeURIComponent(block.authorUsername)}`}
+                        onClick={() => onClose?.()}
+                        className="font-medium text-arena-fg-secondary hover:text-arena-fg hover:underline"
+                      >
+                        @{block.authorUsername}
+                      </Link>{" "}
+                      on Are.na · Read-only source
+                    </p>
+                  )}
+
+                  {block?.syncState === "archived_local_only" && canEditBlock && (
                     <div className="flex flex-wrap items-center gap-3 pt-1 text-xs">
                       {block.connections[0] && (
                         <button
@@ -1614,22 +1769,24 @@ export function BlockLightbox({
                         aria-label="Block actions"
                         className="absolute top-full left-0 z-40 mt-1.5 w-48 min-w-[176px] rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg py-1 shadow-[var(--arena-shadow-1)]"
                       >
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setMoreMenuOpen(false);
-                            if (!authenticated) {
-                              promptSignIn("edit block metadata");
-                              return;
-                            }
-                            setEditingMeta(true);
-                          }}
-                          className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-2 text-left text-xs text-arena-fg transition-colors hover:bg-arena-surface"
-                        >
-                          <Pencil className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
-                          <span>Edit details</span>
-                        </button>
+                        {canEditBlock && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              if (!authenticated) {
+                                promptSignIn("edit block metadata");
+                                return;
+                              }
+                              setEditingMeta(true);
+                            }}
+                            className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-2 text-left text-xs text-arena-fg transition-colors hover:bg-arena-surface"
+                          >
+                            <Pencil className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
+                            <span>Edit details</span>
+                          </button>
+                        )}
 
                         <Link
                           role="menuitem"
@@ -1644,7 +1801,7 @@ export function BlockLightbox({
                           <span>Permalink</span>
                         </Link>
 
-                        {block.type !== "Channel" && (
+                        {canShieldBlock && (
                           <button
                             type="button"
                             role="menuitem"
@@ -1664,7 +1821,7 @@ export function BlockLightbox({
                           </button>
                         )}
 
-                        {bridgeWriteEnabled && block.type !== "Channel" && (
+                        {canPushBlock && (
                           <button
                             type="button"
                             role="menuitem"
@@ -1680,24 +1837,28 @@ export function BlockLightbox({
                           </button>
                         )}
 
-                        <div className="my-1 border-t border-arena-border" />
+                        {canDeleteBlock && (
+                          <>
+                            <div className="my-1 border-t border-arena-border" />
 
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setMoreMenuOpen(false);
-                            if (!authenticated) {
-                              promptSignIn("delete this block");
-                              return;
-                            }
-                            setConfirmDelete(true);
-                          }}
-                          className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-2 text-left text-xs text-arena-private-fg transition-colors hover:bg-arena-surface"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Delete block</span>
-                        </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setMoreMenuOpen(false);
+                                if (!authenticated) {
+                                  promptSignIn("delete this block");
+                                  return;
+                                }
+                                setConfirmDelete(true);
+                              }}
+                              className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-2 text-left text-xs text-arena-private-fg transition-colors hover:bg-arena-surface"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Delete block</span>
+                            </button>
+                          </>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1976,17 +2137,22 @@ export function BlockLightbox({
                                   {conn.ownerUsername}
                                 </span>
                               </Link>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void handleDisconnectBacklink(conn.channelId)
-                                }
-                                title="Disconnect"
-                                aria-label={`Disconnect from ${conn.title}`}
-                                className="shrink-0 cursor-pointer p-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 max-[520px]:opacity-70 hover:opacity-100"
-                              >
-                                <X className="h-3.5 w-3.5" aria-hidden="true" />
-                              </button>
+                              {!(
+                                isExternalArenaBlock &&
+                                conn.ownerUsername === block.authorUsername
+                              ) && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleDisconnectBacklink(conn.channelId)
+                                  }
+                                  title="Disconnect"
+                                  aria-label={`Disconnect from ${conn.title}`}
+                                  className="shrink-0 cursor-pointer p-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 max-[520px]:opacity-70 hover:opacity-100"
+                                >
+                                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                                </button>
+                              )}
                             </li>
                           ))}
                         </ul>
@@ -2092,21 +2258,45 @@ export function BlockLightbox({
     return innerLayout;
   }
 
+  const activeSlideKey = blockId ?? discoveryItem?.id ?? "block";
+
   return (
-    <div
+    <motion.div
       role="dialog"
       aria-modal="true"
       aria-label="Block inspector"
+      variants={backdropVariants}
+      initial="hidden"
+      animate="visible"
+      exit="exit"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
           onClose?.();
         }
       }}
-      className="arena-modal-backdrop fixed inset-0 z-50 h-full w-full max-w-full overflow-hidden p-0 min-[521px]:p-4 sm:p-5 lg:p-6"
+      className="arena-liquid-glass-veil fixed inset-0 z-50 h-full w-full max-w-full overflow-hidden p-0 min-[521px]:p-4 sm:p-5 lg:p-6"
     >
-      <div className="h-full w-full max-w-full min-w-0 overflow-hidden bg-arena-bg min-[521px]:rounded-[var(--arena-radius-1)] min-[521px]:border min-[521px]:border-arena-border min-[521px]:shadow-[var(--arena-shadow-1)]">
-        {innerLayout}
-      </div>
-    </div>
+      <motion.div
+        variants={glassModalVariants}
+        initial="hidden"
+        animate="visible"
+        exit="exit"
+        className="arena-liquid-glass h-full w-full max-w-full min-w-0 overflow-hidden min-[521px]:rounded-2xl"
+      >
+        <AnimatePresence mode="wait" initial={false} custom={slideDirection}>
+          <motion.div
+            key={activeSlideKey}
+            custom={slideDirection}
+            variants={lightboxSlideVariants}
+            initial="enter"
+            animate="center"
+            exit="exit"
+            className="h-full w-full"
+          >
+            {innerLayout}
+          </motion.div>
+        </AnimatePresence>
+      </motion.div>
+    </motion.div>
   );
 }

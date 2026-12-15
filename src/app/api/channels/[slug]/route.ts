@@ -11,8 +11,9 @@ import {
 } from "@/lib/api-helpers";
 import { extractRemoteChannelsFromSnapshot } from "@/lib/arena-bridge-parser";
 import {
-  canEditOwnedResource,
+  canMutateOwnedResource,
   canViewChannel,
+  computeBlockOwnershipAndCapabilities,
   getOptionalSession,
   requireWriteActor,
   visibleChannelSql,
@@ -20,6 +21,7 @@ import {
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import {
   deleteDemoChannel,
+  ensureDemoStoreLoaded,
   getDemoChannelDetail,
   updateDemoChannel,
 } from "@/lib/demo-store";
@@ -160,60 +162,79 @@ export async function GET(
       }
     }
 
-    const hydratedConnections: ConnectionWithBlock[] = connRows.map((row) => ({
-      connectionId: row.connectionId,
-      channelId: row.channelId,
-      blockId: row.blockId,
-      position: row.position,
-      isPinned: row.isPinned,
-      syncState: row.syncState,
-      onlinePrunedAt: row.onlinePrunedAt ? row.onlinePrunedAt.toISOString() : null,
-      protectFromPrune: row.protectFromPrune,
-      connectedAt: row.connectedAt.toISOString(),
-      block: {
-        id: row.block.id,
+    const hydratedConnections: ConnectionWithBlock[] = connRows.map((row) => {
+      const caps = computeBlockOwnershipAndCapabilities({
         authorId: row.block.authorId,
-        authorUsername: row.authorUsername,
-        authorFullName: row.authorFullName,
-        type: row.block.type,
         origin: row.block.origin,
-        title: row.block.title,
-        descriptionMd: row.block.descriptionMd,
-        contentMd: row.block.contentMd,
-        sourceUrl: row.block.sourceUrl,
-        embedHtml: row.block.embedHtml,
-        altText: row.block.altText,
-        localFilePath: row.block.localFilePath,
-        thumbFilePath: row.block.thumbFilePath,
-        mimeType: row.block.mimeType,
-        fileSizeBytes: row.block.fileSizeBytes,
-        width: row.block.width,
-        height: row.block.height,
-        linkedChannelId: row.block.linkedChannelId,
-        linkedChannel: row.block.linkedChannelId
-          ? (linkedMap.get(row.block.linkedChannelId) ?? null)
-          : null,
         arenaBlockId: row.block.arenaBlockId,
-        arenaSourceUrl: row.block.arenaSourceUrl,
-        remoteChannels: extractRemoteChannelsFromSnapshot(row.block.arenaSnapshotJson),
-        syncState: row.block.syncState,
-        localVerifiedSha256: row.block.localVerifiedSha256,
-        onlinePrunedAt: row.block.onlinePrunedAt
-          ? row.block.onlinePrunedAt.toISOString()
+        blockType: row.block.type,
+        viewerId,
+      });
+      return {
+        connectionId: row.connectionId,
+        channelId: row.channelId,
+        blockId: row.blockId,
+        position: row.position,
+        isPinned: row.isPinned,
+        syncState: row.syncState,
+        onlinePrunedAt: row.onlinePrunedAt
+          ? row.onlinePrunedAt.toISOString()
           : null,
-        protectFromPrune: row.block.protectFromPrune,
-        createdAt: row.block.createdAt.toISOString(),
-        updatedAt: row.block.updatedAt.toISOString(),
-        connectionCount: Number(row.connectionCount ?? 0),
-        commentCount: Number(row.commentCount ?? 0),
-      },
-    }));
+        protectFromPrune: row.protectFromPrune,
+        connectedAt: row.connectedAt.toISOString(),
+        block: {
+          id: row.block.id,
+          authorId: row.block.authorId,
+          authorUsername: row.authorUsername,
+          authorFullName: row.authorFullName,
+          type: row.block.type,
+          origin: row.block.origin,
+          title: row.block.title,
+          descriptionMd: row.block.descriptionMd,
+          contentMd: row.block.contentMd,
+          sourceUrl: row.block.sourceUrl,
+          embedHtml: row.block.embedHtml,
+          altText: row.block.altText,
+          localFilePath: row.block.localFilePath,
+          thumbFilePath: row.block.thumbFilePath,
+          mimeType: row.block.mimeType,
+          fileSizeBytes: row.block.fileSizeBytes,
+          width: row.block.width,
+          height: row.block.height,
+          linkedChannelId: row.block.linkedChannelId,
+          linkedChannel: row.block.linkedChannelId
+            ? (linkedMap.get(row.block.linkedChannelId) ?? null)
+            : null,
+          arenaBlockId: row.block.arenaBlockId,
+          arenaSourceUrl: row.block.arenaSourceUrl,
+          remoteChannels: extractRemoteChannelsFromSnapshot(
+            row.block.arenaSnapshotJson
+          ),
+          syncState: row.block.syncState,
+          localVerifiedSha256: row.block.localVerifiedSha256,
+          onlinePrunedAt: row.block.onlinePrunedAt
+            ? row.block.onlinePrunedAt.toISOString()
+            : null,
+          protectFromPrune: row.block.protectFromPrune,
+          createdAt: row.block.createdAt.toISOString(),
+          updatedAt: row.block.updatedAt.toISOString(),
+          connectionCount: Number(row.connectionCount ?? 0),
+          commentCount: Number(row.commentCount ?? 0),
+          ownership: caps.ownership,
+          canEdit: caps.canEdit,
+          canDelete: caps.canDelete,
+          canShield: caps.canShield,
+          canPushToArena: caps.canPushToArena,
+        },
+      };
+    });
 
     const detail: ChannelDetail = {
       id: found.channel.id,
       ownerId: found.channel.ownerId,
       ownerUsername: found.ownerUsername,
       ownerFullName: found.ownerFullName,
+      isOwnChannel: viewerId !== null && found.channel.ownerId === viewerId,
       slug: found.channel.slug,
       title: found.channel.title,
       descriptionMd: found.channel.descriptionMd,
@@ -245,6 +266,22 @@ export async function PATCH(
     const { slug } = await context.params;
 
     if (isDemoModeEnabled()) {
+      const store = await ensureDemoStoreLoaded();
+      const existingDemo = store.channels.find(
+        (c) => c.slug === slug || c.id === slug
+      );
+      if (!existingDemo) {
+        return NextResponse.json(
+          { error: "Channel not found." },
+          { status: 404 }
+        );
+      }
+      if (existingDemo.ownerId !== store.user.id) {
+        return NextResponse.json(
+          { error: "Only the channel owner can edit this channel." },
+          { status: 403 }
+        );
+      }
       const json = await request.json();
       const parsed = updateChannelSchema.safeParse(json);
       if (!parsed.success) {
@@ -282,7 +319,7 @@ export async function PATCH(
       );
     }
 
-    if (!canEditOwnedResource(found.channel.ownerId, writeAuth.actor)) {
+    if (!canMutateOwnedResource(found.channel.ownerId, writeAuth.actor)) {
       return NextResponse.json(
         { error: "Only the channel owner can edit this channel." },
         { status: 403 }
@@ -371,6 +408,22 @@ export async function DELETE(
     const { slug } = await context.params;
 
     if (isDemoModeEnabled()) {
+      const store = await ensureDemoStoreLoaded();
+      const existingDemo = store.channels.find(
+        (c) => c.slug === slug || c.id === slug
+      );
+      if (!existingDemo) {
+        return NextResponse.json(
+          { error: "Channel not found." },
+          { status: 404 }
+        );
+      }
+      if (existingDemo.ownerId !== store.user.id) {
+        return NextResponse.json(
+          { error: "Only the channel owner can delete this channel." },
+          { status: 403 }
+        );
+      }
       const deleted = await deleteDemoChannel(slug);
       if (!deleted) {
         return NextResponse.json(
@@ -396,7 +449,7 @@ export async function DELETE(
       );
     }
 
-    if (!canEditOwnedResource(found.channel.ownerId, writeAuth.actor)) {
+    if (!canMutateOwnedResource(found.channel.ownerId, writeAuth.actor)) {
       return NextResponse.json(
         { error: "Only the channel owner can delete this channel." },
         { status: 403 }

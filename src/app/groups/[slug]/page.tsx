@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
 import { GroupDetailWorkspace } from "@/components/GroupDetailWorkspace";
 
@@ -12,5 +13,9 @@ export default async function GroupDetailPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  return <GroupDetailWorkspace slug={slug} />;
+  return (
+    <Suspense>
+      <GroupDetailWorkspace slug={slug} />
+    </Suspense>
+  );
 }

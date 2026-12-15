@@ -33,6 +33,7 @@ type SortDirection = "asc" | "desc";
 
 export interface ChannelTableViewProps {
   connections: ConnectionWithBlock[];
+  readOnly?: boolean;
   onOpenBlock: (block: BlockSummary) => void;
   onTogglePin: (conn: ConnectionWithBlock) => void;
   onDisconnect: (connectionId: string) => void;
@@ -109,6 +110,7 @@ function ThumbnailCell({ block }: { block: BlockSummary }) {
 
 export function ChannelTableView({
   connections,
+  readOnly = false,
   onOpenBlock,
   onTogglePin,
   onDisconnect,
@@ -415,30 +417,34 @@ export function ChannelTableView({
                         <span>Connect</span>
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => onTogglePin(conn)}
-                        title={conn.isPinned ? "Unpin" : "Pin to top"}
-                        aria-label={conn.isPinned ? "Unpin block" : "Pin block"}
-                        className={cn(
-                          "inline-flex cursor-pointer items-center justify-center rounded-[2px] border border-arena-border p-1 transition-colors hover:border-arena-border-strong",
-                          conn.isPinned
-                            ? "bg-arena-surface text-arena-fg"
-                            : "bg-arena-bg text-arena-fg-muted hover:text-arena-fg"
-                        )}
-                      >
-                        <Pin className="h-3 w-3" aria-hidden="true" />
-                      </button>
+                      {!readOnly && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onTogglePin(conn)}
+                            title={conn.isPinned ? "Unpin" : "Pin to top"}
+                            aria-label={conn.isPinned ? "Unpin block" : "Pin block"}
+                            className={cn(
+                              "inline-flex cursor-pointer items-center justify-center rounded-[2px] border border-arena-border p-1 transition-colors hover:border-arena-border-strong",
+                              conn.isPinned
+                                ? "bg-arena-surface text-arena-fg"
+                                : "bg-arena-bg text-arena-fg-muted hover:text-arena-fg"
+                            )}
+                          >
+                            <Pin className="h-3 w-3" aria-hidden="true" />
+                          </button>
 
-                      <button
-                        type="button"
-                        onClick={() => onDisconnect(conn.connectionId)}
-                        title="Remove from channel"
-                        aria-label="Remove block from channel"
-                        className="inline-flex cursor-pointer items-center justify-center rounded-[2px] border border-arena-border bg-arena-bg p-1 text-arena-fg-muted transition-colors hover:border-arena-private-border hover:text-arena-private-fg"
-                      >
-                        <Trash2 className="h-3 w-3" aria-hidden="true" />
-                      </button>
+                          <button
+                            type="button"
+                            onClick={() => onDisconnect(conn.connectionId)}
+                            title="Remove from channel"
+                            aria-label="Remove block from channel"
+                            className="inline-flex cursor-pointer items-center justify-center rounded-[2px] border border-arena-border bg-arena-bg p-1 text-arena-fg-muted transition-colors hover:border-arena-private-border hover:text-arena-private-fg"
+                          >
+                            <Trash2 className="h-3 w-3" aria-hidden="true" />
+                          </button>
+                        </>
+                      )}
                     </div>
 
                     {isConnectOpen && (

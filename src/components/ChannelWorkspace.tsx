@@ -10,9 +10,19 @@ import { BlockCard } from "@/components/BlockCard";
 import { ChannelHeader } from "@/components/ChannelHeader";
 import { ChannelTableView } from "@/components/ChannelTableView";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
+import { PaginationBar } from "@/components/PaginationBar";
 import { PresentationMode } from "@/components/PresentationMode";
 import { TopBar } from "@/components/TopBar";
+import { seedBlockPreviews } from "@/lib/block-cache";
+import { subscribeBlockCreatedEvent } from "@/lib/create-flow";
+import {
+  buildUrlWithParams,
+  DEFAULT_GRID_PAGE_SIZE,
+  paginateItems,
+  parsePageParam,
+} from "@/lib/pagination";
 import type {
+  BlockSummary,
   ChannelDetail,
   ChannelSortMode,
   ChannelSummary,
@@ -50,6 +60,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     searchParams.get("view") ?? preferences.defaultChannelView
   );
   const sortMode = parseSortMode(searchParams.get("sort"));
+  const currentPage = parsePageParam(searchParams.get("page"));
   const lastNonPresentViewRef = useRef<"grid" | "table">(
     preferences.defaultChannelView
   );
@@ -69,32 +80,31 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
       if (nextMode === "grid" || nextMode === "table") {
         lastNonPresentViewRef.current = nextMode;
       }
-      const params = new URLSearchParams(searchParams.toString());
-      if (nextMode === "grid") {
-        params.delete("view");
-      } else {
-        params.set("view", nextMode);
-      }
-      const query = params.toString();
-      router.replace(query ? `${pathname}?${query}` : pathname, {
-        scroll: false,
+      const nextUrl = buildUrlWithParams(pathname, searchParams, {
+        view: nextMode === "grid" ? null : nextMode,
       });
+      router.push(nextUrl, { scroll: false });
     },
     [pathname, router, searchParams, viewMode]
   );
 
   const handleSortModeChange = useCallback(
     (nextSort: ChannelSortMode) => {
-      const params = new URLSearchParams(searchParams.toString());
-      if (nextSort === "manual") {
-        params.delete("sort");
-      } else {
-        params.set("sort", nextSort);
-      }
-      const query = params.toString();
-      router.replace(query ? `${pathname}?${query}` : pathname, {
-        scroll: false,
+      const nextUrl = buildUrlWithParams(pathname, searchParams, {
+        sort: nextSort === "manual" ? null : nextSort,
+        page: null,
       });
+      router.push(nextUrl, { scroll: false });
+    },
+    [pathname, router, searchParams]
+  );
+
+  const handlePageChange = useCallback(
+    (nextPage: number) => {
+      const nextUrl = buildUrlWithParams(pathname, searchParams, {
+        page: nextPage > 1 ? nextPage : null,
+      });
+      router.push(nextUrl, { scroll: true });
     },
     [pathname, router, searchParams]
   );
@@ -162,6 +172,33 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     };
   }, [slug, reloadTick]);
 
+  useEffect(() => {
+    return subscribeBlockCreatedEvent((detail) => {
+      if (!channel?.id) return;
+      if (!detail.channelIds.includes(channel.id)) return;
+      if (detail.connection && detail.connection.channelId === channel.id) {
+        const nextConn = detail.connection;
+        setChannel((prev) => {
+          if (!prev || prev.id !== channel.id) return prev;
+          if (
+            prev.connections.some(
+              (c) => c.connectionId === nextConn.connectionId
+            )
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            blockCount: prev.blockCount + 1,
+            connections: [nextConn, ...prev.connections],
+          };
+        });
+      } else {
+        loadChannel();
+      }
+    });
+  }, [channel?.id, loadChannel]);
+
   const connections = useMemo(() => {
     const raw = channel?.connections ?? [];
     if (sortMode === "manual") return raw;
@@ -174,6 +211,17 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     return copy;
   }, [channel?.connections, sortMode]);
 
+  useEffect(() => {
+    if (channel?.connections?.length) {
+      seedBlockPreviews(channel.connections.map((c) => c.block));
+    }
+  }, [channel?.connections]);
+
+  const paginatedConnections = useMemo(
+    () => paginateItems(connections, currentPage, DEFAULT_GRID_PAGE_SIZE),
+    [connections, currentPage]
+  );
+
   const siblingBlockIds = useMemo(
     () =>
       connections
@@ -183,10 +231,15 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
   );
 
   const handleOpenBlock = useCallback(
-    (blockId: string) => {
-      openBlockModal(blockId, siblingBlockIds, loadChannel);
+    (blockOrId: BlockSummary | string) => {
+      if (typeof blockOrId === "string") {
+        const match = connections.find((c) => c.blockId === blockOrId)?.block;
+        openBlockModal(blockOrId, siblingBlockIds, loadChannel, match);
+      } else {
+        openBlockModal(blockOrId.id, siblingBlockIds, loadChannel, blockOrId);
+      }
     },
-    [loadChannel, openBlockModal, siblingBlockIds]
+    [connections, loadChannel, openBlockModal, siblingBlockIds]
   );
 
   const handleChannelUpdated = (updated: ChannelSummary) => {
@@ -208,7 +261,10 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     );
   };
 
+  const isOwnChannel = channel?.isOwnChannel !== false;
+
   const handleDisconnect = async (connectionId: string) => {
+    if (!isOwnChannel) return;
     if (!authenticated) {
       promptSignIn("disconnect blocks from this channel");
       return;
@@ -237,6 +293,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
   };
 
   const handleTogglePin = async (conn: ConnectionWithBlock) => {
+    if (!isOwnChannel) return;
     if (!authenticated) {
       promptSignIn("pin or unpin blocks");
       return;
@@ -259,6 +316,11 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
   };
 
   const handleReorderDrop = async (targetConnectionId: string) => {
+    if (!isOwnChannel) {
+      setDraggedConnectionId(null);
+      setDragOverConnectionId(null);
+      return;
+    }
     if (!authenticated) {
       setDraggedConnectionId(null);
       setDragOverConnectionId(null);
@@ -324,6 +386,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
 
   // Full-channel drag-and-drop file upload handlers
   const handleCanvasDragOver = (e: React.DragEvent) => {
+    if (!isOwnChannel) return;
     if (e.dataTransfer.types.includes("Files")) {
       e.preventDefault();
       setIsFileDragging(true);
@@ -337,7 +400,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
   };
 
   const handleCanvasDrop = async (e: React.DragEvent) => {
-    if (!e.dataTransfer.files || e.dataTransfer.files.length === 0 || !channel) {
+    if (!isOwnChannel || !e.dataTransfer.files || e.dataTransfer.files.length === 0 || !channel) {
       setIsFileDragging(false);
       return;
     }
@@ -489,31 +552,41 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
                       : "arena-block-grid"
                   }
                 >
-                  <AddBlockCard
-                    channelId={channel.id}
-                    onBlockAdded={handleBlockAdded}
-                  />
+                  {isOwnChannel && (
+                    <AddBlockCard
+                      channelId={channel.id}
+                      onBlockAdded={handleBlockAdded}
+                    />
+                  )}
 
-                  {connections.map((conn) => (
+                  {paginatedConnections.items.map((conn) => (
                     <BlockCard
                       key={conn.connectionId}
                       block={conn.block}
                       isPinned={conn.isPinned}
-                      draggable={sortMode === "manual"}
+                      draggable={isOwnChannel && sortMode === "manual"}
                       isDragTarget={dragOverConnectionId === conn.connectionId}
-                      onOpen={(b) => handleOpenBlock(b.id)}
-                      onTogglePin={() => void handleTogglePin(conn)}
-                      onDisconnect={() =>
-                        void handleDisconnect(conn.connectionId)
+                      onOpen={(b) => handleOpenBlock(b)}
+                      onTogglePin={
+                        isOwnChannel ? () => void handleTogglePin(conn) : undefined
+                      }
+                      onDisconnect={
+                        isOwnChannel
+                          ? () => void handleDisconnect(conn.connectionId)
+                          : undefined
                       }
                       onConnectionsChanged={loadChannel}
                       onDragStart={(e) => {
-                        if (sortMode !== "manual") return;
+                        if (!isOwnChannel || sortMode !== "manual") return;
                         e.dataTransfer.effectAllowed = "move";
                         setDraggedConnectionId(conn.connectionId);
                       }}
                       onDragOver={(e) => {
-                        if (sortMode === "manual" && draggedConnectionId) {
+                        if (
+                          isOwnChannel &&
+                          sortMode === "manual" &&
+                          draggedConnectionId
+                        ) {
                           e.preventDefault();
                           setDragOverConnectionId(conn.connectionId);
                         }
@@ -524,7 +597,11 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
                         }
                       }}
                       onDrop={(e) => {
-                        if (sortMode === "manual" && draggedConnectionId) {
+                        if (
+                          isOwnChannel &&
+                          sortMode === "manual" &&
+                          draggedConnectionId
+                        ) {
                           e.preventDefault();
                           e.stopPropagation();
                           void handleReorderDrop(conn.connectionId);
@@ -533,20 +610,53 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
                     />
                   ))}
                 </div>
+
+                {connections.length > 0 && (
+                  <PaginationBar
+                    className="mt-8"
+                    page={paginatedConnections.page}
+                    totalPages={paginatedConnections.totalPages}
+                    totalItems={paginatedConnections.totalItems}
+                    itemLabel={connections.length === 1 ? "block" : "blocks"}
+                    onPageChange={handlePageChange}
+                    getPageHref={(p) =>
+                      buildUrlWithParams(pathname, searchParams, {
+                        page: p > 1 ? p : null,
+                      })
+                    }
+                  />
+                )}
               </section>
             )}
 
             {/* VIEW 2: TABLE */}
             {viewMode === "table" && (
-              <ChannelTableView
-                connections={connections}
-                onOpenBlock={(b) => handleOpenBlock(b.id)}
-                onTogglePin={(conn) => void handleTogglePin(conn)}
-                onDisconnect={(connectionId) =>
-                  void handleDisconnect(connectionId)
-                }
-                onConnectionsChanged={loadChannel}
-              />
+              <div className="space-y-6">
+                <ChannelTableView
+                  connections={paginatedConnections.items}
+                  readOnly={!isOwnChannel}
+                  onOpenBlock={(b) => handleOpenBlock(b)}
+                  onTogglePin={(conn) => void handleTogglePin(conn)}
+                  onDisconnect={(connectionId) =>
+                    void handleDisconnect(connectionId)
+                  }
+                  onConnectionsChanged={loadChannel}
+                />
+                {connections.length > 0 && (
+                  <PaginationBar
+                    page={paginatedConnections.page}
+                    totalPages={paginatedConnections.totalPages}
+                    totalItems={paginatedConnections.totalItems}
+                    itemLabel={connections.length === 1 ? "block" : "blocks"}
+                    onPageChange={handlePageChange}
+                    getPageHref={(p) =>
+                      buildUrlWithParams(pathname, searchParams, {
+                        page: p > 1 ? p : null,
+                      })
+                    }
+                  />
+                )}
+              </div>
             )}
 
             {/* VIEW 3: FULLSCREEN PRESENTATION MODE */}
@@ -557,7 +667,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
                 onExit={() =>
                   handleViewModeChange(lastNonPresentViewRef.current)
                 }
-                onInspectBlock={(b) => handleOpenBlock(b.id)}
+                onInspectBlock={(b) => handleOpenBlock(b)}
               />
             )}
           </>

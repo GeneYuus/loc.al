@@ -25,6 +25,7 @@
     "drizzle-orm": "^0.45.4",
     "ioredis": "^6.1.1",
     "lucide-react": "^0.553.0",
+    "motion": "^15.0.2",
     "next": "^15.4.9",
     "pg": "^8.23.1",
     "postcss": "^8.5.6",

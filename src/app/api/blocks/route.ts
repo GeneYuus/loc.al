@@ -590,6 +590,7 @@ export async function POST(request: NextRequest) {
           fileSizeBytes: stored.fileSizeBytes,
           width: stored.width,
           height: stored.height,
+          localVerifiedSha256: stored.sha256,
         })
         .returning();
 

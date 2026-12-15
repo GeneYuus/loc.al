@@ -1,15 +1,24 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, Plus, RefreshCw } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { BlockCard } from "@/components/BlockCard";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { NewChannelModal } from "@/components/NewChannelModal";
+import { PaginationBar } from "@/components/PaginationBar";
 import { TopBar } from "@/components/TopBar";
+import { seedBlockPreviews } from "@/lib/block-cache";
+import { subscribeBlockCreatedEvent } from "@/lib/create-flow";
 import { toMediaUrl } from "@/lib/media-url";
+import {
+  buildUrlWithParams,
+  DEFAULT_GRID_PAGE_SIZE,
+  paginateItems,
+  parsePageParam,
+} from "@/lib/pagination";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   BlockOrigin,
@@ -19,7 +28,9 @@ import type {
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-type ProfileTab = "channels" | "blocks";
+import { useAuth } from "@/components/AuthProvider";
+
+type ProfileTab = "channels" | "blocks" | "collected";
 type VisibilityFilter = "all" | ChannelVisibility;
 type OriginFilter = "all" | BlockOrigin;
 
@@ -47,12 +58,41 @@ export interface ProfileWorkspaceProps {
 
 export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
   const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
   const { openBlockModal } = useLightboxNav();
+  const { user: authUser } = useAuth();
 
-  const [activeTab, setActiveTab] = useState<ProfileTab>("channels");
-  const [sort, setSort] = useState<ProfileSortMode>("updated");
-  const [visibility, setVisibility] = useState<VisibilityFilter>("all");
-  const [origin, setOrigin] = useState<OriginFilter>("all");
+  const rawTab = searchParams.get("tab");
+  const activeTab: ProfileTab =
+    rawTab === "blocks" || rawTab === "collected" ? rawTab : "channels";
+
+  const rawSort = searchParams.get("sort");
+  const sort: ProfileSortMode =
+    rawSort === "alpha" || rawSort === "connections" ? rawSort : "updated";
+
+  const rawVis = searchParams.get("visibility");
+  const visibility: VisibilityFilter =
+    rawVis === "open" || rawVis === "closed" || rawVis === "private"
+      ? rawVis
+      : "all";
+
+  const rawOrigin = searchParams.get("origin");
+  const origin: OriginFilter =
+    rawOrigin === "local" || rawOrigin === "arena_bridged" ? rawOrigin : "all";
+
+  const currentPage = parsePageParam(searchParams.get("page"));
+
+  const updateUrlParams = useCallback(
+    (
+      updates: Record<string, string | number | null | undefined>,
+      scroll = false
+    ) => {
+      const nextUrl = buildUrlWithParams(pathname, searchParams, updates);
+      router.push(nextUrl, { scroll });
+    },
+    [pathname, router, searchParams]
+  );
 
   const [data, setData] = useState<ProfileResponse | null>(null);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
@@ -67,6 +107,12 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
   const reload = useCallback(() => {
     setReloadTick((t) => t + 1);
   }, []);
+
+  useEffect(() => {
+    return subscribeBlockCreatedEvent(() => {
+      reload();
+    });
+  }, [reload]);
 
   useEffect(() => {
     let cancelled = false;
@@ -127,7 +173,46 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
     router.push(`/${channel.ownerUsername}/${channel.slug}`);
   };
 
-  const blockIds = (data?.blocks ?? []).map((b) => b.id);
+  const blockIds = useMemo(
+    () => (data?.blocks ?? []).map((b) => b.id),
+    [data?.blocks]
+  );
+  const collectedBlocks = useMemo(
+    () => data?.collectedBlocks ?? [],
+    [data?.collectedBlocks]
+  );
+  const collectedBlockIds = useMemo(
+    () => collectedBlocks.map((b) => b.id),
+    [collectedBlocks]
+  );
+  const collectedCount =
+    data?.counts.collectedBlocks ?? collectedBlocks.length;
+
+  useEffect(() => {
+    if (data?.blocks?.length) seedBlockPreviews(data.blocks);
+    if (data?.collectedBlocks?.length) seedBlockPreviews(data.collectedBlocks);
+  }, [data?.blocks, data?.collectedBlocks]);
+
+  const paginatedChannels = useMemo(
+    () => paginateItems(data?.channels ?? [], currentPage, 18),
+    [data?.channels, currentPage]
+  );
+  const paginatedBlocks = useMemo(
+    () => paginateItems(data?.blocks ?? [], currentPage, DEFAULT_GRID_PAGE_SIZE),
+    [data?.blocks, currentPage]
+  );
+  const paginatedCollected = useMemo(
+    () =>
+      paginateItems(collectedBlocks, currentPage, DEFAULT_GRID_PAGE_SIZE),
+    [collectedBlocks, currentPage]
+  );
+
+  const isViewingOwnProfile = Boolean(
+    data &&
+      (authUser
+        ? authUser.username.toLowerCase() === data.user.username.toLowerCase()
+        : data.user.isLocalOwner)
+  );
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
@@ -180,10 +265,17 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                     {data.counts.channels === 1 ? "channel" : "channels"} ·{" "}
                     <span className="arena-mono-axis">{data.counts.blocks}</span>{" "}
                     {data.counts.blocks === 1 ? "block" : "blocks"}
+                    {collectedCount > 0 && (
+                      <>
+                        {" "}
+                        · <span className="arena-mono-axis">{collectedCount}</span>{" "}
+                        collected
+                      </>
+                    )}
                   </p>
                 </div>
 
-                {data.user.isLocalOwner && (
+                {isViewingOwnProfile && (
                   <button
                     type="button"
                     onClick={() => setNewChannelOpen(true)}
@@ -197,11 +289,11 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
 
               {/* Tabs, Sort, and Filters */}
               <div className="mt-7 flex flex-wrap items-center justify-between gap-4">
-                {/* Channels / Blocks Tabs */}
+                {/* Channels / My Blocks / Collected Tabs */}
                 <div
                   role="tablist"
                   aria-label="Profile sections"
-                  className="inline-flex items-center gap-1 rounded-[3px] border border-arena-border bg-arena-surface p-1"
+                  className="inline-flex flex-wrap items-center gap-1 rounded-[3px] border border-arena-border bg-arena-surface p-1"
                 >
                   {(
                     [
@@ -211,7 +303,13 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                       },
                       {
                         id: "blocks",
-                        label: `Blocks (${data.counts.blocks})`,
+                        label: isViewingOwnProfile
+                          ? `My Blocks (${data.counts.blocks})`
+                          : `Blocks (${data.counts.blocks})`,
+                      },
+                      {
+                        id: "collected",
+                        label: `Collected (${collectedCount})`,
                       },
                     ] as const
                   ).map((tab) => (
@@ -220,7 +318,12 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                       type="button"
                       role="tab"
                       aria-selected={activeTab === tab.id}
-                      onClick={() => setActiveTab(tab.id)}
+                      onClick={() =>
+                        updateUrlParams({
+                          tab: tab.id === "channels" ? null : tab.id,
+                          page: null,
+                        })
+                      }
                       className={cn(
                         "cursor-pointer whitespace-nowrap rounded-[2px] px-3 py-1 text-xs font-medium transition-colors",
                         activeTab === tab.id
@@ -246,9 +349,13 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                     <span>Sort</span>
                     <select
                       value={sort}
-                      onChange={(e) =>
-                        setSort(e.target.value as ProfileSortMode)
-                      }
+                      onChange={(e) => {
+                        const nextSort = e.target.value as ProfileSortMode;
+                        updateUrlParams({
+                          sort: nextSort === "updated" ? null : nextSort,
+                          page: null,
+                        });
+                      }}
                       aria-label="Sort profile items"
                       className="rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs font-medium text-arena-fg focus:border-arena-focus focus:outline-none"
                     >
@@ -270,7 +377,12 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                           <button
                             key={vis}
                             type="button"
-                            onClick={() => setVisibility(vis)}
+                            onClick={() =>
+                              updateUrlParams({
+                                visibility: vis === "all" ? null : vis,
+                                page: null,
+                              })
+                            }
                             className={cn(
                               "cursor-pointer whitespace-nowrap rounded-[2px] px-2.5 py-1 text-xs capitalize transition-colors",
                               visibility === vis
@@ -301,7 +413,12 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() => setOrigin(opt.id)}
+                        onClick={() =>
+                          updateUrlParams({
+                            origin: opt.id === "all" ? null : opt.id,
+                            page: null,
+                          })
+                        }
                         className={cn(
                           "cursor-pointer whitespace-nowrap rounded-[2px] px-2.5 py-1 text-xs transition-colors",
                           origin === opt.id
@@ -328,7 +445,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                   </div>
                 ) : (
                   <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-                    {data.channels.map((channel) => (
+                    {paginatedChannels.items.map((channel) => (
                       <Link
                         key={channel.id}
                         href={`/${channel.ownerUsername}/${channel.slug}`}
@@ -427,13 +544,30 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                     ))}
                   </div>
                 )}
+                {data.channels.length > 0 && (
+                  <PaginationBar
+                    className="mt-8"
+                    page={paginatedChannels.page}
+                    totalPages={paginatedChannels.totalPages}
+                    totalItems={paginatedChannels.totalItems}
+                    itemLabel={data.channels.length === 1 ? "channel" : "channels"}
+                    onPageChange={(p) =>
+                      updateUrlParams({ page: p > 1 ? p : null }, true)
+                    }
+                    getPageHref={(p) =>
+                      buildUrlWithParams(pathname, searchParams, {
+                        page: p > 1 ? p : null,
+                      })
+                    }
+                  />
+                )}
               </section>
-            ) : (
-              <section aria-label="Profile blocks" className="pt-8">
+            ) : activeTab === "blocks" ? (
+              <section aria-label="Profile authored blocks" className="pt-8">
                 {data.blocks.length === 0 ? (
                   <div className="rounded-[3px] border border-arena-border bg-arena-surface px-6 py-12 text-center">
                     <p className="text-sm text-arena-fg-secondary">
-                      No blocks match these filters.
+                      No authored blocks match these filters.
                     </p>
                     <Link
                       href="/"
@@ -444,16 +578,81 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                     </Link>
                   </div>
                 ) : (
-                  <div className="arena-block-grid">
-                    {data.blocks.map((block) => (
-                      <BlockCard
-                        key={block.id}
-                        block={block}
-                        onOpen={(b) => openBlockModal(b.id, blockIds, reload)}
-                        onConnectionsChanged={reload}
-                      />
-                    ))}
+                  <>
+                    <div className="arena-block-grid">
+                      {paginatedBlocks.items.map((block) => (
+                        <BlockCard
+                          key={block.id}
+                          block={block}
+                          onOpen={(b) =>
+                            openBlockModal(b.id, blockIds, reload, b)
+                          }
+                          onConnectionsChanged={reload}
+                        />
+                      ))}
+                    </div>
+                    <PaginationBar
+                      className="mt-8"
+                      page={paginatedBlocks.page}
+                      totalPages={paginatedBlocks.totalPages}
+                      totalItems={paginatedBlocks.totalItems}
+                      itemLabel={data.blocks.length === 1 ? "block" : "blocks"}
+                      onPageChange={(p) =>
+                        updateUrlParams({ page: p > 1 ? p : null }, true)
+                      }
+                      getPageHref={(p) =>
+                        buildUrlWithParams(pathname, searchParams, {
+                          page: p > 1 ? p : null,
+                        })
+                      }
+                    />
+                  </>
+                )}
+              </section>
+            ) : (
+              <section aria-label="Collected external blocks" className="pt-8">
+                {collectedBlocks.length === 0 ? (
+                  <div className="rounded-[3px] border border-arena-border bg-arena-surface px-6 py-12 text-center">
+                    <p className="text-sm text-arena-fg-secondary">
+                      No external blocks collected into these channels yet.
+                    </p>
+                    <p className="mt-1.5 text-xs text-arena-fg-muted">
+                      Blocks created by other Are.na users that you connect into
+                      your channels appear here separately from your own blocks.
+                    </p>
                   </div>
+                ) : (
+                  <>
+                    <div className="arena-block-grid">
+                      {paginatedCollected.items.map((block) => (
+                        <BlockCard
+                          key={block.id}
+                          block={block}
+                          onOpen={(b) =>
+                            openBlockModal(b.id, collectedBlockIds, reload, b)
+                          }
+                          onConnectionsChanged={reload}
+                        />
+                      ))}
+                    </div>
+                    <PaginationBar
+                      className="mt-8"
+                      page={paginatedCollected.page}
+                      totalPages={paginatedCollected.totalPages}
+                      totalItems={paginatedCollected.totalItems}
+                      itemLabel={
+                        collectedBlocks.length === 1 ? "block" : "blocks"
+                      }
+                      onPageChange={(p) =>
+                        updateUrlParams({ page: p > 1 ? p : null }, true)
+                      }
+                      getPageHref={(p) =>
+                        buildUrlWithParams(pathname, searchParams, {
+                          page: p > 1 ? p : null,
+                        })
+                      }
+                    />
+                  </>
                 )}
               </section>
             )}

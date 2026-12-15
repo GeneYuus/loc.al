@@ -7,7 +7,15 @@ import { MessageSquare, RefreshCw, Search, X } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { BlockCard } from "@/components/BlockCard";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
+import { PaginationBar } from "@/components/PaginationBar";
 import { TopBar } from "@/components/TopBar";
+import { seedBlockPreviews } from "@/lib/block-cache";
+import {
+  buildUrlWithParams,
+  DEFAULT_GRID_PAGE_SIZE,
+  paginateItems,
+  parsePageParam,
+} from "@/lib/pagination";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   SearchOriginFilter,
@@ -69,6 +77,7 @@ export function SearchWorkspace() {
   const urlQuery = searchParams.get("q") ?? "";
   const urlType = normalizeType(searchParams.get("type"));
   const urlOrigin = normalizeOrigin(searchParams.get("origin"));
+  const urlPage = parsePageParam(searchParams.get("page"));
 
   const [draftInput, setDraftInput] = useState<{
     baseUrlQuery: string;
@@ -94,25 +103,38 @@ export function SearchWorkspace() {
   const requestKey = `${urlQuery}|${urlType}|${urlOrigin}|${reloadTick}`;
   const loading = loadedKey !== requestKey;
 
+  const buildSearchHref = useCallback(
+    (next: {
+      q?: string;
+      type?: SearchTypeFilter;
+      origin?: SearchOriginFilter;
+      page?: number;
+    }) => {
+      const nextQ = next.q !== undefined ? next.q : urlQuery;
+      const nextType = next.type !== undefined ? next.type : urlType;
+      const nextOrigin = next.origin !== undefined ? next.origin : urlOrigin;
+      const nextPage = next.page !== undefined ? next.page : 1;
+
+      return buildUrlWithParams("/search", {
+        q: nextQ.trim() || undefined,
+        type: nextType !== "All" ? nextType : undefined,
+        origin: nextOrigin !== "All" ? nextOrigin : undefined,
+        page: nextPage > 1 ? String(nextPage) : undefined,
+      });
+    },
+    [urlOrigin, urlQuery, urlType]
+  );
+
   const updateUrl = useCallback(
     (next: {
       q?: string;
       type?: SearchTypeFilter;
       origin?: SearchOriginFilter;
+      page?: number;
     }) => {
-      const nextQ = next.q !== undefined ? next.q : urlQuery;
-      const nextType = next.type !== undefined ? next.type : urlType;
-      const nextOrigin = next.origin !== undefined ? next.origin : urlOrigin;
-
-      const params = new URLSearchParams();
-      if (nextQ.trim()) params.set("q", nextQ.trim());
-      if (nextType !== "All") params.set("type", nextType);
-      if (nextOrigin !== "All") params.set("origin", nextOrigin);
-
-      const qs = params.toString();
-      router.replace(qs ? `/search?${qs}` : "/search", { scroll: false });
+      router.push(buildSearchHref(next), { scroll: false });
     },
-    [router, urlOrigin, urlQuery, urlType]
+    [buildSearchHref, router]
   );
 
   useEffect(() => {
@@ -150,6 +172,9 @@ export function SearchWorkspace() {
         setDbUnavailable(false);
         setError(null);
         setData(json);
+        if (json.blocks?.length) {
+          seedBlockPreviews(json.blocks);
+        }
       })
       .catch(() => {
         if (!cancelled) {
@@ -176,8 +201,6 @@ export function SearchWorkspace() {
   const triggerReload = useCallback(() => {
     setReloadTick((t) => t + 1);
   }, []);
-
-  const resultBlockIds = (data?.blocks ?? []).map((b) => b.id);
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
@@ -421,29 +444,52 @@ export function SearchWorkspace() {
             )}
 
             {/* Blocks Group */}
-            {data.blocks.length > 0 && (
-              <section aria-label="Matching blocks">
-                <div className="mb-4 flex items-baseline justify-between border-b border-arena-border pb-2">
-                  <h2 className="text-sm font-medium text-arena-fg">Blocks</h2>
-                  <span className="arena-mono-axis text-xs text-arena-fg-muted">
-                    {data.blocks.length}
-                  </span>
-                </div>
+            {data.blocks.length > 0 && (() => {
+              const paginatedBlocks = paginateItems(
+                data.blocks,
+                urlPage,
+                DEFAULT_GRID_PAGE_SIZE
+              );
+              const pageBlockIds = paginatedBlocks.items.map((b) => b.id);
+              return (
+                <section aria-label="Matching blocks">
+                  <div className="mb-4 flex items-baseline justify-between border-b border-arena-border pb-2">
+                    <h2 className="text-sm font-medium text-arena-fg">
+                      Blocks
+                    </h2>
+                    <span className="arena-mono-axis text-xs text-arena-fg-muted">
+                      {data.blocks.length}
+                    </span>
+                  </div>
 
-                <div className="arena-block-grid">
-                  {data.blocks.map((block) => (
-                    <BlockCard
-                      key={block.id}
-                      block={block}
-                      onOpen={(b) =>
-                        openBlockModal(b.id, resultBlockIds, triggerReload)
+                  <div className="arena-block-grid">
+                    {paginatedBlocks.items.map((block) => (
+                      <BlockCard
+                        key={block.id}
+                        block={block}
+                        onOpen={(b) =>
+                          openBlockModal(b.id, pageBlockIds, triggerReload, b)
+                        }
+                        onConnectionsChanged={triggerReload}
+                      />
+                    ))}
+                  </div>
+
+                  {paginatedBlocks.totalPages > 1 && (
+                    <PaginationBar
+                      page={paginatedBlocks.page}
+                      totalPages={paginatedBlocks.totalPages}
+                      totalItems={paginatedBlocks.totalItems}
+                      itemLabel="blocks"
+                      onPageChange={(nextPage) =>
+                        updateUrl({ page: nextPage })
                       }
-                      onConnectionsChanged={triggerReload}
+                      getPageHref={(page) => buildSearchHref({ page })}
                     />
-                  ))}
-                </div>
-              </section>
-            )}
+                  )}
+                </section>
+              );
+            })()}
 
             {/* Comments Group */}
             {data.comments.length > 0 && (

@@ -15,7 +15,10 @@ import {
   requireWriteActor,
 } from "@/lib/auth";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
-import { connectDemoBridgedBlock } from "@/lib/demo-store";
+import {
+  connectDemoBridgedBlock,
+  connectExistingDemoArenaBlock,
+} from "@/lib/demo-store";
 import { enqueueBridgeBlock, RedisUnavailableError } from "@/lib/queue";
 
 export const runtime = "nodejs";
@@ -46,6 +49,22 @@ export async function POST(request: NextRequest) {
     const uniqueChannelIds = Array.from(new Set(parsed.data.localChannelIds));
 
     if (isDemoModeEnabled()) {
+      const existingConnected = await connectExistingDemoArenaBlock(
+        parsed.data.arenaBlockId,
+        uniqueChannelIds
+      );
+      if (existingConnected) {
+        return NextResponse.json(
+          {
+            block: existingConnected.block,
+            connectedChannelIds: existingConnected.connectedChannelIds,
+            servedFromLocalCache: true,
+            job: null,
+          },
+          { status: 200 }
+        );
+      }
+
       const client = await createArenaV3ClientForUser(null);
       const remote = await client.blocks.get(parsed.data.arenaBlockId);
       const normalized = normalizeRemoteBlock(remote);
@@ -57,6 +76,7 @@ export async function POST(request: NextRequest) {
         {
           block: result.block,
           connectedChannelIds: result.connectedChannelIds,
+          servedFromLocalCache: false,
           job: null,
         },
         { status: 200 }

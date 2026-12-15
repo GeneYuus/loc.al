@@ -10,6 +10,10 @@ export type BlockType =
 
 export type BlockOrigin = "local" | "arena_bridged";
 
+export type BlockOwnership = "mine" | "external_arena" | "other_local_user";
+
+export type DiscoveryScope = "network" | "mine" | "all";
+
 export type BridgeSyncMode = "none" | "pull_mirror" | "bidirectional";
 
 export type SyncState =
@@ -52,13 +56,29 @@ export interface UserPreferencesSummary {
   theme: UserThemePreference;
   defaultChannelView: DefaultChannelViewPreference;
   gridDensity: GridDensityPreference;
+  showLandingSplash: boolean;
   autoPruneEnabled: boolean;
   onlineBlockCap: number;
   pruneHighWater: number;
   pruneLowWater: number;
+  syncIntervalMinutes: number;
+  pruneIntervalMinutes: number;
+  autoSyncNewChannels: boolean;
   discoveryHalfLifeDays: number;
   discoveryCacheMaxGb: number;
   minifluxEnabled: boolean;
+}
+
+export interface AutopilotScheduleSummary {
+  syncIntervalMinutes: number;
+  pruneIntervalMinutes: number;
+  autoSyncNewChannels: boolean;
+  autoPruneEnabled: boolean;
+  writeScopeReady: boolean;
+  lastAutoSyncAt: string | null;
+  nextAutoSyncAt: string | null;
+  lastAutoPruneAt: string | null;
+  nextAutoPruneAt: string | null;
 }
 
 export interface ArenaConnectionSummary {
@@ -113,6 +133,7 @@ export interface ChannelSummary {
   blockCount: number;
   archivedCount?: number;
   pendingPushCount?: number;
+  isOwnChannel?: boolean;
   previewBlocks?: BlockSummary[];
 }
 
@@ -157,6 +178,11 @@ export interface BlockSummary {
   updatedAt: string;
   connectionCount?: number;
   commentCount?: number;
+  ownership?: BlockOwnership;
+  canEdit?: boolean;
+  canDelete?: boolean;
+  canShield?: boolean;
+  canPushToArena?: boolean;
 }
 
 export interface ConnectionWithBlock {
@@ -221,6 +247,7 @@ export interface BridgeRemoteBlockPreview {
   embedHtml: string | null;
   authorName: string;
   authorSlug: string;
+  arenaAuthorId?: number | null;
   arenaUrl: string;
   state: string;
   position: number | null;
@@ -236,6 +263,7 @@ export interface BridgeRemoteChannelPreview {
   visibility: ChannelVisibility;
   ownerName: string;
   ownerSlug: string;
+  ownerArenaUserId?: number | null;
   blockCount: number;
   totalContents: number;
   arenaUrl: string;
@@ -262,6 +290,8 @@ export interface BridgeInspectResponse {
   kind: "channel" | "block" | "user" | "search";
   query: string;
   writeEnabled: boolean;
+  servedFromLocalCache?: boolean;
+  localLastSyncedAt?: string | null;
   searchRestricted?: boolean;
   notice?: string | null;
   channel: BridgeRemoteChannelPreview | null;
@@ -361,6 +391,7 @@ export interface FeedGroupChannel {
   ownerUsername: string;
   blockCount: number;
   arenaChannelId?: number | null;
+  isOwnChannel?: boolean;
 }
 
 export interface FeedGroupItem {
@@ -383,9 +414,11 @@ export interface ProfileResponse {
   user: UserSummary & { createdAt: string };
   channels: ChannelSummary[];
   blocks: BlockSummary[];
+  collectedBlocks?: BlockSummary[];
   counts: {
     channels: number;
     blocks: number;
+    collectedBlocks?: number;
   };
 }
 
@@ -487,20 +520,32 @@ export interface SyncStatusResponse {
     pullMirrorChannels: number;
     bidirectionalChannels: number;
     syncedBlocks: number;
+    ownedSyncedBlocks?: number;
+    externalSyncedBlocks?: number;
+    followedNetworkChannels?: number;
     pendingPushCount: number;
     archivedLocalOnlyCount: number;
     conflictCount: number;
     verifiedMediaCount: number;
   };
   channels: ChannelSummary[];
+  followedChannels?: ChannelSummary[];
   runs: SyncRunSummary[];
   conflicts: SyncConflictItem[];
   archivedConnections: ArchivedConnectionItem[];
+  autopilot?: AutopilotScheduleSummary;
+}
+
+export interface OwnershipRepairResult {
+  channelsRepaired: number;
+  blocksRepaired: number;
+  remoteUsersCreated: number;
 }
 
 export type PruneSkipReason =
   | "auto_prune_disabled"
   | "read_only_token"
+  | "not_authored_by_user"
   | "missing_metadata_or_snapshot"
   | "missing_media_file"
   | "sha256_mismatch"
@@ -559,6 +604,7 @@ export interface QuotaSummaryResponse {
   pruneHighWater: number;
   pruneLowWater: number;
   activeOnlineLocalCount: number;
+  externalSyncedBlockCount?: number;
   remoteMeBlockCount: number | null;
   effectiveOnlineCount: number;
   overHighWater: boolean;
@@ -567,6 +613,9 @@ export interface QuotaSummaryResponse {
   rateLimit: ArenaRateLimitTelemetry;
   nextEligibleQueue: PruneCandidateItem[];
   auditLog: PruneAuditLogEntry[];
+  pruneIntervalMinutes?: number;
+  lastAutoPruneAt?: string | null;
+  nextAutoPruneAt?: string | null;
 }
 
 export interface PruneDryRunResponse {
@@ -814,6 +863,7 @@ export interface DiscoveryFeedItem {
 
 export interface DiscoveryFeedResponse {
   seed: number;
+  scope?: DiscoveryScope;
   cursor: number;
   nextCursor: number | null;
   hasMore: boolean;

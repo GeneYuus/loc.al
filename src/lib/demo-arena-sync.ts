@@ -15,8 +15,11 @@ import {
 } from "@/lib/demo-arena-cred";
 import {
   cacheDemoDiscoveryBlocks,
+  getDemoChannelSyncMap,
+  repairDemoSyncedOwnership,
   upsertDemoArenaChannelAndBlocks,
 } from "@/lib/demo-store";
+import { isChannelSyncUpToDate } from "@/lib/sync-dedupe";
 import type {
   BridgeRemoteBlockPreview,
   SyncRunDirection,
@@ -28,11 +31,27 @@ if (typeof window !== "undefined") {
 }
 
 const DEMO_SYNC_MAX_CHANNELS = 12;
+const DEMO_SYNC_MAX_FOLLOWED_CHANNELS = 6;
 const DEMO_SYNC_BLOCKS_PER_CHANNEL = 24;
 const DEMO_SYNC_MAX_RUN_HISTORY = 12;
 
+export interface DemoArenaSyncResult {
+  run: SyncRunSummary;
+  discoveryAdded: number;
+  followedSynced: number;
+  channelsSkippedUnchanged: number;
+  coalesced: boolean;
+  notice: string;
+}
+
+interface ActiveDemoSyncLock {
+  run: SyncRunSummary;
+  promise: Promise<DemoArenaSyncResult>;
+}
+
 declare global {
   var __localDemoSyncRuns: SyncRunSummary[] | undefined;
+  var __localDemoActiveSync: ActiveDemoSyncLock | null | undefined;
 }
 
 function getRunHistoryStore(): SyncRunSummary[] {
@@ -43,11 +62,17 @@ function getRunHistoryStore(): SyncRunSummary[] {
 }
 
 export function getDemoSyncRuns(): SyncRunSummary[] {
-  return [...getRunHistoryStore()];
+  const history = [...getRunHistoryStore()];
+  const active = globalThis.__localDemoActiveSync?.run;
+  if (active && !history.some((r) => r.id === active.id)) {
+    history.unshift(active);
+  }
+  return history;
 }
 
 export function resetDemoSyncRunsForTests(): void {
   globalThis.__localDemoSyncRuns = [];
+  globalThis.__localDemoActiveSync = null;
 }
 
 function recordDemoSyncRun(run: SyncRunSummary): void {
@@ -80,8 +105,12 @@ function isArenaBlockObject(item: unknown): item is ArenaBlock {
 
 /**
  * Executes an on-demand live Are.na API v3 pull sync into the local `.loc-al-demo/` vault.
- * Bounded to the user's 12 most recently updated channels (24 blocks each) + 1 page of
- * Are.na feed items for Discovery, respecting Are.na rate limits and preview RAM limits.
+ * - Single-flight locked: concurrent calls reuse the active run instead of double syncing.
+ * - Incremental freshness gate: unchanged channels (`remote.updated_at <= local.lastSyncedAt`)
+ *   are skipped with zero `channels.contents` API draws unless `forceFull` is set.
+ * - Syncs the user's own channels plus up to 6 recently updated followed channels owned by
+ *   other Are.na users (under their own remote user accounts), and caches 1 page of
+ *   network feed items for Discovery.
  */
 export async function runDemoArenaSync(
   direction: SyncRunDirection = "pull",
@@ -89,12 +118,22 @@ export async function runDemoArenaSync(
     client?: ArenaV3Client;
     maxChannels?: number;
     perChannel?: number;
+    forceFull?: boolean;
   }
-): Promise<{
-  run: SyncRunSummary;
-  discoveryAdded: number;
-  notice: string;
-}> {
+): Promise<DemoArenaSyncResult> {
+  // Single-flight lock: ignore duplicate sync requests while a sync is already running
+  const activeLock = globalThis.__localDemoActiveSync;
+  if (activeLock) {
+    return {
+      run: { ...activeLock.run },
+      discoveryAdded: 0,
+      followedSynced: 0,
+      channelsSkippedUnchanged: 0,
+      coalesced: true,
+      notice: "Sync already in progress — reusing active run.",
+    };
+  }
+
   const resolved = getDemoArenaResolvedToken();
   const connSummary = getDemoArenaConnectionSummary();
 
@@ -113,6 +152,7 @@ export async function runDemoArenaSync(
     DEMO_SYNC_BLOCKS_PER_CHANNEL,
     Math.max(1, options?.perChannel ?? DEMO_SYNC_BLOCKS_PER_CHANNEL)
   );
+  const forceFull = Boolean(options?.forceFull);
 
   const startedAt = new Date().toISOString();
   const run: SyncRunSummary = {
@@ -129,79 +169,226 @@ export async function runDemoArenaSync(
     finishedAt: null,
   };
 
-  let discoveryAdded = 0;
+  const execute = async (): Promise<DemoArenaSyncResult> => {
+    let discoveryAdded = 0;
+    let followedSynced = 0;
+    let channelsSkippedUnchanged = 0;
 
-  try {
-    const me = await client.me.get();
-    const targetSlug = me.slug || connSummary?.arenaUsername;
-    if (!targetSlug) {
-      throw new Error("Unable to determine your Are.na username from /v3/me.");
-    }
-
-    const userContents = await client.users.contents(targetSlug, {
-      type: "Channel",
-      per: maxChannels,
-      sort: "updated_at_desc",
-    });
-
-    const remoteChannels = (userContents.data ?? [])
-      .filter(isArenaChannelObject)
-      .slice(0, maxChannels);
-
-    for (const remoteChannel of remoteChannels) {
-      const normalizedChannel = normalizeRemoteChannel(remoteChannel);
-      const contentsRes = await client.channels.contents(remoteChannel.id, {
-        per: perChannel,
-        sort: "position_asc",
-      });
-
-      const remoteBlocks: BridgeRemoteBlockPreview[] = [];
-      for (const entry of contentsRes.data ?? []) {
-        if (isArenaBlockObject(entry)) {
-          remoteBlocks.push(normalizeRemoteBlock(entry));
-        }
-      }
-
-      const upserted = await upsertDemoArenaChannelAndBlocks({
-        channel: normalizedChannel,
-        blocks: remoteBlocks,
-        syncMode: direction === "bidirectional" ? "bidirectional" : "pull_mirror",
-      });
-
-      run.channelsSynced += 1;
-      run.blocksPulled += upserted.blocksUpserted;
-    }
-
-    // Also pull 1 page of the user's live Are.na feed to populate Discovery
     try {
-      const { normalizeArenaActivity } = await import("@/lib/arena-mirror");
-      const feedRes = await client.me.feed({ limit: 20 });
-      const feedBlocks: BridgeRemoteBlockPreview[] = (feedRes.data ?? [])
-        .map((activity) => normalizeArenaActivity(activity).block)
-        .filter((b): b is BridgeRemoteBlockPreview => b !== null);
-      if (feedBlocks.length > 0) {
-        discoveryAdded = await cacheDemoDiscoveryBlocks(feedBlocks);
+      const existingChannelMap = await getDemoChannelSyncMap();
+      const me = await client.me.get();
+      const targetSlug = me.slug || connSummary?.arenaUsername;
+      const myArenaUserId = me.id ?? connSummary?.arenaUserId ?? null;
+      if (!targetSlug) {
+        throw new Error("Unable to determine your Are.na username from /v3/me.");
       }
-    } catch {
-      // Non-fatal: feed caching is opportunistic
+
+      const userContents = await client.users.contents(targetSlug, {
+        type: "Channel",
+        per: maxChannels,
+        sort: "updated_at_desc",
+      });
+
+      const seenChannelIds = new Set<number>();
+      const remoteChannels = (userContents.data ?? [])
+        .filter(isArenaChannelObject)
+        .slice(0, maxChannels);
+
+      for (const remoteChannel of remoteChannels) {
+        seenChannelIds.add(remoteChannel.id);
+        const existing = existingChannelMap.get(remoteChannel.id);
+
+        if (existing && existing.bridgeSyncMode === "none") {
+          channelsSkippedUnchanged += 1;
+          continue;
+        }
+        if (
+          existing &&
+          isChannelSyncUpToDate({
+            remoteUpdatedAt: remoteChannel.updated_at,
+            localLastSyncedAt: existing.lastSyncedAt,
+            forceFull,
+          })
+        ) {
+          channelsSkippedUnchanged += 1;
+          continue;
+        }
+
+        const normalizedChannel = normalizeRemoteChannel(remoteChannel);
+        const contentsRes = await client.channels.contents(remoteChannel.id, {
+          per: perChannel,
+          sort: "position_asc",
+        });
+
+        const remoteBlocks: BridgeRemoteBlockPreview[] = [];
+        for (const entry of contentsRes.data ?? []) {
+          if (isArenaBlockObject(entry)) {
+            remoteBlocks.push(normalizeRemoteBlock(entry));
+          }
+        }
+
+        const upserted = await upsertDemoArenaChannelAndBlocks({
+          channel: normalizedChannel,
+          blocks: remoteBlocks,
+          syncMode:
+            direction === "bidirectional" ? "bidirectional" : "pull_mirror",
+          myArenaUserId,
+          myArenaSlug: targetSlug,
+        });
+
+        run.channelsSynced += 1;
+        run.blocksPulled += upserted.blocksUpserted;
+      }
+
+      // Also pull up to 6 recently updated followed channels owned by other Are.na users
+      // under their own remote user accounts (always read-only pull_mirror)
+      try {
+        const followingRes = await client.users.following(targetSlug, {
+          per: 20,
+        });
+        const followedOtherChannels = (followingRes.data ?? [])
+          .filter(isArenaChannelObject)
+          .filter((ch) => {
+            if (seenChannelIds.has(ch.id)) return false;
+            const normalized = normalizeRemoteChannel(ch);
+            if (
+              myArenaUserId !== null &&
+              normalized.ownerArenaUserId === myArenaUserId
+            ) {
+              return false;
+            }
+            if (
+              normalized.ownerSlug &&
+              normalized.ownerSlug.toLowerCase() === targetSlug.toLowerCase()
+            ) {
+              return false;
+            }
+            return true;
+          })
+          .sort((a, b) =>
+            (b.updated_at || "").localeCompare(a.updated_at || "")
+          )
+          .slice(0, DEMO_SYNC_MAX_FOLLOWED_CHANNELS);
+
+        for (const remoteChannel of followedOtherChannels) {
+          const existing = existingChannelMap.get(remoteChannel.id);
+          if (existing && existing.bridgeSyncMode === "none") {
+            channelsSkippedUnchanged += 1;
+            continue;
+          }
+          if (
+            existing &&
+            isChannelSyncUpToDate({
+              remoteUpdatedAt: remoteChannel.updated_at,
+              localLastSyncedAt: existing.lastSyncedAt,
+              forceFull,
+            })
+          ) {
+            channelsSkippedUnchanged += 1;
+            continue;
+          }
+
+          const normalizedChannel = normalizeRemoteChannel(remoteChannel);
+          const contentsRes = await client.channels.contents(remoteChannel.id, {
+            per: Math.min(perChannel, 16),
+            sort: "position_asc",
+          });
+
+          const remoteBlocks: BridgeRemoteBlockPreview[] = [];
+          for (const entry of contentsRes.data ?? []) {
+            if (isArenaBlockObject(entry)) {
+              remoteBlocks.push(normalizeRemoteBlock(entry));
+            }
+          }
+
+          const upserted = await upsertDemoArenaChannelAndBlocks({
+            channel: normalizedChannel,
+            blocks: remoteBlocks,
+            syncMode: "pull_mirror",
+            myArenaUserId,
+            myArenaSlug: targetSlug,
+          });
+
+          followedSynced += 1;
+          run.channelsSynced += 1;
+          run.blocksPulled += upserted.blocksUpserted;
+        }
+      } catch {
+        // Non-fatal: followed channel sync is opportunistic
+      }
+
+      // Also pull 1 page of the user's live Are.na network feed (excluding own actions) for Discovery
+      try {
+        const { normalizeArenaActivity } = await import("@/lib/arena-mirror");
+        const feedRes = await client.me.feed({ limit: 30 });
+        const feedBlocks: BridgeRemoteBlockPreview[] = (feedRes.data ?? [])
+          .map((activity) => normalizeArenaActivity(activity))
+          .filter((entry) => {
+            if (!entry.block) return false;
+            if (
+              myArenaUserId !== null &&
+              entry.actor.id !== null &&
+              entry.actor.id === myArenaUserId
+            ) {
+              return false;
+            }
+            if (
+              entry.actor.slug &&
+              entry.actor.slug.toLowerCase() === targetSlug.toLowerCase()
+            ) {
+              return false;
+            }
+            return true;
+          })
+          .map((entry) => entry.block!);
+
+        if (feedBlocks.length > 0) {
+          discoveryAdded = await cacheDemoDiscoveryBlocks(feedBlocks);
+        }
+      } catch {
+        // Non-fatal: feed caching is opportunistic
+      }
+
+      // Run idempotent ownership repair so any legacy synced records are re-parented
+      await repairDemoSyncedOwnership().catch(() => undefined);
+
+      run.status = "completed";
+      run.finishedAt = new Date().toISOString();
+      recordDemoSyncRun(run);
+
+      let notice: string;
+      if (run.channelsSynced > 0) {
+        notice = `Synced ${run.channelsSynced} channel${run.channelsSynced === 1 ? "" : "s"}${followedSynced > 0 ? ` (${followedSynced} followed network)` : ""} and ${run.blocksPulled} block${run.blocksPulled === 1 ? "" : "s"} from Are.na.${channelsSkippedUnchanged > 0 ? ` Skipped ${channelsSkippedUnchanged} unchanged channel${channelsSkippedUnchanged === 1 ? "" : "s"}.` : ""}${discoveryAdded > 0 ? ` Cached ${discoveryAdded} network feed items for Explore.` : ""}`;
+      } else if (channelsSkippedUnchanged > 0) {
+        notice = `Already up to date — ${channelsSkippedUnchanged} unchanged channel${channelsSkippedUnchanged === 1 ? "" : "s"} skipped with zero duplicate API draws.`;
+      } else {
+        notice =
+          "Connected to Are.na. No channels were returned for this account yet.";
+      }
+
+      return {
+        run,
+        discoveryAdded,
+        followedSynced,
+        channelsSkippedUnchanged,
+        coalesced: false,
+        notice,
+      };
+    } catch (err) {
+      const formatted = formatArenaBridgeError(err);
+      run.status = "failed";
+      run.errorSummary = formatted.message;
+      run.finishedAt = new Date().toISOString();
+      recordDemoSyncRun(run);
+      throw new Error(formatted.message);
+    } finally {
+      if (globalThis.__localDemoActiveSync?.run.id === run.id) {
+        globalThis.__localDemoActiveSync = null;
+      }
     }
+  };
 
-    run.status = "completed";
-    run.finishedAt = new Date().toISOString();
-    recordDemoSyncRun(run);
-
-    const notice =
-      run.channelsSynced > 0
-        ? `Synced ${run.channelsSynced} channel${run.channelsSynced === 1 ? "" : "s"} and ${run.blocksPulled} block${run.blocksPulled === 1 ? "" : "s"} from Are.na.${discoveryAdded > 0 ? ` Cached ${discoveryAdded} feed items for Discovery.` : ""}`
-        : "Connected to Are.na. No channels were returned for this account yet.";
-
-    return { run, discoveryAdded, notice };
-  } catch (err) {
-    const formatted = formatArenaBridgeError(err);
-    run.status = "failed";
-    run.errorSummary = formatted.message;
-    run.finishedAt = new Date().toISOString();
-    recordDemoSyncRun(run);
-    throw new Error(formatted.message);
-  }
+  const promise = execute();
+  globalThis.__localDemoActiveSync = { run, promise };
+  return promise;
 }

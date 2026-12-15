@@ -433,7 +433,7 @@ export function BlockCard({
           )}
           {block.syncState === "conflict" && (
             <span
-              title="Edited both locally and on Are.na; review in /settings/sync"
+              title="Edited both locally and on Are.na; review in /bridge?tab=sync"
               className="whitespace-nowrap text-arena-private-fg"
             >
               Sync conflict

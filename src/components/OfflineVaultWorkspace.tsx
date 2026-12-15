@@ -1,0 +1,813 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { motion } from "motion/react";
+import {
+  Archive,
+  ArrowRight,
+  FileText,
+  HardDrive,
+  Link2,
+  PanelTop,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  ShieldCheck,
+  X,
+} from "lucide-react";
+import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
+import { useLightboxNav } from "@/components/LightboxNavProvider";
+import { TopBar } from "@/components/TopBar";
+import { useVaultOverlay } from "@/components/VaultOverlayProvider";
+import { toMediaUrl } from "@/lib/media-url";
+import { IOS_SPRING_TAB } from "@/lib/motion";
+import type { ChannelVisibility } from "@/lib/tokens";
+import type {
+  ArchivedConnectionItem,
+  BlockSummary,
+  ChannelSummary,
+  SyncStatusResponse,
+} from "@/lib/types";
+import {
+  normalizeOfflineView,
+  type OfflineViewTab,
+} from "@/lib/vault-navigation";
+import { cn } from "@/lib/utils";
+
+const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
+  open: "Open",
+  closed: "Closed",
+  private: "Private",
+};
+
+const VISIBILITY_TEXT: Record<ChannelVisibility, string> = {
+  open: "text-arena-open-fg",
+  closed: "text-arena-closed-fg",
+  private: "text-arena-private-fg",
+};
+
+const VISIBILITY_SURFACE: Record<ChannelVisibility, string> = {
+  open: "arena-channel-open border-arena-open-border",
+  closed: "arena-channel-closed border-arena-closed-border",
+  private: "arena-channel-private border-arena-private-border",
+};
+
+function formatDateCompact(iso: string | null | undefined): string {
+  if (!iso) return "Archived locally";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "Archived locally";
+  return d.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+function formatSyncModeLabel(mode: ChannelSummary["bridgeSyncMode"]): string {
+  if (mode === "bidirectional") return "2-way sync";
+  if (mode === "pull_mirror") return "Mirrored";
+  return "Local";
+}
+
+export function OfflineVaultWorkspace() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const { openBlockModal } = useLightboxNav();
+  const { openSplash } = useVaultOverlay();
+
+  const activeTab: OfflineViewTab = normalizeOfflineView(
+    searchParams.get("view")
+  );
+
+  const [channels, setChannels] = useState<ChannelSummary[]>([]);
+  const [blocks, setBlocks] = useState<BlockSummary[]>([]);
+  const [totalBlocks, setTotalBlocks] = useState(0);
+  const [prunedFiles, setPrunedFiles] = useState<ArchivedConnectionItem[]>([]);
+  const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [localQuery, setLocalQuery] = useState("");
+  const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [restoreNotice, setRestoreNotice] = useState<string | null>(null);
+
+  const loadOfflineVault = useCallback(async () => {
+    setLoading(true);
+    setErrorMessage(null);
+    try {
+      // Strictly local API calls — zero outbound Are.na API requests
+      const [channelsRes, blocksRes, statusRes] = await Promise.all([
+        fetch("/api/channels?includePreviews=true", { cache: "no-store" }),
+        fetch("/api/blocks?limit=100", { cache: "no-store" }),
+        fetch("/api/sync/status", { cache: "no-store" }).catch(() => null),
+      ]);
+
+      if (!channelsRes.ok) {
+        const err = (await channelsRes.json().catch(() => ({}))) as {
+          error?: string;
+        };
+        throw new Error(err.error || "Could not load local channels.");
+      }
+
+      const chData = (await channelsRes.json()) as {
+        channels?: ChannelSummary[];
+      };
+      setChannels(Array.isArray(chData.channels) ? chData.channels : []);
+
+      if (blocksRes.ok) {
+        const blkData = (await blocksRes.json()) as {
+          blocks?: BlockSummary[];
+          total?: number;
+        };
+        const loadedBlocks = Array.isArray(blkData.blocks) ? blkData.blocks : [];
+        setBlocks(loadedBlocks);
+        setTotalBlocks(
+          typeof blkData.total === "number" ? blkData.total : loadedBlocks.length
+        );
+      }
+
+      if (statusRes && statusRes.ok) {
+        const stData = (await statusRes.json()) as SyncStatusResponse;
+        setSyncStatus(stData);
+        setPrunedFiles(
+          Array.isArray(stData.archivedConnections)
+            ? stData.archivedConnections
+            : []
+        );
+      } else {
+        setSyncStatus(null);
+        setPrunedFiles([]);
+      }
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Failed to load local vault."
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (!cancelled) {
+        void loadOfflineVault();
+      }
+    }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [loadOfflineVault]);
+
+  const setTab = useCallback(
+    (next: OfflineViewTab) => {
+      const href = next === "all" ? "/offline" : `/offline?view=${next}`;
+      router.push(href, { scroll: false });
+    },
+    [router]
+  );
+
+  const handleRestorePruned = useCallback(
+    async (item: ArchivedConnectionItem) => {
+      setRestoringId(item.connectionId);
+      setRestoreNotice(null);
+      try {
+        const res = await fetch("/api/sync/restore", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ connectionId: item.connectionId }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          message?: string;
+        };
+        if (!res.ok) {
+          throw new Error(data.error || "Could not restore block to Are.na.");
+        }
+        setRestoreNotice(
+          data.message ||
+            `Queued "${item.blockTitle || "block"}" to restore back to Are.na.`
+        );
+        await loadOfflineVault();
+      } catch (err) {
+        setRestoreNotice(
+          err instanceof Error ? err.message : "Restore failed."
+        );
+      } finally {
+        setRestoringId(null);
+      }
+    },
+    [loadOfflineVault]
+  );
+
+  const normalizedQuery = localQuery.trim().toLowerCase();
+
+  const filteredChannels = useMemo(() => {
+    if (!normalizedQuery) return channels;
+    return channels.filter(
+      (ch) =>
+        ch.title.toLowerCase().includes(normalizedQuery) ||
+        ch.slug.toLowerCase().includes(normalizedQuery) ||
+        (ch.descriptionMd?.toLowerCase().includes(normalizedQuery) ?? false) ||
+        ch.ownerUsername.toLowerCase().includes(normalizedQuery)
+    );
+  }, [channels, normalizedQuery]);
+
+  const filteredBlocks = useMemo(() => {
+    if (!normalizedQuery) return blocks;
+    return blocks.filter(
+      (b) =>
+        (b.title?.toLowerCase().includes(normalizedQuery) ?? false) ||
+        (b.contentMd?.toLowerCase().includes(normalizedQuery) ?? false) ||
+        (b.descriptionMd?.toLowerCase().includes(normalizedQuery) ?? false) ||
+        (b.sourceUrl?.toLowerCase().includes(normalizedQuery) ?? false) ||
+        b.type.toLowerCase().includes(normalizedQuery)
+    );
+  }, [blocks, normalizedQuery]);
+
+  const filteredPruned = useMemo(() => {
+    if (!normalizedQuery) return prunedFiles;
+    return prunedFiles.filter(
+      (item) =>
+        (item.blockTitle?.toLowerCase().includes(normalizedQuery) ?? false) ||
+        item.channelTitle.toLowerCase().includes(normalizedQuery) ||
+        item.ownerUsername.toLowerCase().includes(normalizedQuery) ||
+        item.blockType.toLowerCase().includes(normalizedQuery)
+    );
+  }, [prunedFiles, normalizedQuery]);
+
+  const filteredBlockIds = useMemo(
+    () => filteredBlocks.map((b) => b.id),
+    [filteredBlocks]
+  );
+
+  const prunedBlockIds = useMemo(
+    () => filteredPruned.map((item) => item.blockId),
+    [filteredPruned]
+  );
+
+  const tabs: Array<{ id: OfflineViewTab; label: string; count: number }> = [
+    {
+      id: "all",
+      label: "All",
+      count: channels.length + totalBlocks,
+    },
+    { id: "channels", label: "Channels", count: channels.length },
+    { id: "blocks", label: "Blocks", count: totalBlocks },
+    { id: "pruned", label: "Pruned Files", count: prunedFiles.length },
+  ];
+
+  return (
+    <div className="min-h-screen bg-arena-bg text-arena-fg">
+      <TopBar />
+
+      <main className="mx-auto max-w-[1440px] px-[65px] pt-8 pb-24 max-[520px]:px-[15px] max-[520px]:pt-5">
+        {/* Clean Are.na Breadcrumb Header */}
+        <section aria-label="Offline replication header" className="pb-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <nav
+              aria-label="Offline breadcrumb"
+              className="flex flex-wrap items-center gap-x-[0.535em] gap-y-1 text-[1.75rem] leading-[1.25] font-bold max-[520px]:text-[1.25rem]"
+            >
+              <Link
+                href="/"
+                className="text-arena-fg-subtle transition-colors hover:text-arena-fg"
+              >
+                loc.al
+              </Link>
+              <span
+                aria-hidden="true"
+                className="inline-block h-[1em] w-[2px] shrink-0 rotate-[22.5deg] bg-arena-border-strong"
+              />
+              <span className="text-arena-fg-secondary">Offline View</span>
+            </nav>
+
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+              <button
+                type="button"
+                onClick={openSplash}
+                className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-arena-fg-muted transition-colors hover:text-arena-fg"
+              >
+                <PanelTop className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Splash Screen</span>
+              </button>
+              <span aria-hidden="true" className="text-arena-fg-subtle">
+                ·
+              </span>
+              <Link
+                href="/bridge?tab=sync"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap text-arena-fg-muted transition-colors hover:text-arena-fg"
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Sync Bridge</span>
+              </Link>
+              <span aria-hidden="true" className="text-arena-fg-subtle">
+                ·
+              </span>
+              <Link
+                href="/"
+                className="inline-flex items-center gap-1 whitespace-nowrap text-arena-fg-muted transition-colors hover:text-arena-fg"
+              >
+                <span>Are.na View</span>
+                <ArrowRight className="h-3 w-3" aria-hidden="true" />
+              </Link>
+            </div>
+          </div>
+
+          {/* Unboxed archival metadata strip */}
+          <p className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-arena-fg-muted">
+            <span className="inline-flex items-center gap-1.5 text-arena-fg-secondary">
+              <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Local Are.na replication</span>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="arena-mono-axis">{channels.length} channels</span>
+            <span aria-hidden="true">·</span>
+            <span className="arena-mono-axis">{totalBlocks} blocks</span>
+            <span aria-hidden="true">·</span>
+            <span className="arena-mono-axis text-arena-open-fg">
+              {prunedFiles.length} pruned files preserved
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>0 external API calls</span>
+          </p>
+
+          {/* Segmented iOS spring tabs + instant local search */}
+          <div className="mt-6 flex flex-wrap items-center justify-between gap-4">
+            <div
+              role="tablist"
+              aria-label="Offline replication views"
+              className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-arena-border bg-arena-surface p-1"
+            >
+              {tabs.map((tab) => {
+                const isActive = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => setTab(tab.id)}
+                    className={cn(
+                      "relative cursor-pointer rounded-lg px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors",
+                      isActive
+                        ? "text-arena-fg"
+                        : "text-arena-fg-muted hover:text-arena-fg"
+                    )}
+                  >
+                    {isActive && (
+                      <motion.span
+                        layoutId="offline-tab-indicator"
+                        transition={IOS_SPRING_TAB}
+                        aria-hidden="true"
+                        className="absolute inset-0 rounded-lg border border-arena-border/70 bg-arena-bg shadow-xs"
+                      />
+                    )}
+                    <span className="relative z-10 inline-flex items-center gap-1.5">
+                      <span>{tab.label}</span>
+                      <span className="arena-mono-axis text-[11px] text-arena-fg-muted">
+                        {tab.count}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="relative w-full max-w-xs">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-arena-fg-muted"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={localQuery}
+                onChange={(e) => setLocalQuery(e.target.value)}
+                placeholder="Filter local archive..."
+                aria-label="Filter local channels, blocks, and pruned files"
+                className="w-full rounded-lg border border-arena-border bg-arena-surface py-1.5 pr-8 pl-8 text-xs text-arena-fg placeholder:text-arena-fg-muted transition-colors focus:border-arena-border-strong focus:bg-arena-bg focus:outline-none"
+              />
+              {localQuery && (
+                <button
+                  type="button"
+                  onClick={() => setLocalQuery("")}
+                  aria-label="Clear filter"
+                  className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer text-arena-fg-muted hover:text-arena-fg"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+
+        <div aria-hidden="true" className="h-px w-full bg-arena-surface" />
+
+        {restoreNotice && (
+          <div className="mt-5 rounded-lg border border-arena-border bg-arena-surface px-4 py-2.5 text-xs text-arena-fg">
+            {restoreNotice}
+          </div>
+        )}
+
+        {errorMessage ? (
+          <section className="mt-8 rounded-lg border border-arena-private-border bg-arena-private-bg p-5 text-xs text-arena-private-fg">
+            <p className="font-medium">{errorMessage}</p>
+            <button
+              type="button"
+              onClick={() => void loadOfflineVault()}
+              className="mt-3 inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-arena-private-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Retry</span>
+            </button>
+          </section>
+        ) : loading ? (
+          <section className="py-16 text-center text-sm text-arena-fg-muted">
+            Loading local vault...
+          </section>
+        ) : (
+          <div className="mt-8 space-y-12">
+            {/* PRUNED FILES SECTION (shown in Pruned Files tab, or at top of All when pruned files exist) */}
+            {(activeTab === "pruned" ||
+              (activeTab === "all" && filteredPruned.length > 0)) && (
+              <section aria-label="Pruned Files">
+                <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+                  <div className="flex items-baseline gap-2.5">
+                    <h2 className="text-base font-semibold text-arena-fg">
+                      Pruned Files
+                    </h2>
+                    <span className="arena-mono-axis text-xs text-arena-open-fg">
+                      {filteredPruned.length} preserved locally
+                    </span>
+                  </div>
+                  <p className="text-xs text-arena-fg-muted">
+                    Freed from Are.na online storage after local SHA-256 verification
+                  </p>
+                </div>
+
+                {filteredPruned.length === 0 ? (
+                  <div className="rounded-xl border border-arena-border bg-arena-surface px-6 py-12 text-center">
+                    <Archive
+                      className="mx-auto h-5 w-5 text-arena-fg-subtle"
+                      aria-hidden="true"
+                    />
+                    <p className="mt-3 text-sm font-medium text-arena-fg">
+                      {normalizedQuery
+                        ? "No pruned files match your filter"
+                        : "No files pruned from Are.na yet"}
+                    </p>
+                    <p className="mx-auto mt-1.5 max-w-md text-xs text-arena-fg-muted">
+                      When Autopilot or archive-first pruning frees oldest blocks
+                      from your Are.na account, every verified local copy appears
+                      here for instant offline viewing or one-click restore.
+                    </p>
+                    <Link
+                      href="/bridge?tab=quota"
+                      className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-arena-border bg-arena-bg px-3.5 py-2 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
+                    >
+                      <span>Configure Auto-Prune in Sync Bridge</span>
+                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Link>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-arena-border rounded-xl border border-arena-border bg-arena-bg">
+                    {filteredPruned.map((item) => {
+                      const thumbUrl = toMediaUrl(
+                        item.thumbFilePath || item.localFilePath
+                      );
+                      const isRestoring = restoringId === item.connectionId;
+                      return (
+                        <div
+                          key={item.connectionId}
+                          className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5 transition-colors hover:bg-arena-surface/50"
+                        >
+                          <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openBlockModal(
+                                  item.blockId,
+                                  prunedBlockIds,
+                                  loadOfflineVault
+                                )
+                              }
+                              className="flex h-12 w-12 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface text-[11px] text-arena-fg-muted"
+                            >
+                              {thumbUrl ? (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img
+                                  src={thumbUrl}
+                                  alt={item.blockTitle || "Archived block"}
+                                  referrerPolicy="no-referrer"
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                <span>{item.blockType.slice(0, 3)}</span>
+                              )}
+                            </button>
+
+                            <div className="min-w-0 flex-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openBlockModal(
+                                    item.blockId,
+                                    prunedBlockIds,
+                                    loadOfflineVault
+                                  )
+                                }
+                                className="block max-w-full cursor-pointer truncate text-left text-sm font-medium text-arena-fg hover:underline"
+                              >
+                                {item.blockTitle || `Untitled ${item.blockType}`}
+                              </button>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-arena-fg-muted">
+                                <Link
+                                  href={`/${encodeURIComponent(item.ownerUsername)}/${encodeURIComponent(item.channelSlug)}`}
+                                  className="hover:text-arena-fg hover:underline"
+                                >
+                                  {item.channelTitle}
+                                </Link>
+                                <span aria-hidden="true">·</span>
+                                <span>
+                                  Pruned {formatDateCompact(item.onlinePrunedAt)}
+                                </span>
+                                {item.localVerifiedSha256 && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="inline-flex items-center gap-1 text-arena-open-fg">
+                                      <ShieldCheck
+                                        className="h-3 w-3"
+                                        aria-hidden="true"
+                                      />
+                                      <span className="arena-mono-axis">
+                                        {item.localVerifiedSha256.slice(0, 8)}
+                                      </span>
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openBlockModal(
+                                  item.blockId,
+                                  prunedBlockIds,
+                                  loadOfflineVault
+                                )
+                              }
+                              className="cursor-pointer rounded-md border border-arena-border bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
+                            >
+                              Inspect
+                            </button>
+                            {syncStatus?.writeEnabled && (
+                              <button
+                                type="button"
+                                disabled={isRestoring}
+                                onClick={() => void handleRestorePruned(item)}
+                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-fg disabled:opacity-50"
+                              >
+                                <RotateCcw
+                                  className={cn(
+                                    "h-3 w-3",
+                                    isRestoring && "animate-spin"
+                                  )}
+                                  aria-hidden="true"
+                                />
+                                <span>
+                                  {isRestoring ? "Restoring..." : "Restore"}
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* LOCALLY MIRRORED CHANNELS */}
+            {(activeTab === "all" || activeTab === "channels") && (
+              <section aria-label="Local Channels">
+                <div className="mb-4 flex items-baseline justify-between gap-2">
+                  <div className="flex items-baseline gap-2.5">
+                    <h2 className="text-base font-semibold text-arena-fg">
+                      Local Channels
+                    </h2>
+                    <span className="arena-mono-axis text-xs text-arena-fg-muted">
+                      {filteredChannels.length}
+                    </span>
+                  </div>
+                </div>
+
+                {filteredChannels.length === 0 ? (
+                  <div className="rounded-xl border border-arena-border bg-arena-surface px-6 py-10 text-center text-xs text-arena-fg-muted">
+                    {normalizedQuery
+                      ? "No local channels match your filter."
+                      : "No local channels mirrored yet."}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    {filteredChannels.map((ch) => {
+                      const previews = (ch.previewBlocks ?? []).slice(0, 4);
+                      return (
+                        <Link
+                          key={ch.id}
+                          href={`/${encodeURIComponent(ch.ownerUsername)}/${encodeURIComponent(ch.slug)}`}
+                          className={cn(
+                            "group flex flex-col justify-between rounded-[var(--arena-radius-1)] border p-4 transition-colors hover:border-arena-border-strong",
+                            VISIBILITY_SURFACE[ch.visibility]
+                          )}
+                        >
+                          <div>
+                            <div className="flex items-start justify-between gap-2">
+                              <h3
+                                className={cn(
+                                  "truncate text-sm font-semibold group-hover:underline",
+                                  VISIBILITY_TEXT[ch.visibility]
+                                )}
+                              >
+                                {ch.title}
+                              </h3>
+                              <span
+                                className={cn(
+                                  "shrink-0 pt-0.5",
+                                  VISIBILITY_TEXT[ch.visibility]
+                                )}
+                              >
+                                <ArenaIcon
+                                  name={VISIBILITY_ICON[ch.visibility]}
+                                  size={12}
+                                />
+                              </span>
+                            </div>
+
+                            <p className="mt-1 flex flex-wrap items-center gap-x-1.5 text-xs text-arena-fg-muted">
+                              <span>@{ch.ownerUsername}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="arena-mono-axis">
+                                {ch.blockCount}{" "}
+                                {ch.blockCount === 1 ? "block" : "blocks"}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span>{formatSyncModeLabel(ch.bridgeSyncMode)}</span>
+                            </p>
+                          </div>
+
+                          {previews.length > 0 && (
+                            <div className="mt-3.5 grid grid-cols-4 gap-1.5">
+                              {previews.map((blk) => {
+                                const thumb = toMediaUrl(
+                                  blk.thumbFilePath || blk.localFilePath
+                                );
+                                return (
+                                  <div
+                                    key={blk.id}
+                                    className="flex aspect-square items-center justify-center overflow-hidden rounded-[2px] border border-arena-border/70 bg-arena-bg text-[10px] text-arena-fg-muted"
+                                  >
+                                    {thumb ? (
+                                      // eslint-disable-next-line @next/next/no-img-element
+                                      <img
+                                        src={thumb}
+                                        alt=""
+                                        referrerPolicy="no-referrer"
+                                        className="h-full w-full object-cover"
+                                      />
+                                    ) : (
+                                      <span className="truncate px-1">
+                                        {blk.type.slice(0, 3)}
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </Link>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* LOCALLY REPLICATED BLOCKS */}
+            {(activeTab === "all" || activeTab === "blocks") && (
+              <section aria-label="Local Blocks">
+                <div className="mb-4 flex items-baseline justify-between gap-2">
+                  <div className="flex items-baseline gap-2.5">
+                    <h2 className="text-base font-semibold text-arena-fg">
+                      Local Blocks
+                    </h2>
+                    <span className="arena-mono-axis text-xs text-arena-fg-muted">
+                      {filteredBlocks.length}
+                      {totalBlocks > blocks.length
+                        ? ` of ${totalBlocks}`
+                        : ""}
+                    </span>
+                  </div>
+                </div>
+
+                {filteredBlocks.length === 0 ? (
+                  <div className="rounded-xl border border-arena-border bg-arena-surface px-6 py-10 text-center text-xs text-arena-fg-muted">
+                    {normalizedQuery
+                      ? "No local blocks match your filter."
+                      : "No local blocks stored yet."}
+                  </div>
+                ) : (
+                  <div className="arena-block-grid">
+                    {filteredBlocks.map((block) => {
+                      const imgUrl = toMediaUrl(
+                        block.thumbFilePath || block.localFilePath
+                      );
+                      const isPruned =
+                        block.syncState === "archived_local_only" ||
+                        Boolean(block.onlinePrunedAt);
+                      return (
+                        <article
+                          key={block.id}
+                          className="group flex min-w-0 flex-col"
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openBlockModal(
+                                block.id,
+                                filteredBlockIds,
+                                loadOfflineVault,
+                                block
+                              )
+                            }
+                            className="arena-block-cell flex w-full cursor-pointer items-center justify-center overflow-hidden p-0 text-left"
+                          >
+                            {imgUrl ? (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={imgUrl}
+                                alt={block.title || `${block.type} block`}
+                                referrerPolicy="no-referrer"
+                                className="h-full w-full object-contain bg-arena-surface/40"
+                              />
+                            ) : block.type === "Text" ? (
+                              <div className="h-full w-full overflow-hidden p-4 text-xs leading-relaxed text-arena-fg-secondary">
+                                <p className="line-clamp-8 whitespace-pre-wrap">
+                                  {block.contentMd || block.title || "Text block"}
+                                </p>
+                              </div>
+                            ) : (
+                              <div className="flex flex-col items-center gap-2 p-4 text-center text-xs text-arena-fg-muted">
+                                {block.type === "Link" ? (
+                                  <Link2 className="h-5 w-5" aria-hidden="true" />
+                                ) : (
+                                  <FileText
+                                    className="h-5 w-5"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <span className="line-clamp-2 max-w-full font-medium text-arena-fg">
+                                  {block.title || block.type}
+                                </span>
+                              </div>
+                            )}
+                          </button>
+
+                          <div className="mt-2 px-1 text-center">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openBlockModal(
+                                  block.id,
+                                  filteredBlockIds,
+                                  loadOfflineVault,
+                                  block
+                                )
+                              }
+                              className="block w-full cursor-pointer truncate text-xs font-medium text-arena-fg hover:underline"
+                            >
+                              {block.title || `Untitled ${block.type}`}
+                            </button>
+                            <p className="mt-0.5 truncate text-[11px] text-arena-fg-muted">
+                              {block.type}
+                              {isPruned ? " · Pruned local copy" : ""}
+                            </p>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

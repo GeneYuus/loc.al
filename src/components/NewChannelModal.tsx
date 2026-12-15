@@ -1,8 +1,10 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { X } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
+import { backdropVariants, glassModalVariants } from "@/lib/motion";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type { ChannelSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -63,7 +65,7 @@ export function NewChannelModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
-  if (!open) return null;
+  // Modal visibility is handled by AnimatePresence below for smooth spring exits
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -109,16 +111,29 @@ export function NewChannelModal({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="new-channel-title"
-      className="arena-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg p-6 shadow-[var(--arena-shadow-1)]">
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          key="new-channel-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="new-channel-title"
+          variants={backdropVariants}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+          className="arena-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) onClose();
+          }}
+        >
+          <motion.div
+            variants={glassModalVariants}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            className="arena-liquid-glass max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl p-6"
+          >
         <div className="flex items-center justify-between gap-4 border-b border-arena-border pb-4">
           <h2
             id="new-channel-title"
@@ -230,7 +245,9 @@ export function NewChannelModal({
             </button>
           </div>
         </form>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

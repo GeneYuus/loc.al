@@ -13,6 +13,7 @@ export interface RawFeedConnectionRow {
   channelOwnerUsername: string;
   channelBlockCount: number;
   channelArenaId: number | null;
+  channelIsOwn?: boolean;
   block: BlockSummary;
 }
 
@@ -69,6 +70,7 @@ export function groupFeedEntries(
         ownerUsername: row.channelOwnerUsername,
         blockCount: row.channelBlockCount,
         arenaChannelId: row.channelArenaId,
+        isOwnChannel: row.channelIsOwn,
       },
       blocks: [row.block],
     });

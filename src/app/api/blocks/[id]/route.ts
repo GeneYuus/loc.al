@@ -2,26 +2,37 @@ import { NextRequest, NextResponse } from "next/server";
 import { asc, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { blocks, channels, comments, connections, users } from "@/db/schema";
+import {
+  blocks,
+  channels,
+  comments,
+  connections,
+  discoveryItems,
+  users,
+} from "@/db/schema";
 import {
   apiErrorResponse,
   ensureDbAndOwner,
   isSafeHttpUrl,
   isValidUuid,
 } from "@/lib/api-helpers";
+import { inspectArenaTarget } from "@/lib/arena-bridge";
 import { extractRemoteChannelsFromSnapshot } from "@/lib/arena-bridge-parser";
 import {
-  canEditOwnedResource,
+  canMutateOwnedResource,
   canViewChannel,
+  computeBlockOwnershipAndCapabilities,
   getOptionalSession,
   requireWriteActor,
 } from "@/lib/auth";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import {
   deleteDemoBlock,
+  ensureDemoStoreLoaded,
   getDemoBlockDetail,
   updateDemoBlock,
 } from "@/lib/demo-store";
+import { parseArenaBlockPermalinkId } from "@/lib/pagination";
 import { scheduleDebouncedUserPush } from "@/lib/queue";
 import { isBlockInBidirectionalChannel } from "@/lib/sync-engine";
 import type {
@@ -163,6 +174,14 @@ async function loadBlockDetail(
     createdAt: c.createdAt.toISOString(),
   }));
 
+  const caps = computeBlockOwnershipAndCapabilities({
+    authorId: row.block.authorId,
+    origin: row.block.origin,
+    arenaBlockId: row.block.arenaBlockId,
+    blockType: row.block.type,
+    viewerId,
+  });
+
   return {
     id: row.block.id,
     authorId: row.block.authorId,
@@ -197,9 +216,75 @@ async function loadBlockDetail(
     updatedAt: row.block.updatedAt.toISOString(),
     connectionCount: backlinks.length,
     commentCount: hydratedComments.length,
+    ownership: caps.ownership,
+    canEdit: caps.canEdit,
+    canDelete: caps.canDelete,
+    canShield: caps.canShield,
+    canPushToArena: caps.canPushToArena,
     connections: backlinks,
     comments: hydratedComments,
   };
+}
+
+async function loadArenaPermalinkFallback(
+  arenaBlockId: number,
+  actorUserId: string | null
+): Promise<BlockDetail | null> {
+  try {
+    const inspected = await inspectArenaTarget(String(arenaBlockId), {
+      page: 1,
+      per: 1,
+      actorUserId,
+    });
+    const remote = inspected.blocks.find((b) => b.arenaBlockId === arenaBlockId) ?? inspected.blocks[0];
+    if (!remote) return null;
+    const authorHandle = (remote.authorSlug || remote.authorName || "arena")
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "arena";
+    return {
+      id: `arena-${remote.arenaBlockId}`,
+      authorId: `arena-remote-${authorHandle}`,
+      authorUsername: authorHandle,
+      authorFullName: remote.authorName || authorHandle,
+      type: remote.type,
+      origin: "arena_bridged",
+      title: remote.title,
+      descriptionMd: remote.descriptionMd,
+      contentMd: remote.contentMd,
+      sourceUrl: remote.sourceUrl,
+      embedHtml: remote.embedHtml,
+      altText: null,
+      localFilePath: remote.previewImageUrl || remote.thumbnailUrl,
+      thumbFilePath: remote.thumbnailUrl || remote.previewImageUrl,
+      mimeType: remote.attachmentContentType,
+      fileSizeBytes: remote.attachmentFileSize,
+      width: null,
+      height: null,
+      linkedChannelId: null,
+      linkedChannel: null,
+      arenaBlockId: remote.arenaBlockId,
+      arenaSourceUrl: remote.arenaUrl || `https://www.are.na/block/${remote.arenaBlockId}`,
+      remoteChannels: [],
+      syncState: "synced",
+      localVerifiedSha256: null,
+      onlinePrunedAt: null,
+      protectFromPrune: false,
+      createdAt: remote.updatedAt || new Date().toISOString(),
+      updatedAt: remote.updatedAt || new Date().toISOString(),
+      connectionCount: 0,
+      commentCount: 0,
+      ownership: "external_arena",
+      canEdit: false,
+      canDelete: false,
+      canShield: false,
+      canPushToArena: false,
+      connections: [],
+      comments: [],
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function GET(
@@ -208,21 +293,108 @@ export async function GET(
 ) {
   try {
     const { id } = await context.params;
-    if (!isValidUuid(id)) {
+    const arenaPermalinkId = parseArenaBlockPermalinkId(id);
+
+    if (!isValidUuid(id) && arenaPermalinkId === null) {
       return NextResponse.json({ error: "Invalid block ID." }, { status: 400 });
     }
 
     if (isDemoModeEnabled()) {
       const detail = await getDemoBlockDetail(id);
-      if (!detail) {
-        return NextResponse.json({ error: "Block not found." }, { status: 404 });
+      if (detail) {
+        return NextResponse.json({ block: detail });
       }
-      return NextResponse.json({ block: detail });
+      if (arenaPermalinkId !== null) {
+        const remoteDetail = await loadArenaPermalinkFallback(arenaPermalinkId, null);
+        if (remoteDetail) {
+          return NextResponse.json({ block: remoteDetail });
+        }
+      }
+      return NextResponse.json({ error: "Block not found." }, { status: 404 });
     }
 
     await ensureDbAndOwner();
     const session = await getOptionalSession(request);
     const viewerId = session?.user.id ?? null;
+
+    if (arenaPermalinkId !== null) {
+      const [localMatch] = await db
+        .select({ id: blocks.id })
+        .from(blocks)
+        .where(eq(blocks.arenaBlockId, arenaPermalinkId))
+        .limit(1);
+
+      if (localMatch) {
+        const detail = await loadBlockDetail(localMatch.id, viewerId);
+        if (detail) {
+          return NextResponse.json({ block: detail });
+        }
+      }
+
+      const [cached] = await db
+        .select()
+        .from(discoveryItems)
+        .where(eq(discoveryItems.arenaBlockId, arenaPermalinkId))
+        .limit(1);
+
+      if (cached) {
+        const authorHandle = (cached.authorSlug || cached.authorName || "arena")
+          .toLowerCase()
+          .replace(/[^a-z0-9._-]+/g, "-")
+          .replace(/^-+|-+$/g, "") || "arena";
+        const cachedDetail: BlockDetail = {
+          id: `arena-${arenaPermalinkId}`,
+          authorId: `arena-remote-${authorHandle}`,
+          authorUsername: authorHandle,
+          authorFullName: cached.authorName || authorHandle,
+          type: cached.type,
+          origin: "arena_bridged",
+          title: cached.title,
+          descriptionMd: cached.descriptionMd,
+          contentMd: cached.contentMd,
+          sourceUrl: cached.sourceUrl,
+          embedHtml: null,
+          altText: null,
+          localFilePath: cached.thumbPath || cached.remoteThumbUrl,
+          thumbFilePath: cached.thumbPath || cached.remoteThumbUrl,
+          mimeType: null,
+          fileSizeBytes: cached.thumbBytes || null,
+          width: null,
+          height: null,
+          linkedChannelId: null,
+          linkedChannel: null,
+          arenaBlockId: arenaPermalinkId,
+          arenaSourceUrl: `https://www.are.na/block/${arenaPermalinkId}`,
+          remoteChannels: [],
+          syncState: "synced",
+          localVerifiedSha256: null,
+          onlinePrunedAt: null,
+          protectFromPrune: false,
+          createdAt: cached.publishedAt.toISOString(),
+          updatedAt: cached.publishedAt.toISOString(),
+          connectionCount: cached.connectionsCount,
+          commentCount: 0,
+          ownership: "external_arena",
+          canEdit: false,
+          canDelete: false,
+          canShield: false,
+          canPushToArena: false,
+          connections: [],
+          comments: [],
+        };
+        return NextResponse.json({ block: cachedDetail });
+      }
+
+      const remoteDetail = await loadArenaPermalinkFallback(
+        arenaPermalinkId,
+        viewerId
+      );
+      if (remoteDetail) {
+        return NextResponse.json({ block: remoteDetail });
+      }
+
+      return NextResponse.json({ error: "Block not found." }, { status: 404 });
+    }
 
     const detail = await loadBlockDetail(id, viewerId);
     if (!detail) {
@@ -246,6 +418,18 @@ export async function PATCH(
     }
 
     if (isDemoModeEnabled()) {
+      const store = await ensureDemoStoreLoaded();
+      const existingDemo = store.blocks.find((b) => b.id === id);
+      if (!existingDemo) {
+        return NextResponse.json({ error: "Block not found." }, { status: 404 });
+      }
+      if (existingDemo.authorId !== store.user.id) {
+        return NextResponse.json(
+          { error: "Only the block author can edit this block." },
+          { status: 403 }
+        );
+      }
+
       const json = await request.json();
       const parsed = updateBlockSchema.safeParse(json);
       if (!parsed.success) {
@@ -299,7 +483,7 @@ export async function PATCH(
       return NextResponse.json({ error: "Block not found." }, { status: 404 });
     }
 
-    if (!canEditOwnedResource(existing.authorId, writeAuth.actor)) {
+    if (!canMutateOwnedResource(existing.authorId, writeAuth.actor)) {
       return NextResponse.json(
         { error: "Only the block author can edit this block." },
         { status: 403 }
@@ -403,6 +587,17 @@ export async function DELETE(
     }
 
     if (isDemoModeEnabled()) {
+      const store = await ensureDemoStoreLoaded();
+      const existingDemo = store.blocks.find((b) => b.id === id);
+      if (!existingDemo) {
+        return NextResponse.json({ error: "Block not found." }, { status: 404 });
+      }
+      if (existingDemo.authorId !== store.user.id) {
+        return NextResponse.json(
+          { error: "Only the block author can delete this block." },
+          { status: 403 }
+        );
+      }
       const deleted = await deleteDemoBlock(id);
       if (!deleted) {
         return NextResponse.json({ error: "Block not found." }, { status: 404 });
@@ -426,7 +621,7 @@ export async function DELETE(
       return NextResponse.json({ error: "Block not found." }, { status: 404 });
     }
 
-    if (!canEditOwnedResource(existing.authorId, writeAuth.actor)) {
+    if (!canMutateOwnedResource(existing.authorId, writeAuth.actor)) {
       return NextResponse.json(
         { error: "Only the block author can delete this block." },
         { status: 403 }

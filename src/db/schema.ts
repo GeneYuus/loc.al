@@ -157,10 +157,18 @@ export const userPreferences = pgTable("user_preferences", {
     .notNull()
     .default("grid"),
   gridDensity: gridDensityEnum("grid_density").notNull().default("comfortable"),
+  showLandingSplash: boolean("show_landing_splash").notNull().default(true),
   autoPruneEnabled: boolean("auto_prune_enabled").notNull().default(false),
   onlineBlockCap: integer("online_block_cap").notNull().default(200),
   pruneHighWater: integer("prune_high_water").notNull().default(185),
   pruneLowWater: integer("prune_low_water").notNull().default(160),
+  syncIntervalMinutes: integer("sync_interval_minutes").notNull().default(15),
+  pruneIntervalMinutes: integer("prune_interval_minutes").notNull().default(15),
+  autoSyncNewChannels: boolean("auto_sync_new_channels")
+    .notNull()
+    .default(false),
+  lastAutoSyncAt: timestamp("last_auto_sync_at", { withTimezone: true }),
+  lastAutoPruneAt: timestamp("last_auto_prune_at", { withTimezone: true }),
   discoveryHalfLifeDays: integer("discovery_half_life_days")
     .notNull()
     .default(14),

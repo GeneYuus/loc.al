@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
 import { FollowingWorkspace } from "@/components/FollowingWorkspace";
 
@@ -13,5 +14,9 @@ export default async function FollowingPage({
   params: Promise<{ username: string }>;
 }) {
   const { username } = await params;
-  return <FollowingWorkspace username={username} />;
+  return (
+    <Suspense>
+      <FollowingWorkspace username={username} />
+    </Suspense>
+  );
 }

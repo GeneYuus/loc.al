@@ -37,7 +37,13 @@ function formatRelativeTime(iso: string | null): string {
   return `${Math.floor(diffHr / 24)}d ago`;
 }
 
-export function DiscoveryCacheSettingsPanel() {
+export interface DiscoveryCacheSettingsPanelProps {
+  embedded?: boolean;
+}
+
+export function DiscoveryCacheSettingsPanel({
+  embedded = false,
+}: DiscoveryCacheSettingsPanelProps = {}) {
   const [reloadTick, setReloadTick] = useState(0);
   const [loadedTick, setLoadedTick] = useState<number | null>(null);
   const [stats, setStats] = useState<DiscoveryCacheStatsResponse | null>(null);
@@ -269,7 +275,12 @@ export function DiscoveryCacheSettingsPanel() {
   return (
     <section
       id="discovery-cache"
-      className="space-y-6 rounded-[3px] border border-arena-border bg-arena-surface p-5 sm:p-6"
+      className={cn(
+        "space-y-6",
+        embedded
+          ? "border-t border-arena-border pt-8"
+          : "rounded-[3px] border border-arena-border bg-arena-surface p-5 sm:p-6"
+      )}
     >
       <div className="flex flex-col justify-between gap-3 border-b border-arena-border pb-4 sm:flex-row sm:items-end">
         <div className="space-y-1">

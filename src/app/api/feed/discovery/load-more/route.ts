@@ -137,9 +137,19 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(response);
     }
 
-    // Default: paginate the signed-in user's live Are.na feed
+    // Default: paginate the signed-in user's live Are.na network feed (excluding own actions)
+    let myArenaUserId: number | null = null;
+    let myArenaSlug: string | null = null;
+    try {
+      const me = await client.me.get();
+      myArenaUserId = me.id ?? null;
+      myArenaSlug = me.slug ?? null;
+    } catch {
+      // Non-fatal fallback
+    }
+
     const feedRes = await client.me.feed({
-      limit: 20,
+      limit: 30,
       ...(nextCursor ? { next: nextCursor } : {}),
     });
 
@@ -147,8 +157,25 @@ export async function POST(request: NextRequest) {
       normalizeArenaActivity(activity)
     );
     const viewedBlocks: BridgeRemoteBlockPreview[] = activities
-      .map((a) => a.block)
-      .filter((b): b is BridgeRemoteBlockPreview => b !== null);
+      .filter((a) => {
+        if (!a.block) return false;
+        if (
+          myArenaUserId !== null &&
+          a.actor.id !== null &&
+          a.actor.id === myArenaUserId
+        ) {
+          return false;
+        }
+        if (
+          myArenaSlug &&
+          a.actor.slug &&
+          a.actor.slug.toLowerCase() === myArenaSlug.toLowerCase()
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .map((a) => a.block!);
 
     const { cachedCount } = await cacheBlocks(viewedBlocks);
 
@@ -159,7 +186,7 @@ export async function POST(request: NextRequest) {
       hasMoreArena: Boolean(feedRes.meta?.has_more),
       notice:
         cachedCount === 0
-          ? "No additional block items were present on this Are.na feed page."
+          ? "No additional network block items were present on this Are.na feed page."
           : null,
     };
     return NextResponse.json(response);

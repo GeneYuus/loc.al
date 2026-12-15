@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   arenaCredentials,
@@ -7,6 +7,8 @@ import {
   channels,
   connections,
   syncRuns,
+  userPreferences,
+  users,
 } from "@/db/schema";
 import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
 import {
@@ -14,16 +16,25 @@ import {
   getArenaUserAgent,
 } from "@/lib/arena-v3-client";
 import { getOptionalSession } from "@/lib/auth";
+import {
+  computeNextScheduledRunAt,
+  DEFAULT_PRUNE_INTERVAL_MINUTES,
+  DEFAULT_SYNC_INTERVAL_MINUTES,
+} from "@/lib/autopilot";
 import { getDemoArenaConnectionSummary } from "@/lib/demo-arena-cred";
 import { getDemoSyncRuns } from "@/lib/demo-arena-sync";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
-import { getDemoSyncStatsAndChannels } from "@/lib/demo-store";
+import {
+  ensureDemoStoreLoaded,
+  getDemoSyncStatsAndChannels,
+} from "@/lib/demo-store";
 import {
   extractPendingRemoteConflict,
   READ_ONLY_PUSH_SKIP_NOTICE,
 } from "@/lib/sync-engine";
 import type {
   ArchivedConnectionItem,
+  AutopilotScheduleSummary,
   ChannelSummary,
   SyncConflictItem,
   SyncRunSummary,
@@ -37,15 +48,47 @@ export async function GET(request: NextRequest) {
   try {
     if (isDemoModeEnabled()) {
       const credential = getDemoArenaConnectionSummary();
-      const [{ stats, channels: demoChannels }, client] = await Promise.all([
+      const [
+        store,
+        { stats, channels: demoChannels, followedChannels },
+        client,
+      ] = await Promise.all([
+        ensureDemoStoreLoaded(),
         getDemoSyncStatsAndChannels(),
         createArenaV3ClientForUser(null),
       ]);
       const rateLimit = await client.getRateLimitTelemetry();
+      const demoRuns = getDemoSyncRuns();
+      const latestRunAt = demoRuns[0]?.finishedAt ?? demoRuns[0]?.startedAt ?? null;
+      const syncIntervalMinutes =
+        store.preferences.syncIntervalMinutes ?? DEFAULT_SYNC_INTERVAL_MINUTES;
+      const pruneIntervalMinutes =
+        store.preferences.pruneIntervalMinutes ?? DEFAULT_PRUNE_INTERVAL_MINUTES;
+      const connected = Boolean(credential?.connected);
+      const writeEnabled = credential?.scope === "write";
+      const autoPruneEnabled = Boolean(store.preferences.autoPruneEnabled);
+
+      const autopilot: AutopilotScheduleSummary = {
+        syncIntervalMinutes,
+        pruneIntervalMinutes,
+        autoSyncNewChannels: Boolean(store.preferences.autoSyncNewChannels),
+        autoPruneEnabled,
+        writeScopeReady: connected && writeEnabled,
+        lastAutoSyncAt: latestRunAt,
+        nextAutoSyncAt: connected
+          ? computeNextScheduledRunAt(syncIntervalMinutes, latestRunAt)
+          : null,
+        lastAutoPruneAt: null,
+        nextAutoPruneAt:
+          connected && writeEnabled && autoPruneEnabled
+            ? computeNextScheduledRunAt(pruneIntervalMinutes, null)
+            : null,
+      };
+
       const response: SyncStatusResponse = {
-        connected: Boolean(credential?.connected),
+        connected,
         credential,
-        writeEnabled: credential?.scope === "write",
+        writeEnabled,
         readOnlyNotice:
           credential?.connected && credential.scope === "read"
             ? READ_ONLY_PUSH_SKIP_NOTICE
@@ -54,9 +97,11 @@ export async function GET(request: NextRequest) {
         rateLimit,
         stats,
         channels: demoChannels,
-        runs: getDemoSyncRuns(),
+        followedChannels,
+        runs: demoRuns,
         conflicts: [],
         archivedConnections: [],
+        autopilot,
       };
       return NextResponse.json(response);
     }
@@ -112,16 +157,56 @@ export async function GET(request: NextRequest) {
       .where(eq(channels.ownerId, userId))
       .orderBy(desc(channels.updatedAt));
 
+    const followedChannelRows = await db
+      .select({
+        id: channels.id,
+        ownerId: channels.ownerId,
+        ownerUsername: users.username,
+        ownerFullName: users.fullName,
+        slug: channels.slug,
+        title: channels.title,
+        descriptionMd: channels.descriptionMd,
+        visibility: channels.visibility,
+        arenaChannelId: channels.arenaChannelId,
+        arenaSlug: channels.arenaSlug,
+        bridgeSyncMode: channels.bridgeSyncMode,
+        protectFromPrune: channels.protectFromPrune,
+        lastSyncedAt: channels.lastSyncedAt,
+        createdAt: channels.createdAt,
+        updatedAt: channels.updatedAt,
+        blockCount: sql<number>`coalesce((select count(*)::int from connections c where c.channel_id = ${channels.id}), 0)`,
+      })
+      .from(channels)
+      .innerJoin(users, eq(channels.ownerId, users.id))
+      .where(
+        and(ne(channels.ownerId, userId), isNotNull(channels.arenaChannelId))
+      )
+      .orderBy(desc(channels.updatedAt))
+      .limit(40);
+
     const [blockCounts] = await db
       .select({
-        synced: sql<number>`count(*) filter (where ${blocks.syncState} = 'synced')::int`,
-        archived: sql<number>`count(*) filter (where ${blocks.syncState} = 'archived_local_only')::int`,
-        pending: sql<number>`count(*) filter (where ${blocks.syncState} = 'pending_push')::int`,
-        conflict: sql<number>`count(*) filter (where ${blocks.syncState} = 'conflict')::int`,
+        synced: sql<number>`count(*) filter (where ${blocks.syncState} = 'synced' and ${blocks.type} <> 'Channel')::int`,
+        archived: sql<number>`count(*) filter (where ${blocks.syncState} = 'archived_local_only' and ${blocks.type} <> 'Channel')::int`,
+        pending: sql<number>`count(*) filter (where ${blocks.syncState} = 'pending_push' and ${blocks.type} <> 'Channel')::int`,
+        conflict: sql<number>`count(*) filter (where ${blocks.syncState} = 'conflict' and ${blocks.type} <> 'Channel')::int`,
         verified: sql<number>`count(*) filter (where ${blocks.localVerifiedSha256} is not null)::int`,
       })
       .from(blocks)
       .where(eq(blocks.authorId, userId));
+
+    const [externalBlockCounts] = await db
+      .select({
+        count: sql<number>`count(*)::int`,
+      })
+      .from(blocks)
+      .where(
+        and(
+          ne(blocks.authorId, userId),
+          ne(blocks.type, "Channel"),
+          eq(blocks.origin, "arena_bridged")
+        )
+      );
 
     const recentRunRows = await db
       .select()
@@ -250,6 +335,7 @@ export async function GET(request: NextRequest) {
       ownerId: c.ownerId,
       ownerUsername: session.user.username,
       ownerFullName: session.user.fullName,
+      isOwnChannel: true,
       slug: c.slug,
       title: c.title,
       descriptionMd: c.descriptionMd,
@@ -266,8 +352,79 @@ export async function GET(request: NextRequest) {
       pendingPushCount: Number(c.pendingPushCount ?? 0),
     }));
 
+    const followedChannelSummaries: ChannelSummary[] = followedChannelRows.map(
+      (c) => ({
+        id: c.id,
+        ownerId: c.ownerId,
+        ownerUsername: c.ownerUsername,
+        ownerFullName: c.ownerFullName,
+        isOwnChannel: false,
+        slug: c.slug,
+        title: c.title,
+        descriptionMd: c.descriptionMd,
+        visibility: c.visibility,
+        arenaChannelId: c.arenaChannelId,
+        arenaSlug: c.arenaSlug,
+        bridgeSyncMode: c.bridgeSyncMode,
+        protectFromPrune: c.protectFromPrune,
+        lastSyncedAt: c.lastSyncedAt ? c.lastSyncedAt.toISOString() : null,
+        createdAt: c.createdAt.toISOString(),
+        updatedAt: c.updatedAt.toISOString(),
+        blockCount: Number(c.blockCount ?? 0),
+        archivedCount: 0,
+        pendingPushCount: 0,
+      })
+    );
+
+    const ownedSyncedBlocks = Number(blockCounts?.synced ?? 0);
+    const externalSyncedBlocks = Number(externalBlockCounts?.count ?? 0);
+
+    const [prefRow] = await db
+      .select({
+        syncIntervalMinutes: userPreferences.syncIntervalMinutes,
+        pruneIntervalMinutes: userPreferences.pruneIntervalMinutes,
+        autoSyncNewChannels: userPreferences.autoSyncNewChannels,
+        autoPruneEnabled: userPreferences.autoPruneEnabled,
+        lastAutoSyncAt: userPreferences.lastAutoSyncAt,
+        lastAutoPruneAt: userPreferences.lastAutoPruneAt,
+      })
+      .from(userPreferences)
+      .where(eq(userPreferences.userId, userId))
+      .limit(1);
+
+    const syncIntervalMinutes =
+      prefRow?.syncIntervalMinutes ?? DEFAULT_SYNC_INTERVAL_MINUTES;
+    const pruneIntervalMinutes =
+      prefRow?.pruneIntervalMinutes ?? DEFAULT_PRUNE_INTERVAL_MINUTES;
+    const autoPruneEnabled = Boolean(prefRow?.autoPruneEnabled ?? false);
+    const lastAutoSyncAt = prefRow?.lastAutoSyncAt
+      ? prefRow.lastAutoSyncAt.toISOString()
+      : runs[0]?.finishedAt ?? null;
+    const lastAutoPruneAt = prefRow?.lastAutoPruneAt
+      ? prefRow.lastAutoPruneAt.toISOString()
+      : null;
+    const connected = Boolean(cred);
+    const writeEnabled = cred?.scope === "write";
+
+    const autopilot: AutopilotScheduleSummary = {
+      syncIntervalMinutes,
+      pruneIntervalMinutes,
+      autoSyncNewChannels: Boolean(prefRow?.autoSyncNewChannels ?? false),
+      autoPruneEnabled,
+      writeScopeReady: connected && writeEnabled,
+      lastAutoSyncAt,
+      nextAutoSyncAt: connected
+        ? computeNextScheduledRunAt(syncIntervalMinutes, lastAutoSyncAt)
+        : null,
+      lastAutoPruneAt,
+      nextAutoPruneAt:
+        connected && writeEnabled && autoPruneEnabled
+          ? computeNextScheduledRunAt(pruneIntervalMinutes, lastAutoPruneAt)
+          : null,
+    };
+
     const response: SyncStatusResponse = {
-      connected: Boolean(cred),
+      connected,
       credential: cred
         ? {
             connected: true,
@@ -282,7 +439,7 @@ export async function GET(request: NextRequest) {
               : null,
           }
         : null,
-      writeEnabled: cred?.scope === "write",
+      writeEnabled,
       readOnlyNotice:
         cred && cred.scope === "read" ? READ_ONLY_PUSH_SKIP_NOTICE : null,
       userAgent: getArenaUserAgent(),
@@ -295,7 +452,10 @@ export async function GET(request: NextRequest) {
         bidirectionalChannels: channelSummaries.filter(
           (c) => c.bridgeSyncMode === "bidirectional"
         ).length,
-        syncedBlocks: Number(blockCounts?.synced ?? 0),
+        syncedBlocks: ownedSyncedBlocks + externalSyncedBlocks,
+        ownedSyncedBlocks,
+        externalSyncedBlocks,
+        followedNetworkChannels: followedChannelSummaries.length,
         pendingPushCount: Number(blockCounts?.pending ?? 0),
         archivedLocalOnlyCount: Math.max(
           Number(blockCounts?.archived ?? 0),
@@ -305,9 +465,11 @@ export async function GET(request: NextRequest) {
         verifiedMediaCount: Number(blockCounts?.verified ?? 0),
       },
       channels: channelSummaries,
+      followedChannels: followedChannelSummaries,
       runs,
       conflicts,
       archivedConnections,
+      autopilot,
     };
 
     return NextResponse.json(response);

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import { motion } from "motion/react";
 import {
   ArrowRight,
   ExternalLink,
@@ -22,8 +23,17 @@ import { DiscoveryFeedPanel } from "@/components/DiscoveryFeedPanel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { MarkdownProse } from "@/components/MarkdownProse";
 import { NewChannelModal } from "@/components/NewChannelModal";
+import { PaginationBar } from "@/components/PaginationBar";
 import { TopBar } from "@/components/TopBar";
+import { seedBlockPreviews } from "@/lib/block-cache";
+import { subscribeBlockCreatedEvent } from "@/lib/create-flow";
 import { isSafeHttpUrl, toMediaUrl } from "@/lib/media-url";
+import {
+  buildCanonicalBlockId,
+  buildUrlWithParams,
+  paginateItems,
+  parsePageParam,
+} from "@/lib/pagination";
 import { mergeUnifiedFeedItems, type ArenaActivityGroup } from "@/lib/unified-feed";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
@@ -38,9 +48,11 @@ import type {
   FeedResponse,
   UserSummary,
 } from "@/lib/types";
+import { IOS_SPRING_TAB } from "@/lib/motion";
+import { resolveHomeNavigationFromQuery } from "@/lib/vault-navigation";
 import { cn } from "@/lib/utils";
 
-type HomeView = "feed" | "explore" | "channels";
+type HomeView = "feed" | "explore";
 type FeedSourceFilter = "all" | "arena" | "local";
 
 const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
@@ -630,15 +642,48 @@ export function HomeWorkspace() {
 
   const paramTab = searchParams.get("tab");
   const paramMode = searchParams.get("mode");
-  const initialView: HomeView =
-    paramTab === "channels"
-      ? "channels"
-      : paramMode === "discovery" || paramMode === "explore"
-        ? "explore"
-        : "feed";
+  const paramView = searchParams.get("view");
+  const paramExplore = searchParams.get("explore");
+  const paramSource = searchParams.get("source");
+  const currentPage = parsePageParam(searchParams.get("page"));
 
-  const [activeView, setActiveView] = useState<HomeView>(initialView);
-  const [feedSource, setFeedSource] = useState<FeedSourceFilter>("all");
+  const resolvedNav = resolveHomeNavigationFromQuery({
+    view: paramView ?? (paramMode === "discovery" ? "explore" : paramMode),
+    tab: paramTab,
+    explore: paramExplore,
+  });
+  const activeView: HomeView = resolvedNav.view;
+  const exploreInitialView: "all" | "channels" | "blocks" =
+    resolvedNav.exploreKind ?? "all";
+  const feedSource: FeedSourceFilter =
+    paramSource === "arena" || paramSource === "local" ? paramSource : "all";
+
+  const navigateHome = useCallback(
+    (next: {
+      view?: HomeView;
+      explore?: "all" | "channels" | "blocks";
+      source?: FeedSourceFilter;
+      page?: number;
+    }) => {
+      const targetView = next.view ?? activeView;
+      const targetSource = next.source ?? feedSource;
+      const targetPage = next.page ?? 1;
+      const href = buildUrlWithParams("/", {
+        mode: targetView === "explore" ? "discovery" : undefined,
+        explore:
+          targetView === "explore" && next.explore && next.explore !== "all"
+            ? next.explore
+            : undefined,
+        source:
+          targetView === "feed" && targetSource !== "all"
+            ? targetSource
+            : undefined,
+        page: targetPage > 1 ? String(targetPage) : undefined,
+      });
+      router.push(href, { scroll: false });
+    },
+    [activeView, feedSource, router]
+  );
 
   const [feedGroups, setFeedGroups] = useState<FeedGroupItem[]>([]);
   const [owner, setOwner] = useState<UserSummary | null>(null);
@@ -680,6 +725,12 @@ export function HomeWorkspace() {
   const loadWorkspace = useCallback(() => {
     setReloadTick((t) => t + 1);
   }, []);
+
+  useEffect(() => {
+    return subscribeBlockCreatedEvent(() => {
+      loadWorkspace();
+    });
+  }, [loadWorkspace]);
 
   // Load local feed & channels
   useEffect(() => {
@@ -729,7 +780,9 @@ export function HomeWorkspace() {
 
         setDbUnavailable(false);
         setErrorMessage(null);
-        setFeedGroups(feedData.groups ?? []);
+        const nextFeedGroups = feedData.groups ?? [];
+        setFeedGroups(nextFeedGroups);
+        seedBlockPreviews(nextFeedGroups.flatMap((g) => g.blocks));
         setOwner(feedData.owner ?? null);
         setChannels(channelsData.channels ?? []);
       })
@@ -837,15 +890,123 @@ export function HomeWorkspace() {
     ? feedSource
     : "local";
 
+  const filteredLocalFeedGroups = useMemo(() => {
+    if (effectiveSourceFilter === "local") {
+      return feedGroups.filter((g) => g.channel.isOwnChannel !== false);
+    }
+    return feedGroups;
+  }, [effectiveSourceFilter, feedGroups]);
+
+  const filteredArenaFeedItems = useMemo(() => {
+    if (effectiveSourceFilter !== "arena") {
+      return activeArenaFeedItems;
+    }
+    const myArenaUserId = arenaConnection?.arenaUserId ?? null;
+    const myArenaSlug = arenaConnection?.arenaUsername?.toLowerCase() ?? null;
+    return activeArenaFeedItems.filter((item) => {
+      if (myArenaUserId !== null && item.actor.id === myArenaUserId) {
+        return false;
+      }
+      if (myArenaSlug && item.actor.slug?.toLowerCase() === myArenaSlug) {
+        return false;
+      }
+      return true;
+    });
+  }, [
+    activeArenaFeedItems,
+    arenaConnection?.arenaUserId,
+    arenaConnection?.arenaUsername,
+    effectiveSourceFilter,
+  ]);
+
   const unifiedEntries = useMemo(
     () =>
       mergeUnifiedFeedItems(
-        feedGroups,
-        activeArenaFeedItems,
+        filteredLocalFeedGroups,
+        filteredArenaFeedItems,
         effectiveSourceFilter
       ),
-    [feedGroups, activeArenaFeedItems, effectiveSourceFilter]
+    [filteredLocalFeedGroups, filteredArenaFeedItems, effectiveSourceFilter]
   );
+
+  const feedPagination = useMemo(
+    () => paginateItems(unifiedEntries, currentPage, 10),
+    [currentPage, unifiedEntries]
+  );
+
+  const buildFeedPageHref = useCallback(
+    (targetPage: number) =>
+      buildUrlWithParams("/", {
+        source: feedSource !== "all" ? feedSource : undefined,
+        page: targetPage > 1 ? String(targetPage) : undefined,
+      }),
+    [feedSource]
+  );
+
+  const openArenaFeedLightbox = useCallback(
+    (items: DiscoveryFeedItem[], index: number) => {
+      setActiveArenaLightbox({ items, index });
+      const target = items[index];
+      const canonicalId = target
+        ? buildCanonicalBlockId({
+            localBlockId: target.localBlockId,
+            arenaBlockId: target.arenaBlockId,
+          })
+        : null;
+      if (canonicalId && typeof window !== "undefined") {
+        window.history.pushState(
+          { locAlRemoteLightbox: true, blockId: canonicalId },
+          "",
+          `/block/${encodeURIComponent(canonicalId)}`
+        );
+      }
+    },
+    []
+  );
+
+  const stepArenaFeedLightbox = useCallback((nextIndex: number) => {
+    setActiveArenaLightbox((prev) => {
+      if (!prev || nextIndex < 0 || nextIndex >= prev.items.length) return prev;
+      const target = prev.items[nextIndex];
+      const canonicalId = target
+        ? buildCanonicalBlockId({
+            localBlockId: target.localBlockId,
+            arenaBlockId: target.arenaBlockId,
+          })
+        : null;
+      if (canonicalId && typeof window !== "undefined") {
+        window.history.replaceState(
+          { locAlRemoteLightbox: true, blockId: canonicalId },
+          "",
+          `/block/${encodeURIComponent(canonicalId)}`
+        );
+      }
+      return { ...prev, index: nextIndex };
+    });
+  }, []);
+
+  const closeArenaFeedLightbox = useCallback(() => {
+    setActiveArenaLightbox(null);
+    if (
+      typeof window !== "undefined" &&
+      (window.history.state as { locAlRemoteLightbox?: boolean } | null)
+        ?.locAlRemoteLightbox
+    ) {
+      window.history.back();
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPopState = (event: PopStateEvent) => {
+      const state = event.state as { locAlRemoteLightbox?: boolean } | null;
+      if (!state?.locAlRemoteLightbox) {
+        setActiveArenaLightbox(null);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   // Lookup maps so external Are.na users/channels are NEVER attributed under your own username
   const ownerUsername = owner?.username ?? null;
@@ -911,7 +1072,7 @@ export function HomeWorkspace() {
                 href="/"
                 onClick={(e) => {
                   e.preventDefault();
-                  setActiveView("feed");
+                  navigateHome({ view: "feed", page: 1 });
                 }}
                 className="text-arena-fg-secondary transition-colors hover:text-arena-fg"
               >
@@ -926,15 +1087,23 @@ export function HomeWorkspace() {
               <button
                 type="button"
                 aria-current={activeView === "feed" ? "page" : undefined}
-                onClick={() => setActiveView("feed")}
+                onClick={() => navigateHome({ view: "feed", page: 1 })}
                 className={cn(
-                  "cursor-pointer transition-colors",
+                  "relative cursor-pointer pb-0.5 transition-colors",
                   activeView === "feed"
                     ? "text-arena-fg-secondary"
                     : "text-arena-fg-subtle hover:text-arena-fg"
                 )}
               >
-                Feed
+                <span>Feed</span>
+                {activeView === "feed" && (
+                  <motion.span
+                    layoutId="home-nav-underline"
+                    transition={IOS_SPRING_TAB}
+                    aria-hidden="true"
+                    className="absolute inset-x-0 -bottom-0.5 h-[2px] rounded-full bg-arena-fg-secondary"
+                  />
+                )}
               </button>
 
               <span
@@ -945,34 +1114,23 @@ export function HomeWorkspace() {
               <button
                 type="button"
                 aria-current={activeView === "explore" ? "page" : undefined}
-                onClick={() => setActiveView("explore")}
+                onClick={() => navigateHome({ view: "explore", page: 1 })}
                 className={cn(
-                  "cursor-pointer transition-colors",
+                  "relative cursor-pointer pb-0.5 transition-colors",
                   activeView === "explore"
                     ? "text-arena-fg-secondary"
                     : "text-arena-fg-subtle hover:text-arena-fg"
                 )}
               >
-                Explore
-              </button>
-
-              <span
-                aria-hidden="true"
-                className="inline-block h-[5px] w-[5px] shrink-0 rounded-full bg-arena-border-strong"
-              />
-
-              <button
-                type="button"
-                aria-current={activeView === "channels" ? "page" : undefined}
-                onClick={() => setActiveView("channels")}
-                className={cn(
-                  "cursor-pointer transition-colors",
-                  activeView === "channels"
-                    ? "text-arena-fg-secondary"
-                    : "text-arena-fg-subtle hover:text-arena-fg"
+                <span>Explore</span>
+                {activeView === "explore" && (
+                  <motion.span
+                    layoutId="home-nav-underline"
+                    transition={IOS_SPRING_TAB}
+                    aria-hidden="true"
+                    className="absolute inset-x-0 -bottom-0.5 h-[2px] rounded-full bg-arena-fg-secondary"
+                  />
                 )}
-              >
-                Channels
               </button>
 
               <span
@@ -982,7 +1140,7 @@ export function HomeWorkspace() {
 
               <Link
                 href={`/${encodeURIComponent(profileUsername)}`}
-                className="text-arena-fg-subtle transition-colors hover:text-arena-fg"
+                className="pb-0.5 text-arena-fg-subtle transition-colors hover:text-arena-fg"
               >
                 Profile
               </Link>
@@ -1000,7 +1158,7 @@ export function HomeWorkspace() {
                     {(
                       [
                         { id: "all", label: "All" },
-                        { id: "arena", label: "Network" },
+                        { id: "arena", label: "Network (Other Users)" },
                         { id: "local", label: "My Activity" },
                       ] as const
                     ).map((source, idx) => (
@@ -1012,7 +1170,13 @@ export function HomeWorkspace() {
                         )}
                         <button
                           type="button"
-                          onClick={() => setFeedSource(source.id)}
+                          onClick={() =>
+                            navigateHome({
+                              view: "feed",
+                              source: source.id,
+                              page: 1,
+                            })
+                          }
                           className={cn(
                             "cursor-pointer whitespace-nowrap transition-colors",
                             feedSource === source.id
@@ -1125,12 +1289,12 @@ export function HomeWorkspace() {
           <section className="py-16 text-center text-sm text-arena-fg-muted">
             Loading archive...
           </section>
-        ) : activeView === "explore" || activeView === "channels" ? (
-          /* VIEW 2 & 3: ARE.NA EXPLORE / CHANNELS */
+        ) : activeView === "explore" ? (
+          /* VIEW 2: ARE.NA EXPLORE (ALL / CHANNELS / BLOCKS) */
           <DiscoveryFeedPanel
-            key={activeView}
+            key={`explore-${exploreInitialView}`}
             channels={channels}
-            initialView={activeView === "channels" ? "channels" : "all"}
+            initialView={exploreInitialView}
             onVaultUpdated={loadWorkspace}
             onChannelCreated={(channel) =>
               setChannels((prev) => [channel, ...prev])
@@ -1177,7 +1341,13 @@ export function HomeWorkspace() {
                     {channels.length > 0 && (
                       <button
                         type="button"
-                        onClick={() => setActiveView("channels")}
+                        onClick={() =>
+                          navigateHome({
+                            view: "explore",
+                            explore: "channels",
+                            page: 1,
+                          })
+                        }
                         className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
                       >
                         <span>Explore Channels ({channels.length})</span>
@@ -1188,7 +1358,7 @@ export function HomeWorkspace() {
               </div>
             ) : (
               <div className="divide-y divide-arena-surface">
-                {unifiedEntries.map((entry) => {
+                {feedPagination.items.map((entry) => {
                   if (entry.source === "local") {
                     const group = entry.localGroup;
                     const groupBlockIds = group.blocks.map((b) => b.id);
@@ -1254,7 +1424,8 @@ export function HomeWorkspace() {
                                     openBlockModal(
                                       b.id,
                                       groupBlockIds,
-                                      loadWorkspace
+                                      loadWorkspace,
+                                      b
                                     )
                                   }
                                   onConnectionsChanged={loadWorkspace}
@@ -1400,10 +1571,10 @@ export function HomeWorkspace() {
                                     setOpenConnectBlockKey(null)
                                   }
                                   onOpenLightbox={() =>
-                                    setActiveArenaLightbox({
-                                      items: groupLightboxItems,
-                                      index: blockIndex,
-                                    })
+                                    openArenaFeedLightbox(
+                                      groupLightboxItems,
+                                      blockIndex
+                                    )
                                   }
                                   onJobQueued={handleJobQueued}
                                 />
@@ -1415,6 +1586,21 @@ export function HomeWorkspace() {
                     </section>
                   );
                 })}
+              </div>
+            )}
+
+            {feedPagination.totalPages > 1 && (
+              <div className="px-[65px] pb-8 max-[520px]:px-[15px]">
+                <PaginationBar
+                  page={feedPagination.page}
+                  totalPages={feedPagination.totalPages}
+                  totalItems={feedPagination.totalItems}
+                  itemLabel="updates"
+                  onPageChange={(nextPage) =>
+                    navigateHome({ view: "feed", page: nextPage })
+                  }
+                  getPageHref={buildFeedPageHref}
+                />
               </div>
             )}
 
@@ -1452,25 +1638,15 @@ export function HomeWorkspace() {
           blockId={null}
           discoveryItem={activeArenaLightboxItem}
           mode="modal"
-          onClose={() => setActiveArenaLightbox(null)}
+          onClose={closeArenaFeedLightbox}
           onPrev={
             activeArenaLightbox.index > 0
-              ? () =>
-                  setActiveArenaLightbox((prev) =>
-                    prev && prev.index > 0
-                      ? { ...prev, index: prev.index - 1 }
-                      : prev
-                  )
+              ? () => stepArenaFeedLightbox(activeArenaLightbox.index - 1)
               : undefined
           }
           onNext={
             activeArenaLightbox.index < activeArenaLightbox.items.length - 1
-              ? () =>
-                  setActiveArenaLightbox((prev) =>
-                    prev && prev.index < prev.items.length - 1
-                      ? { ...prev, index: prev.index + 1 }
-                      : prev
-                  )
+              ? () => stepArenaFeedLightbox(activeArenaLightbox.index + 1)
               : undefined
           }
           onBlockChanged={loadWorkspace}

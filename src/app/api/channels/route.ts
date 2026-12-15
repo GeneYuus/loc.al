@@ -2,7 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { and, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { blocks, channels, connections, users } from "@/db/schema";
+import {
+  arenaCredentials,
+  blocks,
+  channels,
+  connections,
+  userPreferences,
+  users,
+} from "@/db/schema";
 import {
   apiErrorResponse,
   ensureDbAndOwner,
@@ -202,6 +209,7 @@ export async function GET(request: NextRequest) {
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
       blockCount: Number(row.blockCount ?? 0),
+      isOwnChannel: viewerId ? row.ownerId === viewerId : false,
       previewBlocks: includePreviews
         ? (previewsByChannel.get(row.id) ?? [])
         : undefined,
@@ -277,6 +285,25 @@ export async function POST(request: NextRequest) {
       slug = `${baseSlug}-${attempt + 2}`;
     }
 
+    let resolvedBridgeSyncMode = parsed.data.bridgeSyncMode;
+    if (!resolvedBridgeSyncMode) {
+      const [[prefs], [cred]] = await Promise.all([
+        db
+          .select({ autoSyncNewChannels: userPreferences.autoSyncNewChannels })
+          .from(userPreferences)
+          .where(eq(userPreferences.userId, actor.id))
+          .limit(1),
+        db
+          .select({ scope: arenaCredentials.scope })
+          .from(arenaCredentials)
+          .where(eq(arenaCredentials.userId, actor.id))
+          .limit(1),
+      ]);
+      if (prefs?.autoSyncNewChannels === true && cred?.scope === "write") {
+        resolvedBridgeSyncMode = "bidirectional";
+      }
+    }
+
     const [created] = await db
       .insert(channels)
       .values({
@@ -285,8 +312,8 @@ export async function POST(request: NextRequest) {
         title: parsed.data.title,
         descriptionMd: parsed.data.descriptionMd?.trim() || null,
         visibility: parsed.data.visibility,
-        ...(parsed.data.bridgeSyncMode
-          ? { bridgeSyncMode: parsed.data.bridgeSyncMode }
+        ...(resolvedBridgeSyncMode
+          ? { bridgeSyncMode: resolvedBridgeSyncMode }
           : {}),
         ...(parsed.data.protectFromPrune !== undefined
           ? { protectFromPrune: parsed.data.protectFromPrune }
@@ -317,6 +344,7 @@ export async function POST(request: NextRequest) {
       createdAt: created.createdAt.toISOString(),
       updatedAt: created.updatedAt.toISOString(),
       blockCount: 0,
+      isOwnChannel: true,
       previewBlocks: [],
     };
 

@@ -8,6 +8,11 @@ import {
   getOptionalSession,
   isAllowedCookieOrigin,
 } from "@/lib/auth";
+import {
+  AUTOPILOT_INTERVAL_PRESETS,
+  isValidAutopilotInterval,
+} from "@/lib/autopilot";
+import { getDemoArenaConnectionSummary } from "@/lib/demo-arena-cred";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { ensureDemoStoreLoaded, updateDemoPreferences } from "@/lib/demo-store";
 import type {
@@ -138,6 +143,16 @@ export async function PATCH(request: NextRequest) {
       current.gridDensity = body.gridDensity as GridDensityPreference;
     }
 
+    if (body.showLandingSplash !== undefined) {
+      if (typeof body.showLandingSplash !== "boolean") {
+        return NextResponse.json(
+          { error: "showLandingSplash must be a boolean." },
+          { status: 400 }
+        );
+      }
+      current.showLandingSplash = body.showLandingSplash;
+    }
+
     if (body.autoPruneEnabled !== undefined) {
       if (typeof body.autoPruneEnabled !== "boolean") {
         return NextResponse.json(
@@ -195,6 +210,55 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
+    if (body.syncIntervalMinutes !== undefined) {
+      if (!isValidAutopilotInterval(body.syncIntervalMinutes)) {
+        return NextResponse.json(
+          {
+            error: `syncIntervalMinutes must be one of: ${AUTOPILOT_INTERVAL_PRESETS.join(", ")}.`,
+          },
+          { status: 400 }
+        );
+      }
+      current.syncIntervalMinutes = body.syncIntervalMinutes;
+    }
+
+    if (body.pruneIntervalMinutes !== undefined) {
+      if (!isValidAutopilotInterval(body.pruneIntervalMinutes)) {
+        return NextResponse.json(
+          {
+            error: `pruneIntervalMinutes must be one of: ${AUTOPILOT_INTERVAL_PRESETS.join(", ")}.`,
+          },
+          { status: 400 }
+        );
+      }
+      current.pruneIntervalMinutes = body.pruneIntervalMinutes;
+    }
+
+    if (body.autoSyncNewChannels !== undefined) {
+      if (typeof body.autoSyncNewChannels !== "boolean") {
+        return NextResponse.json(
+          { error: "autoSyncNewChannels must be a boolean." },
+          { status: 400 }
+        );
+      }
+      if (body.autoSyncNewChannels) {
+        const hasWriteScope = demoMode
+          ? (await getDemoArenaConnectionSummary())?.scope === "write"
+          : session?.arenaConnection?.connected &&
+            session.arenaConnection.scope === "write";
+        if (!hasWriteScope) {
+          return NextResponse.json(
+            {
+              error:
+                "Connect a write-scoped Are.na token before enabling automatic upload of newly created local channels.",
+            },
+            { status: 400 }
+          );
+        }
+      }
+      current.autoSyncNewChannels = body.autoSyncNewChannels;
+    }
+
     if (body.discoveryHalfLifeDays !== undefined) {
       const halfLife = parseBoundedInt(body.discoveryHalfLifeDays, 3, 90);
       if (halfLife === null) {
@@ -243,10 +307,14 @@ export async function PATCH(request: NextRequest) {
         theme: current.theme,
         defaultChannelView: current.defaultChannelView,
         gridDensity: current.gridDensity,
+        showLandingSplash: current.showLandingSplash,
         autoPruneEnabled: current.autoPruneEnabled,
         onlineBlockCap: current.onlineBlockCap,
         pruneHighWater: current.pruneHighWater,
         pruneLowWater: current.pruneLowWater,
+        syncIntervalMinutes: current.syncIntervalMinutes,
+        pruneIntervalMinutes: current.pruneIntervalMinutes,
+        autoSyncNewChannels: current.autoSyncNewChannels,
         discoveryHalfLifeDays: current.discoveryHalfLifeDays,
         discoveryCacheMaxGb: current.discoveryCacheMaxGb,
         minifluxEnabled: current.minifluxEnabled,
@@ -258,10 +326,14 @@ export async function PATCH(request: NextRequest) {
           theme: current.theme,
           defaultChannelView: current.defaultChannelView,
           gridDensity: current.gridDensity,
+          showLandingSplash: current.showLandingSplash,
           autoPruneEnabled: current.autoPruneEnabled,
           onlineBlockCap: current.onlineBlockCap,
           pruneHighWater: current.pruneHighWater,
           pruneLowWater: current.pruneLowWater,
+          syncIntervalMinutes: current.syncIntervalMinutes,
+          pruneIntervalMinutes: current.pruneIntervalMinutes,
+          autoSyncNewChannels: current.autoSyncNewChannels,
           discoveryHalfLifeDays: current.discoveryHalfLifeDays,
           discoveryCacheMaxGb: current.discoveryCacheMaxGb,
           minifluxEnabled: current.minifluxEnabled,
@@ -275,10 +347,14 @@ export async function PATCH(request: NextRequest) {
         theme: saved.theme,
         defaultChannelView: saved.defaultChannelView,
         gridDensity: saved.gridDensity,
+        showLandingSplash: saved.showLandingSplash,
         autoPruneEnabled: saved.autoPruneEnabled,
         onlineBlockCap: saved.onlineBlockCap,
         pruneHighWater: saved.pruneHighWater,
         pruneLowWater: saved.pruneLowWater,
+        syncIntervalMinutes: saved.syncIntervalMinutes,
+        pruneIntervalMinutes: saved.pruneIntervalMinutes,
+        autoSyncNewChannels: saved.autoSyncNewChannels,
         discoveryHalfLifeDays: saved.discoveryHalfLifeDays,
         discoveryCacheMaxGb: saved.discoveryCacheMaxGb,
         minifluxEnabled: saved.minifluxEnabled,
@@ -316,10 +392,14 @@ export async function GET(request: NextRequest) {
             theme: row.theme,
             defaultChannelView: row.defaultChannelView,
             gridDensity: row.gridDensity,
+            showLandingSplash: row.showLandingSplash,
             autoPruneEnabled: row.autoPruneEnabled,
             onlineBlockCap: row.onlineBlockCap,
             pruneHighWater: row.pruneHighWater,
             pruneLowWater: row.pruneLowWater,
+            syncIntervalMinutes: row.syncIntervalMinutes,
+            pruneIntervalMinutes: row.pruneIntervalMinutes,
+            autoSyncNewChannels: row.autoSyncNewChannels,
             discoveryHalfLifeDays: row.discoveryHalfLifeDays,
             discoveryCacheMaxGb: row.discoveryCacheMaxGb,
             minifluxEnabled: row.minifluxEnabled,

@@ -1,6 +1,11 @@
 import { Queue, type ConnectionOptions, type Job } from "bullmq";
 import Redis from "ioredis";
 import { getRedisUrl } from "@/lib/arena-bridge-core";
+import {
+  buildActiveUserSyncJobId,
+  buildBlockMirrorJobId,
+  buildChannelSyncJobId,
+} from "@/lib/sync-dedupe";
 import type {
   BridgeJobName,
   BridgeJobProgress,
@@ -211,22 +216,48 @@ async function serializeJob(job: Job): Promise<BridgeJobStatus> {
   };
 }
 
+async function findLiveJobByIds(
+  queue: Queue,
+  jobIds: string[]
+): Promise<Job | null> {
+  for (const id of jobIds) {
+    const existing = await queue.getJob(id);
+    if (!existing) continue;
+    const state = await existing.getState();
+    if (state === "active" || state === "waiting" || state === "delayed") {
+      return existing;
+    }
+    await existing.remove().catch(() => {});
+  }
+  return null;
+}
+
 export async function enqueueBridgeBlock(
   data: BridgeBlockJobData
-): Promise<BridgeJobStatus> {
+): Promise<BridgeJobStatus & { coalesced?: boolean }> {
   await assertRedisAvailable();
   const queue = getArenaBridgeQueue();
-  const job = await queue.add("bridge-block", data);
-  return serializeJob(job);
+  const jobId = buildBlockMirrorJobId(data.arenaBlockId);
+  const existing = await findLiveJobByIds(queue, [jobId]);
+  if (existing) {
+    return { ...(await serializeJob(existing)), coalesced: true };
+  }
+  const job = await queue.add("bridge-block", data, { jobId });
+  return { ...(await serializeJob(job)), coalesced: false };
 }
 
 export async function enqueueSyncChannel(
   data: SyncChannelJobData
-): Promise<BridgeJobStatus> {
+): Promise<BridgeJobStatus & { coalesced?: boolean }> {
   await assertRedisAvailable();
   const queue = getArenaBridgeQueue();
-  const job = await queue.add("sync-channel", data);
-  return serializeJob(job);
+  const jobId = buildChannelSyncJobId(data.channelInput);
+  const existing = await findLiveJobByIds(queue, [jobId]);
+  if (existing) {
+    return { ...(await serializeJob(existing)), coalesced: true };
+  }
+  const job = await queue.add("sync-channel", data, { jobId });
+  return { ...(await serializeJob(job)), coalesced: false };
 }
 
 export async function enqueuePushToArena(
@@ -241,9 +272,16 @@ export async function enqueuePushToArena(
 export async function enqueueUserSyncJob(
   direction: "pull" | "push" | "bidirectional",
   data: SyncUserJobData
-): Promise<BridgeJobStatus> {
+): Promise<BridgeJobStatus & { coalesced?: boolean }> {
   await assertRedisAvailable();
   const queue = getArenaBridgeQueue();
+  const manualJobId = buildActiveUserSyncJobId(data.userId);
+  const autopilotJobId = `autopilot-sync-${data.userId}`;
+  const liveJob = await findLiveJobByIds(queue, [manualJobId, autopilotJobId]);
+  if (liveJob) {
+    return { ...(await serializeJob(liveJob)), coalesced: true };
+  }
+
   const jobName: BridgeJobName =
     direction === "pull"
       ? "sync-user-pull"
@@ -251,13 +289,14 @@ export async function enqueueUserSyncJob(
         ? "sync-user-push"
         : "sync-user-bidirectional";
   const job = await queue.add(jobName, data, {
+    jobId: manualJobId,
     attempts: 2,
     backoff: {
       type: "exponential",
       delay: 5000,
     },
   });
-  return serializeJob(job);
+  return { ...(await serializeJob(job)), coalesced: false };
 }
 
 export async function enqueueAutoPruneAccount(
@@ -276,9 +315,10 @@ export async function enqueueAutoPruneAccount(
 }
 
 /**
- * Schedules a debounced (5-second delay) background push sync for a user after
- * local edits inside a bidirectional channel. Deduplicated per user via a stable
- * BullMQ jobId so rapid edits collapse into one gentle push job.
+ * Schedules a fast debounced (2-second delay) background push + auto-prune sync
+ * for a user after local edits or block connections inside a bidirectional channel.
+ * Deduplicated per user via stable BullMQ jobIds; if a push is currently active,
+ * queues a follow-up delayed job so mid-flight edits are never dropped.
  * Best-effort: never throws if Redis is offline so local writes always succeed.
  */
 export async function scheduleDebouncedUserPush(
@@ -287,28 +327,45 @@ export async function scheduleDebouncedUserPush(
   try {
     await assertRedisAvailable();
     const queue = getArenaBridgeQueue();
-    const jobId = `debounced-push-${userId}`;
-    const existing = await queue.getJob(jobId);
+    const primaryJobId = `debounced-push-${userId}`;
+    const existing = await queue.getJob(primaryJobId);
+    let targetJobId = primaryJobId;
+
     if (existing) {
       const state = await existing.getState();
       if (state === "delayed" || state === "waiting") {
-        // Already queued to push in the next few seconds
+        // Already queued to push in the next couple of seconds
         return true;
       }
-      if (state === "completed" || state === "failed") {
+      if (state === "active") {
+        // A push is running right now; schedule a single follow-up job so
+        // mutations made mid-push are immediately mirrored right after.
+        targetJobId = `debounced-push-followup-${userId}`;
+        const followup = await queue.getJob(targetJobId);
+        if (followup) {
+          const fState = await followup.getState();
+          if (fState === "delayed" || fState === "waiting") {
+            return true;
+          }
+          if (fState === "completed" || fState === "failed") {
+            await followup.remove().catch(() => {});
+          }
+        }
+      } else if (state === "completed" || state === "failed") {
         await existing.remove().catch(() => {});
       }
     }
+
     await queue.add(
       "sync-user-push",
       { userId } satisfies SyncUserJobData,
       {
-        jobId,
-        delay: 5_000,
-        attempts: 2,
+        jobId: targetJobId,
+        delay: 2_000,
+        attempts: 3,
         backoff: {
           type: "exponential",
-          delay: 5_000,
+          delay: 4_000,
         },
         removeOnComplete: true,
         removeOnFail: { count: 20, age: 86_400 },
@@ -320,22 +377,96 @@ export async function scheduleDebouncedUserPush(
   }
 }
 
+/**
+ * Deduplicated per-user autopilot sync enqueue used by the 1-minute coordinator
+ * tick so scheduled syncs never overlap or pile up for the same user.
+ */
+export async function enqueueAutopilotUserSync(
+  direction: "pull" | "bidirectional",
+  userId: string
+): Promise<boolean> {
+  await assertRedisAvailable();
+  const queue = getArenaBridgeQueue();
+  const jobId = `autopilot-sync-${userId}`;
+  const manualJobId = buildActiveUserSyncJobId(userId);
+  const liveJob = await findLiveJobByIds(queue, [jobId, manualJobId]);
+  if (liveJob) {
+    return false;
+  }
+
+  const name: BridgeJobName =
+    direction === "bidirectional"
+      ? "sync-user-bidirectional"
+      : "sync-user-pull";
+
+  await queue.add(name, { userId } satisfies SyncUserJobData, {
+    jobId,
+    attempts: 2,
+    backoff: {
+      type: "exponential",
+      delay: 5_000,
+    },
+    removeOnComplete: { count: 40, age: 86_400 },
+    removeOnFail: { count: 40, age: 86_400 },
+  });
+  return true;
+}
+
+/**
+ * Deduplicated per-user autopilot prune enqueue used by the 1-minute coordinator
+ * tick so scheduled auto-prune runs never overlap for the same user.
+ */
+export async function enqueueAutopilotUserPrune(
+  userId: string
+): Promise<boolean> {
+  await assertRedisAvailable();
+  const queue = getArenaBridgeQueue();
+  const jobId = `autopilot-prune-${userId}`;
+  const existing = await queue.getJob(jobId);
+  if (existing) {
+    const state = await existing.getState();
+    if (state === "active" || state === "waiting" || state === "delayed") {
+      return false;
+    }
+    await existing.remove().catch(() => {});
+  }
+
+  await queue.add(
+    "auto-prune-account",
+    { userId } satisfies AutoPruneAccountJobData,
+    {
+      jobId,
+      attempts: 2,
+      backoff: {
+        type: "exponential",
+        delay: 5_000,
+      },
+      removeOnComplete: { count: 40, age: 86_400 },
+      removeOnFail: { count: 40, age: 86_400 },
+    }
+  );
+  return true;
+}
+
 export const PERIODIC_SYNC_SCHEDULER_ID = "loc-al-periodic-sync-sweep";
-export const PERIODIC_SYNC_INTERVAL_MS = 30 * 60 * 1000;
+export const AUTOPILOT_TICK_INTERVAL_MS = 60 * 1000;
+export const PERIODIC_SYNC_INTERVAL_MS = AUTOPILOT_TICK_INTERVAL_MS;
 export const DISCOVERY_CACHE_GC_SCHEDULER_ID = "loc-al-discovery-cache-gc";
 export const DISCOVERY_MINIFLUX_SYNC_SCHEDULER_ID =
   "loc-al-discovery-miniflux-sync";
 export const DAILY_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 /**
- * Registers the gentle 30-minute repeatable BullMQ periodic sync sweep.
+ * Registers the lightweight 1-minute BullMQ autopilot coordinator tick.
+ * Performs zero Are.na network calls unless a connected user's chosen
+ * `syncIntervalMinutes` or `pruneIntervalMinutes` has elapsed.
  */
 export async function ensurePeriodicSyncRepeatableJob(): Promise<void> {
   await assertRedisAvailable();
   const queue = getArenaBridgeQueue();
   await queue.upsertJobScheduler(
     PERIODIC_SYNC_SCHEDULER_ID,
-    { every: PERIODIC_SYNC_INTERVAL_MS },
+    { every: AUTOPILOT_TICK_INTERVAL_MS },
     {
       name: "sync-periodic-sweep",
       data: {} satisfies SyncPeriodicSweepJobData,

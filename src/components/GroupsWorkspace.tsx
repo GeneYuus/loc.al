@@ -2,17 +2,22 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, ExternalLink, RefreshCw, Search } from "lucide-react";
 import { ArenaIcon } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
+import { PaginationBar } from "@/components/PaginationBar";
 import { TopBar } from "@/components/TopBar";
+import { buildUrlWithParams, parsePageParam } from "@/lib/pagination";
 import type { ArenaGroupsListResponse, ArenaGroupSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export function GroupsWorkspace() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { authenticated, loading: authLoading } = useAuth();
+
+  const currentPage = parsePageParam(searchParams.get("page"));
 
   const [groups, setGroups] = useState<ArenaGroupSummary[]>([]);
   const [connected, setConnected] = useState(false);
@@ -21,20 +26,19 @@ export function GroupsWorkspace() {
   const [error, setError] = useState<string | null>(null);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(false);
+  const [totalPages, setTotalPages] = useState(1);
+  const [totalItems, setTotalItems] = useState(0);
   const [slugLookup, setSlugLookup] = useState("");
 
-  const requestKey = `${authenticated}|${reloadTick}`;
+  const requestKey = `${authenticated}|${currentPage}|${reloadTick}`;
   const loading = authLoading || loadedKey !== requestKey;
 
   useEffect(() => {
     if (authLoading) return;
     let cancelled = false;
-    const currentKey = `${authenticated}|${reloadTick}`;
+    const currentKey = `${authenticated}|${currentPage}|${reloadTick}`;
 
-    fetch("/api/arena/groups?page=1&per=24", {
+    fetch(`/api/arena/groups?page=${currentPage}&per=24`, {
       cache: "no-store",
     })
       .then(async (res) => {
@@ -50,9 +54,19 @@ export function GroupsWorkspace() {
         setConnected(Boolean(data.connected));
         setArenaUsername(data.arenaUsername ?? null);
         setNotice(data.notice ?? null);
-        setPage(data.meta?.page ?? 1);
-        setHasMore(Boolean(data.meta?.hasMorePages));
-        setGroups(data.groups ?? []);
+        const list = data.groups ?? [];
+        const hasNext = Boolean(data.meta?.hasMorePages);
+        const per = Math.max(1, data.meta?.per ?? 24);
+        const metaPages = data.meta?.totalCount
+          ? Math.ceil(data.meta.totalCount / per)
+          : 1;
+        const computedTotalPages = Math.max(
+          metaPages,
+          hasNext ? currentPage + 1 : currentPage
+        );
+        setTotalPages(computedTotalPages);
+        setTotalItems(data.meta?.totalCount ?? list.length);
+        setGroups(list);
       })
       .catch(() => {
         if (!cancelled) {
@@ -68,46 +82,7 @@ export function GroupsWorkspace() {
     return () => {
       cancelled = true;
     };
-  }, [authLoading, authenticated, reloadTick]);
-
-  const handleLoadMore = async () => {
-    if (loading || loadingMore || !hasMore) return;
-    setLoadingMore(true);
-    setError(null);
-    const targetPage = page + 1;
-    try {
-      const res = await fetch(`/api/arena/groups?page=${targetPage}&per=24`, {
-        cache: "no-store",
-      });
-      const data = (await res.json()) as ArenaGroupsListResponse & {
-        error?: string;
-      };
-      if (!res.ok) {
-        setError(data.error ?? "Unable to load Are.na groups.");
-        return;
-      }
-      setConnected(Boolean(data.connected));
-      setArenaUsername(data.arenaUsername ?? null);
-      setNotice(data.notice ?? null);
-      setPage(data.meta?.page ?? targetPage);
-      setHasMore(Boolean(data.meta?.hasMorePages));
-      setGroups((prev) => {
-        const seen = new Set(prev.map((g) => g.id));
-        const merged = [...prev];
-        for (const item of data.groups ?? []) {
-          if (!seen.has(item.id)) {
-            seen.add(item.id);
-            merged.push(item);
-          }
-        }
-        return merged;
-      });
-    } catch {
-      setError("Unable to reach /api/arena/groups.");
-    } finally {
-      setLoadingMore(false);
-    }
-  };
+  }, [authLoading, authenticated, currentPage, reloadTick]);
 
   const handleOpenGroupSlug = (e: React.FormEvent) => {
     e.preventDefault();
@@ -312,17 +287,26 @@ export function GroupsWorkspace() {
               ))}
             </div>
 
-            {hasMore && (
-              <div className="text-center">
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={() => void handleLoadMore()}
-                  className="cursor-pointer rounded-[3px] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
-                >
-                  {loading ? "Loading..." : "Load more groups"}
-                </button>
-              </div>
+            {totalPages > 1 && (
+              <PaginationBar
+                page={currentPage}
+                totalPages={totalPages}
+                totalItems={totalItems}
+                itemLabel="groups"
+                onPageChange={(targetPage) =>
+                  router.push(
+                    buildUrlWithParams("/groups", {
+                      page: targetPage > 1 ? String(targetPage) : undefined,
+                    }),
+                    { scroll: false }
+                  )
+                }
+                getPageHref={(targetPage) =>
+                  buildUrlWithParams("/groups", {
+                    page: targetPage > 1 ? String(targetPage) : undefined,
+                  })
+                }
+              />
             )}
           </div>
         )}

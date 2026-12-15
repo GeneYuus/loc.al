@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
 import { GroupsWorkspace } from "@/components/GroupsWorkspace";
 
@@ -7,5 +8,9 @@ export const metadata: Metadata = {
 };
 
 export default function GroupsPage() {
-  return <GroupsWorkspace />;
+  return (
+    <Suspense>
+      <GroupsWorkspace />
+    </Suspense>
+  );
 }

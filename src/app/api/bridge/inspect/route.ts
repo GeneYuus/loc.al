@@ -60,8 +60,15 @@ export async function GET(request: NextRequest) {
       Math.max(1, Number(searchParams.get("per") ?? 24) || 24),
       50
     );
+    const refreshParam = searchParams.get("refresh");
+    const refresh = refreshParam === "1" || refreshParam === "true";
 
-    const result = await inspectArenaTarget(q, { page, per, actorUserId });
+    const result = await inspectArenaTarget(q, {
+      page,
+      per,
+      actorUserId,
+      refresh,
+    });
     return NextResponse.json(result);
   } catch (error) {
     const formatted = formatArenaBridgeError(error);

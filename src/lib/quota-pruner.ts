@@ -17,6 +17,10 @@ import {
   createArenaV3Client,
   type ArenaV3Client,
 } from "@/lib/arena-v3-client";
+import {
+  computeNextScheduledRunAt,
+  DEFAULT_PRUNE_INTERVAL_MINUTES,
+} from "@/lib/autopilot";
 import { ssrfSafeFetch } from "@/lib/scraper";
 import {
   readMediaFile,
@@ -55,6 +59,7 @@ const MAX_ATTACHMENT_MIRROR_BYTES = 50 * 1024 * 1024;
 export interface PruneCandidateRecord {
   connectionId: string;
   blockId: string;
+  blockAuthorId?: string;
   channelId: string;
   channelSlug: string;
   channelTitle: string;
@@ -129,10 +134,33 @@ export function evaluatePruneSafetyGate(params: {
   tokenScope: ArenaTokenScope | null | undefined;
   liveDiskSha256: string | null;
   enforceAutoPruneEnabled?: boolean;
+  expectedAuthorId?: string;
 }): SafetyGateEvaluation {
-  const { candidate, autoPruneEnabled, tokenScope, liveDiskSha256 } = params;
+  const {
+    candidate,
+    autoPruneEnabled,
+    tokenScope,
+    liveDiskSha256,
+    expectedAuthorId,
+  } = params;
   const enforceAutoPrune = params.enforceAutoPruneEnabled ?? true;
   const mediaRequired = requiresLocalMediaVerification(candidate.blockType);
+
+  // Check 0: Never count or auto-prune blocks authored by another user
+  if (
+    expectedAuthorId &&
+    candidate.blockAuthorId &&
+    candidate.blockAuthorId !== expectedAuthorId
+  ) {
+    return {
+      eligible: false,
+      skipReason: "not_authored_by_user",
+      skipMessage:
+        "Block was authored by another user and does not count against your online block cap.",
+      verifiedSha256: null,
+      mediaRequired,
+    };
+  }
 
   // Check 1: Account auto-prune flag + write scope
   if (enforceAutoPrune && !autoPruneEnabled) {
@@ -300,6 +328,7 @@ export interface AutoPruneExecutorDeps {
   activeOnlineCount: number;
   pruneHighWater: number;
   pruneLowWater: number;
+  expectedAuthorId?: string;
   candidatesOrderedOldestFirst: PruneCandidateRecord[];
   verifyDiskSha256: (relativePath: string | null) => Promise<string | null>;
   mirrorMissingMedia?: (
@@ -394,7 +423,7 @@ export async function executeAutoPrunePlan(
 
     let candidate: PruneCandidateRecord = rawCandidate;
 
-    // Fast pre-check on non-media gates (pin, shield, snapshot, connection ID)
+    // Fast pre-check on non-media gates (author, pin, shield, snapshot, connection ID)
     const preCheck = evaluatePruneSafetyGate({
       candidate,
       autoPruneEnabled,
@@ -403,6 +432,7 @@ export async function executeAutoPrunePlan(
         ? candidate.blockLocalVerifiedSha256 ?? "pending-live-check"
         : null,
       enforceAutoPruneEnabled: true,
+      expectedAuthorId: deps.expectedAuthorId,
     });
 
     if (
@@ -456,6 +486,7 @@ export async function executeAutoPrunePlan(
       tokenScope,
       liveDiskSha256,
       enforceAutoPruneEnabled: true,
+      expectedAuthorId: deps.expectedAuthorId,
     });
 
     if (!finalCheck.eligible || candidate.connectionArenaConnectionId === null) {
@@ -686,7 +717,10 @@ interface LoadedQuotaContext {
   onlineBlockCap: number;
   pruneHighWater: number;
   pruneLowWater: number;
+  pruneIntervalMinutes: number;
+  lastAutoPruneAt: string | null;
   activeOnlineLocalCount: number;
+  externalSyncedBlockCount: number;
   remoteMeBlockCount: number | null;
   effectiveOnlineCount: number;
   candidatesOrderedOldestFirst: PruneCandidateRecord[];
@@ -729,12 +763,21 @@ async function loadUserQuotaContext(
   const onlineBlockCap = prefRow?.onlineBlockCap ?? DEFAULT_ONLINE_BLOCK_CAP;
   const pruneHighWater = prefRow?.pruneHighWater ?? DEFAULT_PRUNE_HIGH_WATER;
   const pruneLowWater = prefRow?.pruneLowWater ?? DEFAULT_PRUNE_LOW_WATER;
+  const pruneIntervalMinutes =
+    prefRow?.pruneIntervalMinutes ?? DEFAULT_PRUNE_INTERVAL_MINUTES;
+  const lastAutoPruneAt = prefRow?.lastAutoPruneAt
+    ? prefRow.lastAutoPruneAt.toISOString()
+    : null;
 
-  // Query all active online synced connections across synced channels (pull_mirror + bidirectional)
+  // Query active online synced connections STRICTLY for blocks authored by `userId`
+  // inside `userId`'s own synced channels (pull_mirror + bidirectional).
+  // Blocks authored by other Are.na users collected into the user's channels never
+  // count against the user's Are.na free-tier cap and are never auto-pruned.
   const activeRows = await db
     .select({
       connectionId: connections.id,
       blockId: blocks.id,
+      blockAuthorId: blocks.authorId,
       channelId: channels.id,
       channelSlug: channels.slug,
       channelTitle: channels.title,
@@ -761,6 +804,7 @@ async function loadUserQuotaContext(
     .where(
       and(
         eq(channels.ownerId, userId),
+        eq(blocks.authorId, userId),
         ne(channels.bridgeSyncMode, "none"),
         isNotNull(connections.arenaConnectionId),
         isNull(connections.onlinePrunedAt),
@@ -769,6 +813,24 @@ async function loadUserQuotaContext(
       )
     )
     .orderBy(asc(connections.connectedAt), asc(connections.id));
+
+  // Count distinct external synced blocks (authored by other users) separately so
+  // Sync Settings can explain why they are excluded from the online block cap.
+  const externalRows = await db
+    .select({ blockId: blocks.id })
+    .from(connections)
+    .innerJoin(channels, eq(connections.channelId, channels.id))
+    .innerJoin(blocks, eq(connections.blockId, blocks.id))
+    .where(
+      and(
+        ne(blocks.authorId, userId),
+        ne(channels.bridgeSyncMode, "none"),
+        isNull(connections.onlinePrunedAt),
+        ne(connections.syncState, "archived_local_only"),
+        ne(blocks.type, "Channel")
+      )
+    );
+  const externalSyncedBlockCount = new Set(externalRows.map((r) => r.blockId)).size;
 
   // Build peer-shield lookup so multi-channel blocks touching ANY shielded/pinned
   // channel or connection across the user's account are strictly excluded.
@@ -814,7 +876,8 @@ async function loadUserQuotaContext(
     })
   );
 
-  const activeOnlineLocalCount = candidatesOrderedOldestFirst.length;
+  // Count distinct authored blocks (a block connected to 3 channels counts as 1 block, not 3)
+  const activeOnlineLocalCount = blockIds.length;
   const remoteMeBlockCount =
     credRow && !options?.skipRemoteCountProbe
       ? await fetchRemoteOnlineBlockCount(client)
@@ -834,7 +897,10 @@ async function loadUserQuotaContext(
     onlineBlockCap,
     pruneHighWater,
     pruneLowWater,
+    pruneIntervalMinutes,
+    lastAutoPruneAt,
     activeOnlineLocalCount,
+    externalSyncedBlockCount,
     remoteMeBlockCount,
     effectiveOnlineCount,
     candidatesOrderedOldestFirst,
@@ -961,6 +1027,7 @@ export async function getQuotaSummaryForUser(
       tokenScope: "write",
       liveDiskSha256: liveDiskSha,
       enforceAutoPruneEnabled: false,
+      expectedAuthorId: userId,
     });
 
     if (evaluation.eligible) {
@@ -989,6 +1056,7 @@ export async function getQuotaSummaryForUser(
     pruneHighWater: ctx.pruneHighWater,
     pruneLowWater: ctx.pruneLowWater,
     activeOnlineLocalCount: ctx.activeOnlineLocalCount,
+    externalSyncedBlockCount: ctx.externalSyncedBlockCount,
     remoteMeBlockCount: ctx.remoteMeBlockCount,
     effectiveOnlineCount: ctx.effectiveOnlineCount,
     overHighWater,
@@ -997,6 +1065,12 @@ export async function getQuotaSummaryForUser(
     rateLimit,
     nextEligibleQueue,
     auditLog,
+    pruneIntervalMinutes: ctx.pruneIntervalMinutes,
+    lastAutoPruneAt: ctx.lastAutoPruneAt,
+    nextAutoPruneAt:
+      ctx.connected && ctx.autoPruneEnabled && ctx.tokenScope === "write"
+        ? computeNextScheduledRunAt(ctx.pruneIntervalMinutes, ctx.lastAutoPruneAt)
+        : null,
   };
 }
 
@@ -1044,6 +1118,7 @@ export async function runPruneDryRunForUser(
       tokenScope: "write",
       liveDiskSha256: liveDiskSha,
       enforceAutoPruneEnabled: false,
+      expectedAuthorId: userId,
     });
 
     if (evaluation.eligible) {
@@ -1115,6 +1190,7 @@ export async function runAutoPruneForUser(params: {
     activeOnlineCount: ctx.effectiveOnlineCount,
     pruneHighWater: ctx.pruneHighWater,
     pruneLowWater: ctx.pruneLowWater,
+    expectedAuthorId: params.userId,
     candidatesOrderedOldestFirst: ctx.candidatesOrderedOldestFirst,
     verifyDiskSha256: (relativePath) => verifyMediaFileSha256(relativePath),
     mirrorMissingMedia: (candidate) =>

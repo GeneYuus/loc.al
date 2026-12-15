@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import localFont from "next/font/local";
 import { AuthProvider } from "@/components/AuthProvider";
 import { LightboxNavProvider } from "@/components/LightboxNavProvider";
+import { MotionShell } from "@/components/MotionShell";
+import { VaultOverlayProvider } from "@/components/VaultOverlayProvider";
 import "./globals.css";
 
 const areal = localFont({
@@ -47,12 +49,16 @@ export default function RootLayout({
         className="bg-arena-bg text-arena-fg antialiased"
         suppressHydrationWarning
       >
-        <AuthProvider>
-          <LightboxNavProvider>
-            {children}
-            {modal}
-          </LightboxNavProvider>
-        </AuthProvider>
+        <MotionShell>
+          <AuthProvider>
+            <VaultOverlayProvider>
+              <LightboxNavProvider>
+                {children}
+                {modal}
+              </LightboxNavProvider>
+            </VaultOverlayProvider>
+          </AuthProvider>
+        </MotionShell>
       </body>
     </html>
   );

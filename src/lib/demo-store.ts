@@ -2,7 +2,10 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { slugifyTitle } from "@/lib/api-helpers";
-import { DEFAULT_USER_PREFERENCES } from "@/lib/auth";
+import {
+  computeBlockOwnershipAndCapabilities,
+  DEFAULT_USER_PREFERENCES,
+} from "@/lib/auth";
 import { getDemoArenaConnectionSummary } from "@/lib/demo-arena-cred";
 import {
   DEMO_MAX_BLOCKS,
@@ -27,6 +30,7 @@ import type {
   BlockOrigin,
   BlockSummary,
   BlockType,
+  BridgeInspectResponse,
   BridgeRemoteBlockPreview,
   BridgeRemoteChannelPreview,
   BridgeSyncMode,
@@ -39,9 +43,11 @@ import type {
   DiscoveryFeedItem,
   DiscoveryFeedResponse,
   DiscoveryItemSource,
+  DiscoveryScope,
   EphemeralDiscoverySource,
   FeedResponse,
   LinkedChannelSummary,
+  OwnershipRepairResult,
   ProfileResponse,
   SearchCommentResult,
   SearchOriginFilter,
@@ -59,12 +65,16 @@ interface DemoUserRecord {
   avatarPath: string | null;
   isLocalOwner: boolean;
   role: "admin" | "member";
+  arenaUserId?: number | null;
   createdAt: string;
 }
 
 interface DemoChannelRecord {
   id: string;
   ownerId: string;
+  ownerUsername?: string | null;
+  ownerFullName?: string | null;
+  ownerArenaUserId?: number | null;
   slug: string;
   title: string;
   descriptionMd: string | null;
@@ -82,6 +92,7 @@ interface DemoBlockRecord {
   authorId: string;
   authorUsername?: string | null;
   authorFullName?: string | null;
+  arenaAuthorId?: number | null;
   type: BlockType;
   origin: BlockOrigin;
   title: string | null;
@@ -147,6 +158,7 @@ interface DemoDiscoveryRecord {
 interface DemoStoreData {
   version: 1;
   user: DemoUserRecord;
+  remoteUsers?: DemoUserRecord[];
   preferences: UserPreferencesSummary;
   channels: DemoChannelRecord[];
   blocks: DemoBlockRecord[];
@@ -155,7 +167,7 @@ interface DemoStoreData {
   discoveryItems: DemoDiscoveryRecord[];
 }
 
-const DEMO_OWNER_ID = "00000000-0000-4000-8000-000000000001";
+export const DEMO_OWNER_ID = "00000000-0000-4000-8000-000000000001";
 
 const globalForDemo = globalThis as unknown as {
   __localDemoStoreCache?: { storePath: string; data: DemoStoreData };
@@ -1080,6 +1092,7 @@ async function createSeedDemoStore(): Promise<DemoStoreData> {
       role: "admin",
       createdAt: hoursAgo(120),
     },
+    remoteUsers: [],
     preferences: { ...DEFAULT_USER_PREFERENCES },
     channels,
     blocks,
@@ -1090,6 +1103,238 @@ async function createSeedDemoStore(): Promise<DemoStoreData> {
 
   await persistDemoStore(data);
   return data;
+}
+
+function resolveDemoUserById(
+  store: DemoStoreData,
+  userId: string
+): DemoUserRecord {
+  if (userId === store.user.id) {
+    return store.user;
+  }
+  const remote = (store.remoteUsers ?? []).find((u) => u.id === userId);
+  return remote ?? store.user;
+}
+
+function getDemoConnectedIdentity(): {
+  myArenaUserId: number | null;
+  myArenaSlug: string | null;
+} {
+  const conn = getDemoArenaConnectionSummary();
+  return {
+    myArenaUserId: conn?.arenaUserId ?? null,
+    myArenaSlug: conn?.arenaUsername?.trim() || null,
+  };
+}
+
+function isOwnerMatchInDemo(
+  store: DemoStoreData,
+  identity: {
+    arenaUserId?: number | null;
+    slug?: string | null;
+  },
+  ownerCtx: { myArenaUserId?: number | null; myArenaSlug?: string | null }
+): boolean {
+  if (
+    identity.arenaUserId !== null &&
+    identity.arenaUserId !== undefined &&
+    ownerCtx.myArenaUserId !== null &&
+    ownerCtx.myArenaUserId !== undefined
+  ) {
+    return identity.arenaUserId === ownerCtx.myArenaUserId;
+  }
+
+  const normalizedSlug = identity.slug?.trim().toLowerCase() || "";
+  if (!normalizedSlug) {
+    return true;
+  }
+
+  if (normalizedSlug === store.user.username.toLowerCase()) {
+    return true;
+  }
+
+  if (
+    ownerCtx.myArenaSlug &&
+    normalizedSlug === ownerCtx.myArenaSlug.trim().toLowerCase()
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function upsertDemoRemoteUser(
+  store: DemoStoreData,
+  input: {
+    arenaUserId?: number | null;
+    slug?: string | null;
+    name?: string | null;
+    myArenaUserId?: number | null;
+    myArenaSlug?: string | null;
+  }
+): { user: DemoUserRecord; created: boolean } {
+  const fallbackCtx = getDemoConnectedIdentity();
+  const ownerCtx = {
+    myArenaUserId: input.myArenaUserId ?? fallbackCtx.myArenaUserId,
+    myArenaSlug: input.myArenaSlug ?? fallbackCtx.myArenaSlug,
+  };
+
+  if (
+    isOwnerMatchInDemo(
+      store,
+      { arenaUserId: input.arenaUserId, slug: input.slug },
+      ownerCtx
+    )
+  ) {
+    return { user: store.user, created: false };
+  }
+
+  if (!store.remoteUsers) {
+    store.remoteUsers = [];
+  }
+
+  if (input.arenaUserId !== null && input.arenaUserId !== undefined) {
+    const existingById = store.remoteUsers.find(
+      (u) => u.arenaUserId === input.arenaUserId
+    );
+    if (existingById) {
+      if (input.name && !existingById.fullName) {
+        existingById.fullName = input.name;
+      }
+      return { user: existingById, created: false };
+    }
+  }
+
+  const baseUsername = slugifyTitle(
+    input.slug ||
+      input.name ||
+      (input.arenaUserId ? `arena-${input.arenaUserId}` : "arena-user")
+  );
+
+  const existingBySlug = store.remoteUsers.find(
+    (u) => u.username.toLowerCase() === baseUsername.toLowerCase()
+  );
+  if (existingBySlug) {
+    if (
+      input.arenaUserId !== null &&
+      input.arenaUserId !== undefined &&
+      !existingBySlug.arenaUserId
+    ) {
+      existingBySlug.arenaUserId = input.arenaUserId;
+    }
+    if (input.name && !existingBySlug.fullName) {
+      existingBySlug.fullName = input.name;
+    }
+    return { user: existingBySlug, created: false };
+  }
+
+  const collidesWithOwner =
+    baseUsername.toLowerCase() === store.user.username.toLowerCase();
+  const safeUsername = collidesWithOwner
+    ? `${baseUsername}-arena-${input.arenaUserId ?? Date.now().toString(36)}`
+    : baseUsername;
+
+  const createdUser: DemoUserRecord = {
+    id: randomUUID(),
+    username: safeUsername,
+    fullName: input.name?.trim() || input.slug?.trim() || null,
+    avatarPath: null,
+    isLocalOwner: false,
+    role: "member",
+    arenaUserId: input.arenaUserId ?? null,
+    createdAt: new Date().toISOString(),
+  };
+
+  store.remoteUsers.push(createdUser);
+  return { user: createdUser, created: true };
+}
+
+function runDemoOwnershipRepairOnStore(
+  store: DemoStoreData
+): OwnershipRepairResult {
+  if (!store.remoteUsers) {
+    store.remoteUsers = [];
+  }
+  const ownerCtx = getDemoConnectedIdentity();
+  let channelsRepaired = 0;
+  let blocksRepaired = 0;
+  let remoteUsersCreated = 0;
+
+  // 1. Repair misattributed Are.na channels
+  for (const ch of store.channels) {
+    if (!ch.arenaChannelId || ch.ownerId !== store.user.id) continue;
+    if (!ch.ownerUsername && !ch.ownerArenaUserId) continue;
+
+    if (
+      !isOwnerMatchInDemo(
+        store,
+        { arenaUserId: ch.ownerArenaUserId, slug: ch.ownerUsername },
+        ownerCtx
+      )
+    ) {
+      const { user: remote, created } = upsertDemoRemoteUser(store, {
+        arenaUserId: ch.ownerArenaUserId,
+        slug: ch.ownerUsername,
+        name: ch.ownerFullName,
+        myArenaUserId: ownerCtx.myArenaUserId,
+        myArenaSlug: ownerCtx.myArenaSlug,
+      });
+      if (created) remoteUsersCreated += 1;
+      if (remote.id !== ch.ownerId) {
+        ch.ownerId = remote.id;
+        ch.ownerUsername = remote.username;
+        ch.ownerFullName = remote.fullName;
+        ch.bridgeSyncMode = "pull_mirror";
+        channelsRepaired += 1;
+      }
+    }
+  }
+
+  // 2. Repair misattributed Are.na blocks
+  for (const block of store.blocks) {
+    const isArenaBlock =
+      block.origin === "arena_bridged" || Boolean(block.arenaBlockId);
+    if (!isArenaBlock || block.authorId !== store.user.id) continue;
+    if (!block.authorUsername && !block.arenaAuthorId) continue;
+
+    if (
+      !isOwnerMatchInDemo(
+        store,
+        { arenaUserId: block.arenaAuthorId, slug: block.authorUsername },
+        ownerCtx
+      )
+    ) {
+      const { user: remote, created } = upsertDemoRemoteUser(store, {
+        arenaUserId: block.arenaAuthorId,
+        slug: block.authorUsername,
+        name: block.authorFullName,
+        myArenaUserId: ownerCtx.myArenaUserId,
+        myArenaSlug: ownerCtx.myArenaSlug,
+      });
+      if (created) remoteUsersCreated += 1;
+      if (remote.id !== block.authorId) {
+        block.authorId = remote.id;
+        block.authorUsername = remote.username;
+        block.authorFullName = remote.fullName;
+        blocksRepaired += 1;
+      }
+    }
+  }
+
+  return { channelsRepaired, blocksRepaired, remoteUsersCreated };
+}
+
+export async function repairDemoSyncedOwnership(): Promise<OwnershipRepairResult> {
+  const store = await ensureDemoStoreLoaded();
+  const result = runDemoOwnershipRepairOnStore(store);
+  if (
+    result.channelsRepaired > 0 ||
+    result.blocksRepaired > 0 ||
+    result.remoteUsersCreated > 0
+  ) {
+    await persistDemoStore(store);
+  }
+  return result;
 }
 
 export async function ensureDemoStoreLoaded(): Promise<DemoStoreData> {
@@ -1118,6 +1363,9 @@ export async function ensureDemoStoreLoaded(): Promise<DemoStoreData> {
         Array.isArray(parsed.blocks) &&
         Array.isArray(parsed.connections)
       ) {
+        parsed.remoteUsers = Array.isArray(parsed.remoteUsers)
+          ? parsed.remoteUsers
+          : [];
         parsed.comments = Array.isArray(parsed.comments) ? parsed.comments : [];
         parsed.discoveryItems = Array.isArray(parsed.discoveryItems)
           ? parsed.discoveryItems
@@ -1126,7 +1374,15 @@ export async function ensureDemoStoreLoaded(): Promise<DemoStoreData> {
           ...DEFAULT_USER_PREFERENCES,
           ...(parsed.preferences ?? {}),
         };
+        const repair = runDemoOwnershipRepairOnStore(parsed);
         globalForDemo.__localDemoStoreCache = { storePath, data: parsed };
+        if (
+          repair.channelsRepaired > 0 ||
+          repair.blocksRepaired > 0 ||
+          repair.remoteUsersCreated > 0
+        ) {
+          await persistDemoStore(parsed);
+        }
         return parsed;
       }
     } catch {
@@ -1166,6 +1422,7 @@ function buildLinkedChannelSummary(
   if (!channelId) return null;
   const channel = store.channels.find((c) => c.id === channelId);
   if (!channel) return null;
+  const owner = resolveDemoUserById(store, channel.ownerId);
   const blockCount = store.connections.filter(
     (c) => c.channelId === channel.id
   ).length;
@@ -1174,7 +1431,7 @@ function buildLinkedChannelSummary(
     slug: channel.slug,
     title: channel.title,
     visibility: channel.visibility,
-    ownerUsername: store.user.username,
+    ownerUsername: channel.ownerUsername || owner.username,
     blockCount,
   };
 }
@@ -1183,18 +1440,26 @@ function toBlockSummary(
   store: DemoStoreData,
   block: DemoBlockRecord
 ): BlockSummary {
+  const author = resolveDemoUserById(store, block.authorId);
   const connectionCount = store.connections.filter(
     (c) => c.blockId === block.id
   ).length;
   const commentCount = store.comments.filter(
     (c) => c.blockId === block.id
   ).length;
+  const caps = computeBlockOwnershipAndCapabilities({
+    authorId: block.authorId,
+    origin: block.origin,
+    arenaBlockId: block.arenaBlockId ?? null,
+    blockType: block.type,
+    viewerId: store.user.id,
+  });
 
   return {
     id: block.id,
     authorId: block.authorId,
-    authorUsername: block.authorUsername || store.user.username,
-    authorFullName: block.authorFullName ?? store.user.fullName,
+    authorUsername: block.authorUsername || author.username,
+    authorFullName: block.authorFullName ?? author.fullName,
     type: block.type,
     origin: block.origin,
     title: block.title,
@@ -1222,6 +1487,11 @@ function toBlockSummary(
     updatedAt: block.updatedAt,
     connectionCount,
     commentCount,
+    ownership: caps.ownership,
+    canEdit: caps.canEdit,
+    canDelete: caps.canDelete,
+    canShield: caps.canShield,
+    canPushToArena: caps.canPushToArena,
   };
 }
 
@@ -1230,6 +1500,7 @@ function toChannelSummary(
   channel: DemoChannelRecord,
   includePreviews = false
 ): ChannelSummary {
+  const owner = resolveDemoUserById(store, channel.ownerId);
   const channelConns = store.connections
     .filter((c) => c.channelId === channel.id)
     .sort((a, b) => {
@@ -1250,8 +1521,9 @@ function toChannelSummary(
   return {
     id: channel.id,
     ownerId: channel.ownerId,
-    ownerUsername: store.user.username,
-    ownerFullName: store.user.fullName,
+    ownerUsername: channel.ownerUsername || owner.username,
+    ownerFullName: channel.ownerFullName ?? owner.fullName,
+    isOwnChannel: channel.ownerId === store.user.id,
     slug: channel.slug,
     title: channel.title,
     descriptionMd: channel.descriptionMd,
@@ -1311,6 +1583,8 @@ export async function getDemoFeed(maxGroups = 24): Promise<FeedResponse> {
     const block = store.blocks.find((b) => b.id === conn.blockId);
     if (!channel || !block) continue;
 
+    const actor = resolveDemoUserById(store, conn.connectedById);
+    const channelOwner = resolveDemoUserById(store, channel.ownerId);
     const channelBlockCount = store.connections.filter(
       (c) => c.channelId === channel.id
     ).length;
@@ -1318,15 +1592,16 @@ export async function getDemoFeed(maxGroups = 24): Promise<FeedResponse> {
     rawRows.push({
       connectionId: conn.id,
       connectedAt: conn.connectedAt,
-      actorUsername: store.user.username,
-      actorFullName: store.user.fullName,
+      actorUsername: actor.username,
+      actorFullName: actor.fullName,
       channelId: channel.id,
       channelSlug: channel.slug,
       channelTitle: channel.title,
       channelVisibility: channel.visibility,
-      channelOwnerUsername: store.user.username,
+      channelOwnerUsername: channel.ownerUsername || channelOwner.username,
       channelBlockCount,
-      channelArenaId: null,
+      channelArenaId: channel.arenaChannelId ?? null,
+      channelIsOwn: channel.ownerId === store.user.id,
       block: toBlockSummary(store, block),
     });
   }
@@ -1515,7 +1790,67 @@ export async function listDemoBlocks(options?: {
 
 export async function getDemoBlockDetail(blockId: string): Promise<BlockDetail | null> {
   const store = await ensureDemoStoreLoaded();
-  const block = store.blocks.find((b) => b.id === blockId);
+  let block = store.blocks.find((b) => b.id === blockId);
+
+  if (!block) {
+    const arenaMatch = /^arena-(\d{1,12})$/.exec(blockId.trim());
+    if (arenaMatch) {
+      const arenaId = Number.parseInt(arenaMatch[1], 10);
+      block = store.blocks.find((b) => b.arenaBlockId === arenaId);
+      if (!block) {
+        const cached = store.discoveryItems.find(
+          (item) => item.arenaBlockId === arenaId
+        );
+        if (cached) {
+          const authorHandle = (cached.authorSlug || cached.authorName || "arena")
+            .toLowerCase()
+            .replace(/[^a-z0-9._-]+/g, "-")
+            .replace(/^-+|-+$/g, "") || "arena";
+          return {
+            id: `arena-${arenaId}`,
+            authorId: `arena-remote-${authorHandle}`,
+            authorUsername: authorHandle,
+            authorFullName: cached.authorName || authorHandle,
+            type: cached.type,
+            origin: "arena_bridged",
+            title: cached.title,
+            descriptionMd: cached.descriptionMd,
+            contentMd: cached.contentMd,
+            sourceUrl: cached.sourceUrl,
+            embedHtml: null,
+            altText: null,
+            localFilePath: cached.thumbPath || cached.remoteThumbUrl,
+            thumbFilePath: cached.thumbPath || cached.remoteThumbUrl,
+            mimeType: null,
+            fileSizeBytes: cached.thumbSizeBytes || null,
+            width: null,
+            height: null,
+            linkedChannelId: null,
+            linkedChannel: null,
+            arenaBlockId: arenaId,
+            arenaSourceUrl: `https://www.are.na/block/${arenaId}`,
+            remoteChannels: [],
+            syncState: "synced",
+            localVerifiedSha256: null,
+            onlinePrunedAt: null,
+            protectFromPrune: false,
+            createdAt: cached.publishedAt,
+            updatedAt: cached.publishedAt,
+            connectionCount: cached.connectionsCount,
+            commentCount: 0,
+            ownership: "external_arena",
+            canEdit: false,
+            canDelete: false,
+            canShield: false,
+            canPushToArena: false,
+            connections: [],
+            comments: [],
+          };
+        }
+      }
+    }
+  }
+
   if (!block) return null;
 
   const backlinks: BlockConnectionBacklink[] = [];
@@ -1526,13 +1861,14 @@ export async function getDemoBlockDetail(blockId: string): Promise<BlockDetail |
     const blockCount = store.connections.filter(
       (c) => c.channelId === channel.id
     ).length;
+    const owner = resolveDemoUserById(store, channel.ownerId);
     backlinks.push({
       connectionId: conn.id,
       channelId: channel.id,
       slug: channel.slug,
       title: channel.title,
       visibility: channel.visibility,
-      ownerUsername: store.user.username,
+      ownerUsername: channel.ownerUsername || owner.username,
       position: conn.position,
       isPinned: conn.isPinned,
       connectedAt: conn.connectedAt,
@@ -1545,15 +1881,18 @@ export async function getDemoBlockDetail(blockId: string): Promise<BlockDetail |
   const comments: CommentWithAuthor[] = store.comments
     .filter((c) => c.blockId === block.id)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-    .map((c) => ({
-      id: c.id,
-      blockId: c.blockId,
-      authorId: c.authorId,
-      authorUsername: store.user.username,
-      authorFullName: store.user.fullName,
-      bodyMd: c.bodyMd,
-      createdAt: c.createdAt,
-    }));
+    .map((c) => {
+      const commentAuthor = resolveDemoUserById(store, c.authorId);
+      return {
+        id: c.id,
+        blockId: c.blockId,
+        authorId: c.authorId,
+        authorUsername: commentAuthor.username,
+        authorFullName: commentAuthor.fullName,
+        bodyMd: c.bodyMd,
+        createdAt: c.createdAt,
+      };
+    });
 
   return {
     ...toBlockSummary(store, block),
@@ -2021,29 +2360,76 @@ export async function getDemoProfile(
   sort: "updated" | "alpha" | "connections" = "updated"
 ): Promise<ProfileResponse | null> {
   const store = await ensureDemoStoreLoaded();
-  if (
-    username &&
-    username.toLowerCase() !== store.user.username.toLowerCase()
-  ) {
+  const allUsers = [store.user, ...(store.remoteUsers ?? [])];
+  const targetUser = username
+    ? allUsers.find(
+        (u) => u.username.toLowerCase() === username.trim().toLowerCase()
+      ) ?? null
+    : store.user;
+
+  if (!targetUser) {
     return null;
   }
 
-  const { channels } = await listDemoChannels({ includePreviews: true, sort });
-  const blocks = [...store.blocks]
-    .filter((b) => b.type !== "Channel")
+  const ownedChannelRecords = store.channels.filter(
+    (c) => c.ownerId === targetUser.id
+  );
+  const ownedChannelIds = new Set(ownedChannelRecords.map((c) => c.id));
+
+  const channels = ownedChannelRecords.map((c) =>
+    toChannelSummary(store, c, true)
+  );
+  if (sort === "alpha") {
+    channels.sort((a, b) => a.title.localeCompare(b.title));
+  } else if (sort === "connections") {
+    channels.sort((a, b) => b.blockCount - a.blockCount);
+  } else {
+    channels.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  // Only blocks actually authored by targetUser
+  const blocks = store.blocks
+    .filter((b) => b.type !== "Channel" && b.authorId === targetUser.id)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map((b) => toBlockSummary(store, b));
+
+  // Distinct external blocks collected into targetUser's channels
+  const collectedBlockIds = new Set<string>();
+  const collectedConnectedAt = new Map<string, string>();
+  for (const conn of store.connections) {
+    if (!ownedChannelIds.has(conn.channelId)) continue;
+    if (!collectedConnectedAt.has(conn.blockId) || conn.connectedAt > (collectedConnectedAt.get(conn.blockId) ?? "")) {
+      collectedConnectedAt.set(conn.blockId, conn.connectedAt);
+    }
+    collectedBlockIds.add(conn.blockId);
+  }
+
+  const collectedBlocks = store.blocks
+    .filter(
+      (b) =>
+        b.type !== "Channel" &&
+        b.authorId !== targetUser.id &&
+        collectedBlockIds.has(b.id)
+    )
+    .sort((a, b) =>
+      (collectedConnectedAt.get(b.id) ?? b.createdAt).localeCompare(
+        collectedConnectedAt.get(a.id) ?? a.createdAt
+      )
+    )
     .map((b) => toBlockSummary(store, b));
 
   return {
     user: {
-      ...toUserSummary(store.user),
-      createdAt: store.user.createdAt,
+      ...toUserSummary(targetUser),
+      createdAt: targetUser.createdAt,
     },
     channels,
     blocks,
+    collectedBlocks,
     counts: {
       channels: channels.length,
       blocks: blocks.length,
+      collectedBlocks: collectedBlocks.length,
     },
   };
 }
@@ -2068,6 +2454,7 @@ export async function getDemoDiscoveryFeed(options: {
   seed?: number;
   cursor?: number;
   limit?: number;
+  scope?: DiscoveryScope;
 }): Promise<DiscoveryFeedResponse> {
   const store = await ensureDemoStoreLoaded();
   const seed =
@@ -2076,15 +2463,31 @@ export async function getDemoDiscoveryFeed(options: {
       : generateDiscoverySeed();
   const cursor = Math.max(0, options.cursor ?? 0);
   const limit = Math.max(1, Math.min(48, options.limit ?? 24));
+  const scope: DiscoveryScope =
+    options.scope === "mine" || options.scope === "all"
+      ? options.scope
+      : "network";
   const halfLifeDays = normalizeHalfLifeDays(
     store.preferences.discoveryHalfLifeDays
   );
   const minifluxIncluded = Boolean(store.preferences.minifluxEnabled);
+  const connectedIdentity = getDemoConnectedIdentity();
+  const mySlugs = new Set(
+    [
+      store.user.username.toLowerCase(),
+      connectedIdentity.myArenaSlug?.toLowerCase() ?? "",
+    ].filter(Boolean)
+  );
 
   const candidates: RawDemoDiscoveryCandidate[] = [];
 
   for (const block of store.blocks) {
     if (block.type === "Channel") continue;
+    const isMine = block.authorId === store.user.id;
+    if (scope === "network" && isMine) continue;
+    if (scope === "mine" && !isMine) continue;
+
+    const author = resolveDemoUserById(store, block.authorId);
     const connectionsCount = store.connections.filter(
       (c) => c.blockId === block.id
     ).length;
@@ -2093,14 +2496,14 @@ export async function getDemoDiscoveryFeed(options: {
       source: "local_vault",
       localBlockId: block.id,
       discoveryItemId: null,
-      arenaBlockId: null,
+      arenaBlockId: block.arenaBlockId ?? null,
       type: block.type,
       title: block.title,
       descriptionMd: block.descriptionMd,
       contentMd: block.contentMd,
       sourceUrl: block.sourceUrl,
-      authorName: store.user.fullName || store.user.username,
-      authorSlug: store.user.username,
+      authorName: block.authorFullName || author.fullName || author.username,
+      authorSlug: block.authorUsername || author.username,
       thumbPath: block.thumbFilePath || block.localFilePath,
       remoteThumbUrl: null,
       connectionsCount,
@@ -2112,28 +2515,37 @@ export async function getDemoDiscoveryFeed(options: {
     });
   }
 
-  for (const item of store.discoveryItems) {
-    if (item.source === "miniflux_rss" && !minifluxIncluded) continue;
-    candidates.push({
-      id: `ephemeral:${item.id}`,
-      source: item.source,
-      localBlockId: null,
-      discoveryItemId: item.id,
-      arenaBlockId: item.arenaBlockId,
-      type: item.type,
-      title: item.title,
-      descriptionMd: item.descriptionMd,
-      contentMd: item.contentMd,
-      sourceUrl: item.sourceUrl,
-      authorName: item.authorName,
-      authorSlug: item.authorSlug,
-      thumbPath: item.thumbPath,
-      remoteThumbUrl: item.remoteThumbUrl,
-      connectionsCount: item.connectionsCount,
-      publishedAt: new Date(item.publishedAt),
-      lastShownAt: item.lastShownAt ? new Date(item.lastShownAt) : null,
-      seenCount: item.seenCount,
-    });
+  if (scope !== "mine") {
+    for (const item of store.discoveryItems) {
+      if (item.source === "miniflux_rss" && !minifluxIncluded) continue;
+      if (
+        scope === "network" &&
+        item.authorSlug &&
+        mySlugs.has(item.authorSlug.trim().toLowerCase())
+      ) {
+        continue;
+      }
+      candidates.push({
+        id: `ephemeral:${item.id}`,
+        source: item.source,
+        localBlockId: null,
+        discoveryItemId: item.id,
+        arenaBlockId: item.arenaBlockId,
+        type: item.type,
+        title: item.title,
+        descriptionMd: item.descriptionMd,
+        contentMd: item.contentMd,
+        sourceUrl: item.sourceUrl,
+        authorName: item.authorName,
+        authorSlug: item.authorSlug,
+        thumbPath: item.thumbPath,
+        remoteThumbUrl: item.remoteThumbUrl,
+        connectionsCount: item.connectionsCount,
+        publishedAt: new Date(item.publishedAt),
+        lastShownAt: item.lastShownAt ? new Date(item.lastShownAt) : null,
+        seenCount: item.seenCount,
+      });
+    }
   }
 
   const ranked = rankDiscoveryCandidates(candidates, { seed, halfLifeDays });
@@ -2190,6 +2602,7 @@ export async function getDemoDiscoveryFeed(options: {
     totalPoolCount: page.totalPoolCount,
     halfLifeDays,
     minifluxIncluded,
+    scope,
     sourceCounts,
     items,
   };
@@ -2306,12 +2719,15 @@ export function getDemoDirectorySummary(): {
 
 /**
  * Idempotently upserts a synced Are.na channel and its blocks into the local demo store.
- * Preserves local edits where appropriate and respects preview memory/size caps.
+ * Attributes channels and blocks owned by other Are.na users to dedicated remote user records
+ * (never `store.user.id`), preserves local edits where appropriate, and respects preview caps.
  */
 export async function upsertDemoArenaChannelAndBlocks(input: {
   channel: BridgeRemoteChannelPreview;
   blocks: BridgeRemoteBlockPreview[];
   syncMode?: BridgeSyncMode;
+  myArenaUserId?: number | null;
+  myArenaSlug?: string | null;
 }): Promise<{
   channel: ChannelSummary;
   blocksUpserted: number;
@@ -2320,20 +2736,47 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
   const store = await ensureDemoStoreLoaded();
   const nowIso = new Date().toISOString();
 
+  const { user: channelOwner } = upsertDemoRemoteUser(store, {
+    arenaUserId: input.channel.ownerArenaUserId ?? null,
+    slug: input.channel.ownerSlug,
+    name: input.channel.ownerName,
+    myArenaUserId: input.myArenaUserId,
+    myArenaSlug: input.myArenaSlug,
+  });
+  const isExternalChannel = channelOwner.id !== store.user.id;
+  const effectiveSyncMode: BridgeSyncMode = isExternalChannel
+    ? "pull_mirror"
+    : input.syncMode ?? "pull_mirror";
+
   let demoChannel = store.channels.find(
     (c) =>
       c.arenaChannelId === input.channel.arenaChannelId ||
       (input.channel.slug && c.arenaSlug === input.channel.slug)
   );
 
+  const remoteUpdatedMs = input.channel.updatedAt
+    ? Date.parse(input.channel.updatedAt)
+    : 0;
+  const syncedAtIso =
+    Number.isFinite(remoteUpdatedMs) && remoteUpdatedMs > Date.now()
+      ? new Date(remoteUpdatedMs).toISOString()
+      : nowIso;
+
   if (demoChannel) {
+    demoChannel.ownerId = channelOwner.id;
+    demoChannel.ownerUsername = channelOwner.username;
+    demoChannel.ownerFullName = channelOwner.fullName;
+    demoChannel.ownerArenaUserId =
+      input.channel.ownerArenaUserId ?? demoChannel.ownerArenaUserId ?? null;
     demoChannel.title = input.channel.title;
     demoChannel.descriptionMd = input.channel.descriptionMd;
     demoChannel.visibility = input.channel.visibility;
     demoChannel.arenaChannelId = input.channel.arenaChannelId;
     demoChannel.arenaSlug = input.channel.slug;
-    demoChannel.bridgeSyncMode = input.syncMode ?? demoChannel.bridgeSyncMode ?? "pull_mirror";
-    demoChannel.lastSyncedAt = nowIso;
+    demoChannel.bridgeSyncMode = isExternalChannel
+      ? "pull_mirror"
+      : input.syncMode ?? demoChannel.bridgeSyncMode ?? "pull_mirror";
+    demoChannel.lastSyncedAt = syncedAtIso;
     demoChannel.updatedAt = input.channel.updatedAt || nowIso;
   } else {
     if (store.channels.length >= DEMO_MAX_CHANNELS) {
@@ -2351,15 +2794,18 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
 
     demoChannel = {
       id: randomUUID(),
-      ownerId: store.user.id,
+      ownerId: channelOwner.id,
+      ownerUsername: channelOwner.username,
+      ownerFullName: channelOwner.fullName,
+      ownerArenaUserId: input.channel.ownerArenaUserId ?? null,
       slug: candidateSlug,
       title: input.channel.title,
       descriptionMd: input.channel.descriptionMd,
       visibility: input.channel.visibility,
       arenaChannelId: input.channel.arenaChannelId,
       arenaSlug: input.channel.slug,
-      bridgeSyncMode: input.syncMode ?? "pull_mirror",
-      lastSyncedAt: nowIso,
+      bridgeSyncMode: effectiveSyncMode,
+      lastSyncedAt: syncedAtIso,
       createdAt: input.channel.updatedAt || nowIso,
       updatedAt: input.channel.updatedAt || nowIso,
     };
@@ -2371,6 +2817,14 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
 
   for (let idx = 0; idx < input.blocks.length; idx += 1) {
     const remote = input.blocks[idx];
+    const { user: blockAuthor } = upsertDemoRemoteUser(store, {
+      arenaUserId: remote.arenaAuthorId ?? null,
+      slug: remote.authorSlug,
+      name: remote.authorName,
+      myArenaUserId: input.myArenaUserId,
+      myArenaSlug: input.myArenaSlug,
+    });
+
     let demoBlock = store.blocks.find(
       (b) => b.arenaBlockId === remote.arenaBlockId
     );
@@ -2379,6 +2833,15 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
     const thumbRef = remote.thumbnailUrl || remote.previewImageUrl || null;
 
     if (demoBlock) {
+      if (demoBlock.authorId === store.user.id && blockAuthor.id !== store.user.id) {
+        demoBlock.authorId = blockAuthor.id;
+      }
+      demoBlock.authorUsername =
+        blockAuthor.username || remote.authorSlug || demoBlock.authorUsername;
+      demoBlock.authorFullName =
+        blockAuthor.fullName || remote.authorName || demoBlock.authorFullName;
+      demoBlock.arenaAuthorId =
+        remote.arenaAuthorId ?? demoBlock.arenaAuthorId ?? null;
       demoBlock.title = remote.title ?? demoBlock.title;
       demoBlock.descriptionMd = remote.descriptionMd ?? demoBlock.descriptionMd;
       demoBlock.contentMd = remote.contentMd ?? demoBlock.contentMd;
@@ -2395,9 +2858,10 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
       }
       demoBlock = {
         id: randomUUID(),
-        authorId: store.user.id,
-        authorUsername: remote.authorSlug || store.user.username,
-        authorFullName: remote.authorName || store.user.fullName,
+        authorId: blockAuthor.id,
+        authorUsername: blockAuthor.username,
+        authorFullName: blockAuthor.fullName,
+        arenaAuthorId: remote.arenaAuthorId ?? null,
         type: remote.type,
         origin: "arena_bridged",
         title: remote.title,
@@ -2433,7 +2897,7 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
         id: randomUUID(),
         channelId: demoChannel.id,
         blockId: demoBlock.id,
-        connectedById: store.user.id,
+        connectedById: channelOwner.id,
         position: remote.position ?? idx,
         isPinned: Boolean(remote.pinned),
         connectedAt: remote.updatedAt || nowIso,
@@ -2449,6 +2913,252 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
     blocksUpserted,
     connectionsUpserted,
   };
+}
+
+/**
+ * Returns existing synced Are.na channel watermarks in the demo store keyed by
+ * `arenaChannelId` so incremental syncs skip unchanged channels with zero API draws.
+ */
+export async function getDemoChannelSyncMap(): Promise<
+  Map<
+    number,
+    {
+      id: string;
+      ownerId: string;
+      arenaSlug: string | null;
+      bridgeSyncMode: BridgeSyncMode;
+      lastSyncedAt: string | null;
+    }
+  >
+> {
+  const store = await ensureDemoStoreLoaded();
+  const map = new Map<
+    number,
+    {
+      id: string;
+      ownerId: string;
+      arenaSlug: string | null;
+      bridgeSyncMode: BridgeSyncMode;
+      lastSyncedAt: string | null;
+    }
+  >();
+  for (const ch of store.channels) {
+    if (typeof ch.arenaChannelId === "number") {
+      map.set(ch.arenaChannelId, {
+        id: ch.id,
+        ownerId: ch.ownerId,
+        arenaSlug: ch.arenaSlug ?? null,
+        bridgeSyncMode: ch.bridgeSyncMode ?? "none",
+        lastSyncedAt: ch.lastSyncedAt ?? null,
+      });
+    }
+  }
+  return map;
+}
+
+/**
+ * Connects an already-synced demo Are.na block into target local channels with
+ * zero upstream Are.na API calls. Returns `null` if the block is not yet in the store.
+ */
+export async function connectExistingDemoArenaBlock(
+  arenaBlockId: number,
+  channelIds: string[]
+): Promise<{ block: BlockSummary; connectedChannelIds: string[] } | null> {
+  const store = await ensureDemoStoreLoaded();
+  const demoBlock = store.blocks.find((b) => b.arenaBlockId === arenaBlockId);
+  if (!demoBlock) return null;
+
+  const nowIso = new Date().toISOString();
+  const connectedChannelIds: string[] = [];
+  for (const channelId of channelIds) {
+    const ch = store.channels.find((c) => c.id === channelId);
+    if (!ch || ch.ownerId !== store.user.id) continue;
+    const existingConn = store.connections.find(
+      (c) => c.channelId === ch.id && c.blockId === demoBlock.id
+    );
+    if (!existingConn) {
+      const minPos = store.connections
+        .filter((c) => c.channelId === ch.id)
+        .reduce((acc, c) => Math.min(acc, c.position), 0);
+      store.connections.push({
+        id: randomUUID(),
+        channelId: ch.id,
+        blockId: demoBlock.id,
+        connectedById: store.user.id,
+        position: minPos - 1,
+        isPinned: false,
+        connectedAt: nowIso,
+      });
+    }
+    ch.updatedAt = nowIso;
+    connectedChannelIds.push(ch.id);
+  }
+
+  await persistDemoStore(store);
+  return {
+    block: toBlockSummary(store, demoBlock),
+    connectedChannelIds,
+  };
+}
+
+function demoBlockToRemotePreview(
+  block: DemoBlockRecord,
+  position: number | null = null,
+  pinned = false
+): BridgeRemoteBlockPreview {
+  const arenaBlockId = block.arenaBlockId ?? 0;
+  const blockType = block.type === "Channel" ? "Link" : block.type;
+  const authorSlug = block.authorUsername || "are.na";
+  return {
+    arenaBlockId,
+    type: blockType,
+    rawArenaType: blockType,
+    title: block.title,
+    descriptionMd: block.descriptionMd,
+    contentMd: block.contentMd,
+    sourceUrl: block.sourceUrl,
+    thumbnailUrl: block.thumbFilePath || block.localFilePath,
+    previewImageUrl: block.localFilePath || block.thumbFilePath,
+    attachmentFilename:
+      block.type === "Attachment" ? block.title || block.localFilePath : null,
+    attachmentContentType: block.mimeType,
+    attachmentFileSize: block.fileSizeBytes,
+    embedHtml: block.embedHtml,
+    authorName: block.authorFullName || authorSlug,
+    authorSlug,
+    arenaAuthorId: block.arenaAuthorId ?? null,
+    arenaUrl: block.arenaSourceUrl || `https://www.are.na/block/${arenaBlockId}`,
+    state: "Available",
+    position,
+    pinned,
+    updatedAt: block.updatedAt,
+  };
+}
+
+/**
+ * Local-first Are.na Hub inspector for preview demo mode. Returns a complete
+ * `BridgeInspectResponse` with `servedFromLocalCache: true` whenever the
+ * requested Are.na channel or block is already synced in the local vault.
+ */
+export async function inspectDemoLocalArenaTarget(params: {
+  kind: "channel" | "block" | "numeric";
+  slug?: string;
+  id?: number;
+  query: string;
+  page: number;
+  per: number;
+  writeEnabled: boolean;
+}): Promise<BridgeInspectResponse | null> {
+  const store = await ensureDemoStoreLoaded();
+
+  const matchBlock = (arenaId: number): BridgeInspectResponse | null => {
+    const block = store.blocks.find((b) => b.arenaBlockId === arenaId);
+    if (!block) return null;
+    const blockConns = store.connections.filter((c) => c.blockId === block.id);
+    const remoteConnections = blockConns
+      .map((conn) => store.channels.find((ch) => ch.id === conn.channelId))
+      .filter((ch): ch is DemoChannelRecord => Boolean(ch && ch.arenaChannelId))
+      .map((ch) => {
+        const ownerSlug = ch.ownerUsername || "are.na";
+        return {
+          id: ch.arenaChannelId!,
+          slug: ch.arenaSlug || ch.slug,
+          title: ch.title,
+          visibility: ch.visibility,
+          ownerUsername: ownerSlug,
+          url: `https://www.are.na/${encodeURIComponent(ownerSlug)}/${encodeURIComponent(ch.arenaSlug || ch.slug)}`,
+        };
+      });
+
+    return {
+      kind: "block",
+      query: params.query,
+      writeEnabled: params.writeEnabled,
+      servedFromLocalCache: true,
+      localLastSyncedAt: block.updatedAt,
+      channel: null,
+      blocks: [demoBlockToRemotePreview(block)],
+      channels: [],
+      remoteConnections,
+    };
+  };
+
+  const matchChannel = (
+    predicate: (ch: DemoChannelRecord) => boolean
+  ): BridgeInspectResponse | null => {
+    const ch = store.channels.find(
+      (c) => typeof c.arenaChannelId === "number" && predicate(c)
+    );
+    if (!ch || typeof ch.arenaChannelId !== "number") return null;
+
+    const chConns = store.connections
+      .filter((c) => c.channelId === ch.id)
+      .sort((a, b) => a.position - b.position);
+    const allBlocks: BridgeRemoteBlockPreview[] = [];
+    for (const conn of chConns) {
+      const b = store.blocks.find((blk) => blk.id === conn.blockId);
+      if (b && typeof b.arenaBlockId === "number") {
+        allBlocks.push(demoBlockToRemotePreview(b, conn.position, conn.isPinned));
+      }
+    }
+
+    const totalCount = allBlocks.length;
+    const offset = (params.page - 1) * params.per;
+    const paged = allBlocks.slice(offset, offset + params.per);
+    const slug = ch.arenaSlug || ch.slug;
+
+    const ownerSlug = ch.ownerUsername || "are.na";
+    const preview: BridgeRemoteChannelPreview = {
+      arenaChannelId: ch.arenaChannelId,
+      slug,
+      title: ch.title,
+      descriptionMd: ch.descriptionMd,
+      visibility: ch.visibility,
+      ownerName: ch.ownerFullName || ownerSlug,
+      ownerSlug,
+      ownerArenaUserId: ch.ownerArenaUserId ?? null,
+      blockCount: totalCount,
+      totalContents: totalCount,
+      arenaUrl: `https://www.are.na/${encodeURIComponent(ownerSlug)}/${encodeURIComponent(slug)}`,
+      updatedAt: ch.updatedAt,
+    };
+
+    return {
+      kind: "channel",
+      query: params.query,
+      writeEnabled: params.writeEnabled,
+      servedFromLocalCache: true,
+      localLastSyncedAt: ch.lastSyncedAt ?? ch.updatedAt,
+      channel: preview,
+      blocks: paged,
+      channels: [],
+      meta: {
+        page: params.page,
+        per: params.per,
+        totalCount,
+        hasMorePages: offset + params.per < totalCount,
+      },
+    };
+  };
+
+  if (params.kind === "block" && typeof params.id === "number") {
+    return matchBlock(params.id);
+  }
+  if (params.kind === "channel" && params.slug) {
+    const target = params.slug.toLowerCase();
+    return matchChannel(
+      (ch) =>
+        (ch.arenaSlug ?? "").toLowerCase() === target ||
+        ch.slug.toLowerCase() === target
+    );
+  }
+  if (params.kind === "numeric" && typeof params.id === "number") {
+    return (
+      matchBlock(params.id) ??
+      matchChannel((ch) => ch.arenaChannelId === params.id)
+    );
+  }
+  return null;
 }
 
 /**
@@ -2514,13 +3224,24 @@ export async function cacheDemoDiscoveryBlocks(
 
 /**
  * Connects a single remote Are.na block preview into one or more local demo channels.
+ * Preserves the real remote Are.na author under `remoteUsers`.
  */
 export async function connectDemoBridgedBlock(input: {
   block: BridgeRemoteBlockPreview;
   channelIds: string[];
+  myArenaUserId?: number | null;
+  myArenaSlug?: string | null;
 }): Promise<{ block: BlockSummary; connectedChannelIds: string[] }> {
   const store = await ensureDemoStoreLoaded();
   const nowIso = new Date().toISOString();
+
+  const { user: blockAuthor } = upsertDemoRemoteUser(store, {
+    arenaUserId: input.block.arenaAuthorId ?? null,
+    slug: input.block.authorSlug,
+    name: input.block.authorName,
+    myArenaUserId: input.myArenaUserId,
+    myArenaSlug: input.myArenaSlug,
+  });
 
   let demoBlock = store.blocks.find(
     (b) => b.arenaBlockId === input.block.arenaBlockId
@@ -2539,9 +3260,10 @@ export async function connectDemoBridgedBlock(input: {
 
     demoBlock = {
       id: randomUUID(),
-      authorId: store.user.id,
-      authorUsername: input.block.authorSlug || store.user.username,
-      authorFullName: input.block.authorName || store.user.fullName,
+      authorId: blockAuthor.id,
+      authorUsername: blockAuthor.username,
+      authorFullName: blockAuthor.fullName,
+      arenaAuthorId: input.block.arenaAuthorId ?? null,
       type: input.block.type,
       origin: "arena_bridged",
       title: input.block.title,
@@ -2567,10 +3289,22 @@ export async function connectDemoBridgedBlock(input: {
     };
     store.blocks.unshift(demoBlock);
     await persistDemoStore(store);
+  } else if (
+    demoBlock.authorId === store.user.id &&
+    blockAuthor.id !== store.user.id
+  ) {
+    demoBlock.authorId = blockAuthor.id;
+    demoBlock.authorUsername = blockAuthor.username;
+    demoBlock.authorFullName = blockAuthor.fullName;
+    demoBlock.arenaAuthorId =
+      input.block.arenaAuthorId ?? demoBlock.arenaAuthorId ?? null;
+    await persistDemoStore(store);
   }
 
   const connectedChannelIds: string[] = [];
   for (const channelId of input.channelIds) {
+    const ch = store.channels.find((c) => c.id === channelId);
+    if (!ch || ch.ownerId !== store.user.id) continue;
     try {
       await createDemoConnection({ channelId, blockId: demoBlock.id });
       connectedChannelIds.push(channelId);
@@ -2594,41 +3328,168 @@ export async function getDemoSyncStatsAndChannels(): Promise<{
     pullMirrorChannels: number;
     bidirectionalChannels: number;
     syncedBlocks: number;
+    ownedSyncedBlocks: number;
+    externalSyncedBlocks: number;
+    followedNetworkChannels: number;
     pendingPushCount: number;
     archivedLocalOnlyCount: number;
     conflictCount: number;
     verifiedMediaCount: number;
   };
   channels: ChannelSummary[];
+  followedChannels: ChannelSummary[];
 }> {
   const store = await ensureDemoStoreLoaded();
-  const channels = store.channels
+  const ownedChannelRecords = store.channels.filter(
+    (c) => c.ownerId === store.user.id
+  );
+  const followedChannelRecords = store.channels.filter(
+    (c) => c.ownerId !== store.user.id && Boolean(c.arenaChannelId)
+  );
+
+  const channels = ownedChannelRecords
+    .map((c) => toChannelSummary(store, c, false))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+  const followedChannels = followedChannelRecords
     .map((c) => toChannelSummary(store, c, false))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
   let pullMirrorChannels = 0;
   let bidirectionalChannels = 0;
-  for (const c of store.channels) {
+  for (const c of ownedChannelRecords) {
     if (c.bridgeSyncMode === "pull_mirror") pullMirrorChannels += 1;
     if (c.bridgeSyncMode === "bidirectional") bidirectionalChannels += 1;
   }
 
-  const syncedBlocks = store.blocks.filter(
-    (b) => b.origin === "arena_bridged" || Boolean(b.arenaBlockId)
+  const allSyncedBlocks = store.blocks.filter(
+    (b) =>
+      b.type !== "Channel" &&
+      (b.origin === "arena_bridged" || Boolean(b.arenaBlockId))
+  );
+  const ownedSyncedBlocks = allSyncedBlocks.filter(
+    (b) =>
+      b.authorId === store.user.id && b.syncState !== "archived_local_only"
+  ).length;
+  const externalSyncedBlocks = allSyncedBlocks.filter(
+    (b) => b.authorId !== store.user.id
   ).length;
 
   return {
     stats: {
-      totalChannels: store.channels.length,
+      totalChannels: ownedChannelRecords.length,
       pullMirrorChannels,
       bidirectionalChannels,
-      syncedBlocks,
+      syncedBlocks: allSyncedBlocks.length,
+      ownedSyncedBlocks,
+      externalSyncedBlocks,
+      followedNetworkChannels: followedChannels.length,
       pendingPushCount: 0,
       archivedLocalOnlyCount: 0,
       conflictCount: 0,
       verifiedMediaCount: store.blocks.filter((b) => Boolean(b.localFilePath)).length,
     },
     channels,
+    followedChannels,
   };
 }
+
+export async function updateDemoFollowedChannelMirror(
+  channelId: string,
+  paused: boolean
+): Promise<ChannelSummary | null> {
+  const store = await ensureDemoStoreLoaded();
+  const target = store.channels.find(
+    (c) =>
+      c.id === channelId &&
+      c.ownerId !== store.user.id &&
+      Boolean(c.arenaChannelId)
+  );
+  if (!target) return null;
+
+  target.bridgeSyncMode = paused ? "none" : "pull_mirror";
+  target.updatedAt = new Date().toISOString();
+  await persistDemoStore(store);
+  return toChannelSummary(store, target, false);
+}
+
+export async function removeDemoFollowedChannelMirror(
+  channelId: string
+): Promise<{
+  removed: boolean;
+  removedChannelTitle?: string;
+  removedOrphanBlocks: number;
+  preservedCollectedBlocks: number;
+}> {
+  const store = await ensureDemoStoreLoaded();
+  const idx = store.channels.findIndex(
+    (c) =>
+      c.id === channelId &&
+      c.ownerId !== store.user.id &&
+      Boolean(c.arenaChannelId)
+  );
+  if (idx === -1) {
+    return {
+      removed: false,
+      removedOrphanBlocks: 0,
+      preservedCollectedBlocks: 0,
+    };
+  }
+
+  const [removedChannel] = store.channels.splice(idx, 1);
+  const candidateBlockIds = new Set<string>();
+  const keptConnections = [];
+  for (const conn of store.connections) {
+    if (conn.channelId === removedChannel.id) {
+      candidateBlockIds.add(conn.blockId);
+    } else {
+      keptConnections.push(conn);
+    }
+  }
+  store.connections = keptConnections;
+
+  let removedOrphanBlocks = 0;
+  let preservedCollectedBlocks = 0;
+
+  if (candidateBlockIds.size > 0) {
+    const stillConnected = new Set<string>();
+    for (const conn of store.connections) {
+      if (candidateBlockIds.has(conn.blockId)) {
+        stillConnected.add(conn.blockId);
+      }
+    }
+
+    const orphanIdsToDelete = new Set<string>();
+    for (const blockId of candidateBlockIds) {
+      const block = store.blocks.find((b) => b.id === blockId);
+      if (!block) continue;
+      if (
+        !stillConnected.has(blockId) &&
+        block.authorId !== store.user.id &&
+        block.origin === "arena_bridged"
+      ) {
+        orphanIdsToDelete.add(blockId);
+      } else {
+        preservedCollectedBlocks += 1;
+      }
+    }
+
+    if (orphanIdsToDelete.size > 0) {
+      store.blocks = store.blocks.filter((b) => !orphanIdsToDelete.has(b.id));
+      store.comments = store.comments.filter(
+        (c) => !orphanIdsToDelete.has(c.blockId)
+      );
+      removedOrphanBlocks = orphanIdsToDelete.size;
+    }
+  }
+
+  await persistDemoStore(store);
+  return {
+    removed: true,
+    removedChannelTitle: removedChannel.title,
+    removedOrphanBlocks,
+    preservedCollectedBlocks,
+  };
+}
+
 

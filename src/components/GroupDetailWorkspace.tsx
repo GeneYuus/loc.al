@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
   Check,
@@ -16,12 +17,20 @@ import {
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { BridgeConnectPopover } from "@/components/BridgeConnectPopover";
+import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { MarkdownProse } from "@/components/MarkdownProse";
+import { PaginationBar } from "@/components/PaginationBar";
 import { TopBar } from "@/components/TopBar";
+import {
+  buildCanonicalBlockId,
+  buildUrlWithParams,
+  parsePageParam,
+} from "@/lib/pagination";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   ArenaGroupDetailResponse,
   ArenaGroupInviteSummary,
+  BlockSummary,
   BridgeJobStatus,
   BridgeRemoteChannelPreview,
 } from "@/lib/types";
@@ -53,10 +62,44 @@ export interface GroupDetailWorkspaceProps {
 }
 
 export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const { openBlockModal } = useLightboxNav();
   const { authenticated, promptSignIn } = useAuth();
 
-  const [activeTab, setActiveTab] = useState<GroupTab>("contents");
-  const [contentFilter, setContentFilter] = useState<ContentFilter>("all");
+  const rawTab = searchParams.get("tab");
+  const activeTab: GroupTab =
+    rawTab === "members" || rawTab === "invite" ? rawTab : "contents";
+  const rawType = searchParams.get("type");
+  const contentFilter: ContentFilter =
+    rawType === "Channel" || rawType === "Block" ? rawType : "all";
+  const currentPage = parsePageParam(searchParams.get("page"));
+
+  const buildGroupHref = useCallback(
+    (overrides: { tab?: GroupTab; type?: ContentFilter; page?: number }) => {
+      const nextTab = overrides.tab ?? activeTab;
+      const nextType = overrides.type ?? contentFilter;
+      const nextPage = overrides.page ?? currentPage;
+      return buildUrlWithParams(`/groups/${encodeURIComponent(slug)}`, {
+        tab: nextTab !== "contents" ? nextTab : undefined,
+        type:
+          nextTab === "contents" && nextType !== "all" ? nextType : undefined,
+        page:
+          nextTab === "contents" && nextPage > 1
+            ? String(nextPage)
+            : undefined,
+      });
+    },
+    [activeTab, contentFilter, currentPage, slug]
+  );
+
+  const navigateGroup = useCallback(
+    (overrides: { tab?: GroupTab; type?: ContentFilter; page?: number }) => {
+      router.push(buildGroupHref(overrides), { scroll: false });
+    },
+    [buildGroupHref, router]
+  );
+
   const [data, setData] = useState<ArenaGroupDetailResponse | null>(null);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
@@ -74,14 +117,17 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
     null
   );
 
-  const requestKey = `${slug}|${contentFilter}|${reloadTick}`;
+  const requestKey = `${slug}|${contentFilter}|${currentPage}|${reloadTick}`;
   const loading = loadedKey !== requestKey;
 
   useEffect(() => {
     let cancelled = false;
-    const currentKey = `${slug}|${contentFilter}|${reloadTick}`;
+    const currentKey = `${slug}|${contentFilter}|${currentPage}|${reloadTick}`;
 
-    const params = new URLSearchParams({ page: "1", per: "36" });
+    const params = new URLSearchParams({
+      page: String(currentPage),
+      per: "36",
+    });
     if (contentFilter !== "all") {
       params.set("type", contentFilter);
     }
@@ -117,7 +163,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
     return () => {
       cancelled = true;
     };
-  }, [slug, contentFilter, reloadTick]);
+  }, [slug, contentFilter, currentPage, reloadTick]);
 
   const handleMirrorChannel = async (channel: BridgeRemoteChannelPreview) => {
     if (!authenticated) {
@@ -336,7 +382,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                       type="button"
                       role="tab"
                       aria-selected={activeTab === tab.id}
-                      onClick={() => setActiveTab(tab.id)}
+                      onClick={() => navigateGroup({ tab: tab.id, page: 1 })}
                       className={cn(
                         "cursor-pointer whitespace-nowrap rounded-[2px] px-3 py-1 text-xs font-medium transition-colors",
                         activeTab === tab.id
@@ -365,7 +411,9 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() => setContentFilter(opt.id)}
+                        onClick={() =>
+                          navigateGroup({ type: opt.id, page: 1 })
+                        }
                         className={cn(
                           "cursor-pointer whitespace-nowrap rounded-[2px] px-2.5 py-1 text-xs transition-colors",
                           contentFilter === opt.id
@@ -501,12 +549,64 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                           {data.blocks.map((block) => {
                             const isConnectOpen =
                               openConnectBlockId === block.arenaBlockId;
+                            const canonicalId =
+                              buildCanonicalBlockId({
+                                localBlockId: null,
+                                arenaBlockId: block.arenaBlockId,
+                              }) ?? `arena-${block.arenaBlockId}`;
+                            const siblingIds = data.blocks.map(
+                              (b) => `arena-${b.arenaBlockId}`
+                            );
+                            const openRemoteBlock = () => {
+                              const seedBlock: BlockSummary = {
+                                id: canonicalId,
+                                authorId: `arena-remote-${block.authorSlug || "arena"}`,
+                                type: block.type,
+                                title: block.title,
+                                descriptionMd: block.descriptionMd,
+                                contentMd: block.contentMd,
+                                sourceUrl: block.sourceUrl,
+                                embedHtml: block.embedHtml,
+                                localFilePath:
+                                  block.previewImageUrl || block.thumbnailUrl,
+                                thumbFilePath:
+                                  block.thumbnailUrl || block.previewImageUrl,
+                                mimeType: block.attachmentContentType,
+                                fileSizeBytes: block.attachmentFileSize,
+                                width: null,
+                                height: null,
+                                linkedChannelId: null,
+                                linkedChannel: null,
+                                altText: block.title,
+                                origin: "arena_bridged",
+                                arenaBlockId: block.arenaBlockId,
+                                authorUsername: block.authorSlug || "are.na",
+                                authorFullName: block.authorName,
+                                ownership: "external_arena",
+                                connectionCount: 0,
+                                commentCount: 0,
+                                createdAt:
+                                  block.updatedAt || new Date().toISOString(),
+                                updatedAt:
+                                  block.updatedAt || new Date().toISOString(),
+                              };
+                              openBlockModal(
+                                canonicalId,
+                                siblingIds,
+                                undefined,
+                                seedBlock
+                              );
+                            };
                             return (
                               <article
                                 key={block.arenaBlockId}
                                 className="relative flex min-w-0 flex-col justify-between rounded-[3px] border border-arena-border bg-arena-bg p-3"
                               >
-                                <div className="aspect-square w-full overflow-hidden rounded-[2px] border border-arena-border bg-arena-surface">
+                                <button
+                                  type="button"
+                                  onClick={openRemoteBlock}
+                                  className="aspect-square w-full cursor-pointer overflow-hidden rounded-[2px] border border-arena-border bg-arena-surface text-left"
+                                >
                                   {block.thumbnailUrl ||
                                   block.previewImageUrl ? (
                                     // eslint-disable-next-line @next/next/no-img-element
@@ -529,12 +629,16 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                                       </p>
                                     </div>
                                   )}
-                                </div>
+                                </button>
 
                                 <div className="mt-3 flex min-w-0 items-center justify-between gap-2">
-                                  <p className="truncate text-xs font-medium text-arena-fg">
+                                  <button
+                                    type="button"
+                                    onClick={openRemoteBlock}
+                                    className="min-w-0 cursor-pointer truncate text-left text-xs font-medium text-arena-fg hover:underline"
+                                  >
                                     {block.title || `Untitled ${block.type}`}
-                                  </p>
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() =>
@@ -573,6 +677,33 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                         </div>
                       </section>
                     )}
+
+                    {(() => {
+                      const per = Math.max(1, data.meta?.per ?? 36);
+                      const metaPages = data.meta?.totalCount
+                        ? Math.ceil(data.meta.totalCount / per)
+                        : 1;
+                      const totalPages = Math.max(
+                        metaPages,
+                        data.meta?.hasMorePages
+                          ? currentPage + 1
+                          : currentPage
+                      );
+                      if (totalPages <= 1) return null;
+                      return (
+                        <PaginationBar
+                          page={currentPage}
+                          totalPages={totalPages}
+                          totalItems={
+                            data.meta?.totalCount ??
+                            data.channels.length + data.blocks.length
+                          }
+                          itemLabel="items"
+                          onPageChange={(page) => navigateGroup({ page })}
+                          getPageHref={(page) => buildGroupHref({ page })}
+                        />
+                      );
+                    })()}
                   </>
                 )}
               </div>

@@ -1,4 +1,4 @@
-# loc.al — Handoff (Passes 1–17, Preview Demo Fallback & Jellyserve Docker Deployment)
+# loc.al — Handoff (Passes 1–19, Preview Demo Fallback & Jellyserve Docker Deployment)
 
 ## 1. Files Created & Modified Across All Passes
 
@@ -159,32 +159,72 @@
     - Upgraded mobile (`<= 520px`) chrome to hide the desktop top bar and render Are.na's fixed 5-slot bottom navigation dock (`Home`, `Search`, `+`, `Notifications` count pill -> `/notifications`, `Account` avatar orb -> upward quick-menu sheet) over a soft transparent-to-`--arena-bg` bottom gradient fade mask with safe-area padding.
   - **Tests**: Added `src/lib/pass17.test.ts` (5 unit tests covering 30-minute clustering, window split, actor/channel/owner split, comment & standalone handling, block deduplication, and unified newest-first merge/filtering).
 
+- **Pass 18 (Other Are.na Users' Account-Owned Sync, Ownership Repair, Quota Fix & Usability Separation)**:
+  - **Ownership Attribution, Policy & Capability Flags**:
+    - `src/lib/types.ts` — Added `BlockOwnership`, `DiscoveryScope`, `OwnershipRepairResult`; extended `BlockSummary` (`ownership`, `canEdit`, `canDelete`, `canShield`, `canPushToArena`), `ChannelSummary` (`isOwnChannel`), `FeedGroupChannel` (`isOwnChannel`), `BridgeRemoteBlockPreview` (`arenaAuthorId`), `BridgeRemoteChannelPreview` (`ownerArenaUserId`), `ProfileResponse` (`collectedBlocks`, `counts.collectedBlocks`), `SyncStatusResponse` (`followedChannels`, `stats.ownedSyncedBlocks`, `stats.externalSyncedBlocks`, `stats.followedNetworkChannels`), `PruneSkipReason` (`"not_authored_by_user"`), `QuotaSummaryResponse` (`externalSyncedBlockCount`), `DiscoveryFeedResponse` (`scope`).
+    - `src/lib/auth-policy.ts` & `src/lib/auth.ts` — Added strict `canMutateOwnedResource`, `computeBlockOwnershipAndCapabilities`, and updated `canConnectToChannel` to reject mutations on external mirrored Are.na channels (`arenaChannelId` owned by another user) while keeping `canEditOwnedResource` intact for backwards compatibility.
+  - **Sync Engine, Bridge & Idempotent Ownership Repair**:
+    - `src/lib/arena-bridge-core.ts` & `src/lib/sync-engine.ts` — Preserved real remote Are.na authors and channel owners (`upsertRemoteAuthor`), forced `pull_mirror` on external channels, added followed network channel pulling (`client.users.following`, capped at 6 recently updated channels) and network discovery feed caching (`me.feed`, excluding viewer's own actions), and ran automatic ownership repair after pull sync.
+    - `src/lib/ownership-repair.ts` (**NEW**, worker-safe) & `src/app/api/sync/repair-ownership/route.ts` (**NEW**) — Idempotent `repairSyncedOwnershipForUser` / `repairSyncedOwnership` routine and authenticated same-origin `POST /api/sync/repair-ownership` endpoint re-parenting already-misattributed external channels & blocks to dedicated remote user records.
+    - `src/lib/demo-store.ts` & `src/lib/demo-arena-sync.ts` — Added `remoteUsers`, `upsertDemoRemoteUser`, `repairDemoSyncedOwnership` (auto-run on store load), separated `channels` vs `followedChannels`, separated Profile `blocks` vs `collectedBlocks`, added `scope` filtering to `getDemoDiscoveryFeed`, and pulled followed network channels under remote owners.
+  - **Quota & Auto-Pruner Isolation**:
+    - `src/lib/quota-pruner.ts` & `src/app/api/sync/quota/route.ts` — Counted strictly distinct authored blocks (`blocks.authorId = userId`) toward online quota, enforced `not_authored_by_user` in `evaluatePruneSafetyGate` and `executeAutoPrunePlan`, and exposed `externalSyncedBlockCount` separately.
+  - **Server-Side Route Enforcement & Separation**:
+    - `src/app/api/blocks/[id]/route.ts`, `src/app/api/channels/[slug]/route.ts`, `src/app/api/connections/route.ts`, `src/app/api/channels/route.ts`, `src/app/api/feed/route.ts`, `src/app/api/users/[username]/route.ts`, `src/app/api/sync/status/route.ts`, `src/app/api/feed/discovery/route.ts`, `src/app/api/feed/discovery/load-more/route.ts`, `src/lib/feed-grouping.ts` — Enforced `403` on external block/channel edits/deletes and connections targeting external channels; separated Profile `blocks` vs `collectedBlocks`; defaulted Explore discovery to `scope=network` with `scope=all` toggle support; attached `isOwnChannel` and capability flags.
+  - **UI Updates**:
+    - `src/components/ProfileWorkspace.tsx` — Added separate top-level **`Channels`**, **`My Blocks`**, and **`Collected`** tabs alongside `Following`.
+    - `src/components/DiscoveryFeedPanel.tsx` — Defaulted Explore to network-only (`scope=network`) with an inline **"Include my blocks"** toggle in desktop/mobile controls and empty state, and filtered connect targets to user-owned channels.
+    - `src/components/HomeWorkspace.tsx` — Separated Feed source filter into **`All`** · **`Network (Other Users)`** · **`My Activity`**, excluding viewer's own Are.na actions from Network and external mirrored channels from My Activity.
+    - `src/components/SyncSettingsWorkspace.tsx` — Added **"Repair attribution"** button, renamed primary table to **"My Synced Channels"**, added separate read-only **"Followed Network Channels"** table, and clarified owned vs excluded external block counts in the quota meter.
+    - `src/components/BlockLightbox.tsx`, `src/components/ChannelHeader.tsx`, `src/components/ChannelWorkspace.tsx`, `src/components/ChannelTableView.tsx`, `src/components/ConnectPopover.tsx`, `src/components/BridgeConnectPopover.tsx` — Gated Edit/Delete/Shield/Push/AddBlock/Reorder/Pin/Disconnect controls on server capability & ownership flags, linked block authors to `/[username]`, rendered quiet read-only attribution on external Are.na items, and filtered connect popovers to user-owned channels.
+  - **Tests**: Added `src/lib/pass18.test.ts` (5 unit & route tests covering remote attribution, idempotent repair, quota/pruner exclusion, `403` mutation guards, and Explore/Profile separation); updated `src/lib/demo-fallback.test.ts` to pass `scope: "all"` when asserting combined local + cache discovery.
+
+- **Pass 19 (Unified Are.na Hub, Enumerated URL Navigation & Instant 0ms Block Lightbox)**:
+  - **Unified Are.na Hub (`/bridge`) & Legacy Sync Removal**:
+    - `src/components/ArenaHubWorkspace.tsx` (**NEW**) & `src/app/bridge/page.tsx` — Unified `/bridge` into a 3-tab hub (`?tab=browse|sync|storage`, defaulting to `browse`, auto-selecting `browse` on `?q=`, redirecting `#discovery-cache` to `/bridge?tab=storage#discovery-cache`) with an unboxed single-row status strip + primary `Sync Now`, Browse & Mirror inspector (`?q=...&page=N`) + collapsible active/failed jobs drawer, Sync & Accounts (inline PAT, My Synced Channels, Followed Network Channels with Pause/Resume & Remove mirror, Repair attribution, conditional Conflicts, Archived Vault, compact 5-row Recent Sync Runs), and Quota & Cache (authored-only Auto-Pruner + Dry-Run modal + embedded `DiscoveryCacheSettingsPanel`).
+    - `src/components/DiscoveryCacheSettingsPanel.tsx` — Added `embedded?: boolean` prop for seamless Quota & Cache embedding.
+    - `src/app/settings/sync/page.tsx` — Replaced legacy workspace with a server-side `redirect("/bridge?tab=sync")` (`HTTP 307`).
+    - `src/components/SettingsWorkspace.tsx` — Removed legacy `"sync"` tab (`SettingsTab = "appearance" | "profile"`), synced tabs to `?tab=appearance|profile`.
+    - `src/components/TopBar.tsx` — Removed `/settings/sync` menu item, labeled `/bridge` as `Are.na` and `/settings` as `Settings`, and passed clicked blocks as `seedBlock` into `openBlockModal`.
+    - Updated all `/settings/sync` links across `ArenaConnectModal.tsx`, `ChannelHeader.tsx`, `DiscoveryFeedPanel.tsx`, `NotificationsWorkspace.tsx`, `SetupWorkspace.tsx`, `BlockCard.tsx`, and `src/app/api/arena/notifications/route.ts`.
+    - Deleted obsolete `src/components/BridgeWorkspace.tsx` and `src/components/SyncSettingsWorkspace.tsx`.
+  - **Followed-Channel Mirror Controls & Canonical Block Permalinks**:
+    - `src/app/api/sync/followed/[id]/route.ts` (**NEW**) — Authenticated same-origin `PATCH` (`{ paused: boolean }` toggling `bridgeSyncMode` between `"none"` and `"pull_mirror"`) and `DELETE` (dropping mirrored channel + orphan external `arena_bridged` blocks while preserving every block collected into the user's own channels; enforces `403` on own/non-mirrored channels).
+    - `src/app/api/blocks/[id]/route.ts` — Extended `GET` to resolve canonical `arena-<digits>` permalinks (local mirrored block -> `discoveryItems` -> live read-only `inspectArenaTarget` fallback).
+    - `src/lib/demo-store.ts` — Added `updateDemoFollowedChannelMirror`, `removeDemoFollowedChannelMirror`, and `arena-<id>` resolution in `getDemoBlockDetail`.
+  - **Instant (0ms) Block Lightbox & Client Preview Cache**:
+    - `src/lib/block-cache.ts` (**NEW**) — Bounded `detailCache` + `previewCache`, `seedBlockPreviews`, `resolveInstantBlockDetail`, `fetchAndCacheBlockDetail`, and `invalidateCachedBlockDetail`.
+    - `src/components/LightboxNavProvider.tsx` — Synchronous 0ms modal mount via `modalSession: { blockId, openedFromPath }` with `window.history.pushState`/`replaceState` + `popstate` URL sync (`/block/[id]`) and parallel `±1` neighbor prefetching.
+    - `src/components/BlockLightbox.tsx` — Instant frame-1 render from `resolveInstantBlockDetail` with background hydration, removed redundant `/api/bridge/inspect` call on open, and added structured `Block ID` metadata row with one-click **Copy link**.
+  - **Page-Enumerated URL Navigation (`?page=N`)**:
+    - `src/lib/pagination.ts` (**NEW**) & `src/components/PaginationBar.tsx` (**NEW**) — Deterministic pagination utilities (`DEFAULT_GRID_PAGE_SIZE = 24`, `parsePageParam`, `paginateItems`, `buildPageRange`, `buildUrlWithParams`, `buildCanonicalBlockId`, `parseArenaBlockPermalinkId`) and monochrome `← Prev 1 2 3 … Next →` bar with `Copy page link`.
+    - Wired URL-synced `?page=N`, tabs/filters, `seedBlockPreviews`, and canonical `/block/[id]` / `/block/arena-[id]` links across `HomeWorkspace.tsx`, `DiscoveryFeedPanel.tsx`, `ChannelWorkspace.tsx`, `ProfileWorkspace.tsx` (`src/app/[username]/page.tsx`), `SearchWorkspace.tsx`, `GroupsWorkspace.tsx` (`src/app/groups/page.tsx`), `GroupDetailWorkspace.tsx` (`src/app/groups/[slug]/page.tsx`), and `FollowingWorkspace.tsx` (`src/app/[username]/following/page.tsx`).
+  - **Tests**: Added `src/lib/pass19.test.ts` (10 unit & route tests covering pagination helpers, canonical block IDs, instant preview/detail cache, followed-channel pause/resume & remove preserving collected blocks, route auth/origin/permalink guards, and zero stale `/settings/sync` UI links).
+
 ---
 
 ## 2. Verified Routes & Exports
 
-- **Pages (live-checked HTTP 200 in preview)**: `/`, `/?mode=explore`, `/?mode=discovery`, `/[username]` (`/local`), `/[username]/[slug]` (`/local/brutalist-archival-grids`), `/block/[id]` (plus intercepting modal `@modal/(.)block/[id]`), `/bridge`, `/search`, `/groups`, `/notifications`, `/setup`, `/settings`, `/settings/sync`, `/tokens`
+- **Pages (live-checked in preview)**:
+  - HTTP `200`: `/`, `/?mode=explore`, `/?mode=discovery`, `/[username]` (`/local`), `/[username]/[slug]` (`/local/brutalist-archival-grids`), `/block/[id]` (plus `/block/arena-[id]` and intercepting modal `@modal/(.)block/[id]`), `/bridge`, `/bridge?tab=sync`, `/bridge?tab=storage`, `/search`, `/groups`, `/groups/[slug]`, `/notifications`, `/setup`, `/settings`, `/tokens`
+  - HTTP `307` redirect: `/settings/sync` -> `/bridge?tab=sync`
 - **APIs**:
-  - Core (live-checked HTTP 200 in demo preview): `/api/health`, `/api/auth/me`, `/api/feed`, `/api/feed/discovery`, `/api/sync/status`, `/api/profile`, `/api/users/[username]`, `/api/channels`, `/api/channels/[slug]`, `/api/blocks`, `/api/blocks/[id]`, `/api/connections`, `/api/comments`, `/api/media/[...key]`, `/api/search`, `/api/export/[slug]`
+  - Core (live-checked HTTP 200 in demo preview): `/api/health`, `/api/auth/me`, `/api/feed`, `/api/feed/discovery`, `/api/sync/status`, `/api/sync/quota`, `/api/profile`, `/api/users/[username]`, `/api/channels`, `/api/channels/[slug]`, `/api/blocks`, `/api/blocks/[id]` (including `arena-<id>`), `/api/connections`, `/api/comments`, `/api/media/[...key]`, `/api/search`, `/api/export/[slug]`
   - Auth & Preferences: `/api/auth/register`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/me`, `/api/auth/arena/pat`, `/api/auth/arena`, `/api/auth/arena/start`, `/api/auth/arena/callback`, `/api/auth/preferences`
   - Are.na Bridge, Mirror & Rate Limits: `/api/bridge/inspect`, `/api/bridge/connect`, `/api/bridge/sync`, `/api/bridge/push`, `/api/bridge/ratelimit`, `/api/arena/feed`, `/api/arena/following`, `/api/arena/groups`, `/api/arena/notifications`
-  - Discovery & Sync/Pruner: `/api/feed/discovery/load-more`, `/api/discovery/connect`, `/api/discovery/cache`, `/api/discovery/cache/clear`, `/api/sync/trigger`, `/api/sync/status`, `/api/sync/resolve`, `/api/sync/quota`, `/api/sync/prune/dry-run`, `/api/sync/prune/run`, `/api/sync/restore/[connectionId]`
+  - Discovery & Sync/Pruner: `/api/feed/discovery/load-more`, `/api/discovery/connect`, `/api/discovery/cache`, `/api/discovery/cache/clear`, `/api/sync/trigger`, `/api/sync/status`, `/api/sync/resolve`, `/api/sync/quota`, `/api/sync/repair-ownership`, `/api/sync/followed/[id]` (`PATCH`/`DELETE`), `/api/sync/prune/dry-run`, `/api/sync/prune/run`, `/api/sync/restore/[connectionId]`
 
 ---
 
-## 3. Exact Verification Outputs (Pass 17)
+## 3. Exact Verification Outputs (Pass 19)
 
 - **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
-- **Unit & Integration Tests (`bun test src/lib/*.test.ts`)**: **100 pass, 0 fail** across 12 files in `1301.00ms` (including 5 new Pass 17 tests in `src/lib/pass17.test.ts`).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **115 pass, 0 fail** across 14 files in `857ms` (including all 10 new Pass 19 tests in `src/lib/pass19.test.ts`).
 - **ESLint (`lint_applet` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
 - **Production Build (`compile_applet` / `node scripts/run-next-build.mjs`)**: `Build succeeded - the applet is compiled`.
-- **Live Headless Chromium Verification (`playwright-cli` on `http://127.0.0.1:3000`)**:
-  - **1440px (`1440x900`)**: `navText="loc.al Feed Explore Channels Profile"`, `overflowX=false`, `hasHorizScrollStrip=false`, `desktopHeaderVisible=true (55px)`, `mobileNavVisible=false`, `sectionCount=4`, `cardCount=17`, `cardWidth=315`, `stage=315x315`, `headerCentered="center"`.
-  - **900px (`900x800`)**: `overflowX=false`, `hasHorizScrollStrip=false`, `desktopHeaderVisible=true (55px)`, `mobileNavVisible=false`, `cardWidth=315`, `stage=315x315`, `headerCentered="center"`.
-  - **520px (`520x840`)**: `overflowX=false`, `hasHorizScrollStrip=false`, `desktopHeaderVisible=false`, `mobileNavVisible=true (55px, 5 slots)`, `cardWidth=315`, `stage=315x315`, `headerCentered="center"`.
-  - **375px (`375x812`)**: `overflowX=false`, `hasHorizScrollStrip=false`, `desktopHeaderVisible=false`, `mobileNavVisible=true (55px, 5 slots)`, `cardWidth=345`, `stage=345x345`, `headerCentered="center"`, `mobileMenuOpened=true`.
-  - **Interactive Checks**: Feed card click opened modal `BlockLightbox` (`lightboxOpened=true`); breadcrumb `Channels` and `Explore` switchers activated cleanly (`aria-current="page"`).
-  - **Console Errors**: `Errors: 0, Warnings: 0`.
+- **Live Preview Route Smoke Check (`http://127.0.0.1:3000`)**:
+  - `GET /settings/sync`: HTTP `307` -> `Location: /bridge?tab=sync`.
+  - `GET /bridge`, `/bridge?tab=sync`, `/bridge?tab=storage`, `/settings`, `/`, `/?mode=discovery`, `/local`, `/groups`: all HTTP `200`.
 
 ---
 
@@ -206,3 +246,33 @@
      powershell -ExecutionPolicy Bypass -File "D:\Jellyserve\loc.al\src\docker\update-jellyserve.ps1" -PullImage
      ```
 3. **Web Clipper Extension**: Load `D:\Jellyserve\loc.al\src\extension` (Chrome/Edge) or `D:\Jellyserve\loc.al\src\extension\manifest.json` (Waterfox/Firefox), set Server URL to `http://100.78.162.22:3080`, and paste `LOCAL_API_KEY` from `D:\Jellyserve\.env`.
+
+---
+
+## 5. Pass 20–21 Update — Continuous Autopilot, Zero Double-Sync, Pure Are.na Nav, Dedicated Offline View, Liquid Glass Motion & Per-Account Splash Toggle
+
+### Summary of Changes
+1. **Continuous Are.na Autopilot & Zero Double-Sync**:
+   - Added choosable sync/prune interval presets (`Off, 5m, 15m, 30m, 1h, 6h, 24h`), archive-first online auto-pruning, and opt-in auto-upload of newly created local channels (`src/lib/autopilot.ts`, `src/worker/index.ts`, `src/lib/sync-engine.ts`, `src/lib/arena-bridge-core.ts`, `src/app/api/auth/preferences/route.ts`).
+   - Added single-flight sync locks, unchanged-channel skip detection, and cache-first Hub inspect with explicit Refresh to eliminate duplicate Are.na sync runs (`src/lib/autopilot.test.ts`, `src/lib/sync-dedupe.test.ts`).
+2. **Pure Are.na Hybrid Navigation & Dedicated `/offline` View**:
+   - Removed the redundant top-level `Channels` tab from the Home breadcrumb (`loc.al / Feed · Explore · Profile`; legacy `?view=channels` / `?tab=channels` routes map cleanly to `Explore -> Channels`).
+   - Removed the left hamburger sidebar completely so desktop & mobile navigation stays strictly Are.na-style (`src/components/TopBar.tsx`, `src/components/VaultOverlayProvider.tsx`).
+   - Added direct `Sync Bridge` (`/bridge?tab=sync`) and `Offline` (`/offline`) links in the header, plus `Splash Screen`, `Sync Bridge`, `Offline View`, and `Pruned Files` (with live count) in the Profile Menu and Offline View header.
+   - Built dedicated zero-API `/offline` local replication workspace (`src/app/offline/page.tsx`, `src/components/OfflineVaultWorkspace.tsx`) with `All`, `Channels`, `Blocks`, and `Pruned Files` tabs plus one-click Restore to Are.na.
+3. **Crisp Apple Liquid Glass & Snappy iOS Spring Motion (`motion`)**:
+   - Added `motion` (`motion/react`), root `MotionShell` (`<MotionConfig reducedMotion="user">`), theme-aware Liquid Glass surfaces across all 4 `@aredotna/tokens` palettes (`src/app/globals.css`), and snappy iOS spring presets (`src/lib/motion.ts`) across the splash screen, popovers, modals, tabs, and `BlockLightbox` directional `←`/`→` slides.
+4. **Per-Account Home Splash Screen Toggle (`showLandingSplash`, default `true`)**:
+   - Added `show_landing_splash` column (`default true`) in `src/db/schema.ts` and idempotent migration in `src/db/migrate.ts`, wired through `src/lib/types.ts`, `src/lib/auth.ts`, `src/app/api/auth/login/route.ts`, `src/app/api/auth/preferences/route.ts`, `src/components/AuthProvider.tsx`, and `src/lib/demo-store.ts`.
+   - Placed the iOS spring toggle both inside the Liquid Glass splash screen footer (`src/components/VaultOverlayProvider.tsx`) and in Account Settings -> Appearance (`src/components/SettingsWorkspace.tsx`), with automatic browser `localStorage` fallback for unauthenticated guests.
+
+### Verified Routes & Exports
+- **New/Updated Pages**: `/offline`, `/offline?view=channels`, `/offline?view=blocks`, `/offline?view=pruned`, `/bridge?tab=sync`, `/settings`, `/`
+- **Updated API**: `GET`/`PATCH /api/auth/preferences` (strict boolean validation on `showLandingSplash`, same-origin check, server-side session enforcement)
+- **New Helpers**: `src/lib/motion.ts`, `src/lib/vault-navigation.ts` (`shouldAutoOpenLandingSplash`, `normalizeOfflineView`, `resolveHomeNavigationFromQuery`, `summarizeSyncBridgeStatus`)
+
+### Exact Verification Outputs (Pass 21)
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **136 pass, 0 fail** across 18 files in `1.88s` (including `vault-navigation.test.ts`, `autopilot.test.ts`, and `sync-dedupe.test.ts`).
+- **Production Build (`compile_applet`)**: `Build succeeded - the applet is compiled`.
+- **ESLint (`lint_applet` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Unresolved Items**: None.

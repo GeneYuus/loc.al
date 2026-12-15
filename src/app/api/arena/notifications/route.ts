@@ -47,7 +47,7 @@ export async function GET(request: NextRequest) {
               : `Synced ${run.channelsSynced} channels · ${run.blocksPulled} blocks`,
           detail: run.errorSummary || "Completed Are.na pull sync into preview archive.",
           createdAt: run.finishedAt ?? run.startedAt,
-          href: "/settings/sync",
+          href: "/bridge?tab=sync",
         }));
 
       const client = await createArenaV3ClientForUser(null);
@@ -149,7 +149,7 @@ export async function GET(request: NextRequest) {
           "Pull sync and browsing work normally. Upgrade to a Write token to push local edits or enable auto-pruning.",
         createdAt:
           session.arenaConnection?.lastVerifiedAt ?? new Date().toISOString(),
-        href: "/settings/sync",
+        href: "/bridge?tab=sync",
       });
     }
 
@@ -190,7 +190,7 @@ export async function GET(request: NextRequest) {
             run.errorSummary?.trim() ||
             "A scheduled or manual sync run encountered an error.",
           createdAt: finished,
-          href: "/settings/sync",
+          href: "/bridge?tab=sync",
         });
       } else if (run.status === "completed") {
         systemNotifications.push({
@@ -200,7 +200,7 @@ export async function GET(request: NextRequest) {
           title: `Sync completed (${run.direction})`,
           detail: `${run.channelsSynced} ch · ${run.blocksPulled} pulled · ${run.blocksPushed} pushed · ${run.mediaArchived} media verified`,
           createdAt: finished,
-          href: "/settings/sync",
+          href: "/bridge?tab=sync",
         });
       }
     }
@@ -215,7 +215,7 @@ export async function GET(request: NextRequest) {
           : `Archived block locally & freed online slot`,
         detail: `${entry.blockTitle || "Untitled block"} in ${entry.channelTitle} (${entry.onlineCountBefore} → ${entry.onlineCountAfter} online)`,
         createdAt: (entry.restoredAt ?? entry.prunedAt).toISOString(),
-        href: "/settings/sync",
+        href: "/bridge?tab=storage",
       });
     }
 

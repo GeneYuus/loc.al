@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db";
 import { blocks, channels, connections, users } from "@/db/schema";
 import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
 import { extractRemoteChannelsFromSnapshot } from "@/lib/arena-bridge-parser";
 import {
+  computeBlockOwnershipAndCapabilities,
   getOptionalSession,
   visibleBlockSql,
   visibleChannelSql,
@@ -55,18 +56,31 @@ export async function GET(
         ) {
           return false;
         }
-        if (origin === "arena_bridged") return false;
+        if (origin === "local" && ch.arenaChannelId !== null) return false;
+        if (origin === "arena_bridged" && ch.arenaChannelId === null) {
+          return false;
+        }
         return true;
       });
-      const blocksFiltered =
-        origin === "arena_bridged" ? [] : demoProfile.blocks;
+      const filterBlocksByOrigin = (items: BlockSummary[]) => {
+        if (origin === "local" || origin === "arena_bridged") {
+          return items.filter((b) => b.origin === origin);
+        }
+        return items;
+      };
+      const blocksFiltered = filterBlocksByOrigin(demoProfile.blocks);
+      const collectedFiltered = filterBlocksByOrigin(
+        demoProfile.collectedBlocks ?? []
+      );
       return NextResponse.json({
         ...demoProfile,
         channels: channelsFiltered,
         blocks: blocksFiltered,
+        collectedBlocks: collectedFiltered,
         counts: {
           channels: channelsFiltered.length,
           blocks: blocksFiltered.length,
+          collectedBlocks: collectedFiltered.length,
         },
       } satisfies ProfileResponse);
     }
@@ -179,6 +193,7 @@ export async function GET(
       ownerId: row.channel.ownerId,
       ownerUsername: user.username,
       ownerFullName: user.fullName,
+      isOwnChannel: viewerId !== null && row.channel.ownerId === viewerId,
       slug: row.channel.slug,
       title: row.channel.title,
       descriptionMd: row.channel.descriptionMd,
@@ -195,9 +210,10 @@ export async function GET(
       previewBlocks: previewsByChannel.get(row.channel.id) ?? [],
     }));
 
-    // 2. User's Blocks
+    // 2. User's Authored Blocks (strictly blocks authored by user.id, excluding Channel link blocks)
     const blockConditions: SQL[] = [
       eq(blocks.authorId, user.id),
+      ne(blocks.type, "Channel"),
       visibleBlockSql(viewerId),
     ];
     if (origin === "local" || origin === "arena_bridged") {
@@ -259,39 +275,133 @@ export async function GET(
       }
     }
 
-    const hydratedBlocks: BlockSummary[] = blockRows.map((row) => ({
-      id: row.block.id,
-      authorId: row.block.authorId,
-      authorUsername: user.username,
-      authorFullName: user.fullName,
-      type: row.block.type,
-      origin: row.block.origin,
-      title: row.block.title,
-      descriptionMd: row.block.descriptionMd,
-      contentMd: row.block.contentMd,
-      sourceUrl: row.block.sourceUrl,
-      embedHtml: row.block.embedHtml,
-      altText: row.block.altText,
-      localFilePath: row.block.localFilePath,
-      thumbFilePath: row.block.thumbFilePath,
-      mimeType: row.block.mimeType,
-      fileSizeBytes: row.block.fileSizeBytes,
-      width: row.block.width,
-      height: row.block.height,
-      linkedChannelId: row.block.linkedChannelId,
-      linkedChannel: row.block.linkedChannelId
-        ? (linkedMap.get(row.block.linkedChannelId) ?? null)
-        : null,
-      arenaBlockId: row.block.arenaBlockId,
-      arenaSourceUrl: row.block.arenaSourceUrl,
-      remoteChannels: extractRemoteChannelsFromSnapshot(
-        row.block.arenaSnapshotJson
-      ),
-      createdAt: row.block.createdAt.toISOString(),
-      updatedAt: row.block.updatedAt.toISOString(),
-      connectionCount: Number(row.connectionCount ?? 0),
-      commentCount: Number(row.commentCount ?? 0),
-    }));
+    const hydratedBlocks: BlockSummary[] = blockRows.map((row) => {
+      const caps = computeBlockOwnershipAndCapabilities({
+        authorId: row.block.authorId,
+        origin: row.block.origin,
+        arenaBlockId: row.block.arenaBlockId,
+        blockType: row.block.type,
+        viewerId,
+      });
+      return {
+        id: row.block.id,
+        authorId: row.block.authorId,
+        authorUsername: user.username,
+        authorFullName: user.fullName,
+        type: row.block.type,
+        origin: row.block.origin,
+        title: row.block.title,
+        descriptionMd: row.block.descriptionMd,
+        contentMd: row.block.contentMd,
+        sourceUrl: row.block.sourceUrl,
+        embedHtml: row.block.embedHtml,
+        altText: row.block.altText,
+        localFilePath: row.block.localFilePath,
+        thumbFilePath: row.block.thumbFilePath,
+        mimeType: row.block.mimeType,
+        fileSizeBytes: row.block.fileSizeBytes,
+        width: row.block.width,
+        height: row.block.height,
+        linkedChannelId: row.block.linkedChannelId,
+        linkedChannel: row.block.linkedChannelId
+          ? (linkedMap.get(row.block.linkedChannelId) ?? null)
+          : null,
+        arenaBlockId: row.block.arenaBlockId,
+        arenaSourceUrl: row.block.arenaSourceUrl,
+        remoteChannels: extractRemoteChannelsFromSnapshot(
+          row.block.arenaSnapshotJson
+        ),
+        createdAt: row.block.createdAt.toISOString(),
+        updatedAt: row.block.updatedAt.toISOString(),
+        connectionCount: Number(row.connectionCount ?? 0),
+        commentCount: Number(row.commentCount ?? 0),
+        ownership: caps.ownership,
+        canEdit: caps.canEdit,
+        canDelete: caps.canDelete,
+        canShield: caps.canShield,
+        canPushToArena: caps.canPushToArena,
+      };
+    });
+
+    // 3. Collected Blocks (distinct visible blocks authored by OTHER users connected into user.id's visible channels)
+    const collectedConditions: SQL[] = [
+      eq(channels.ownerId, user.id),
+      visibleChannelSql(viewerId),
+      ne(blocks.authorId, user.id),
+      ne(blocks.type, "Channel"),
+      visibleBlockSql(viewerId),
+    ];
+    if (origin === "local" || origin === "arena_bridged") {
+      collectedConditions.push(eq(blocks.origin, origin));
+    }
+
+    const collectedRows = await db
+      .select({
+        block: blocks,
+        authorUsername: users.username,
+        authorFullName: users.fullName,
+        connectedAt: connections.connectedAt,
+        connectionCount: connCountExpr,
+        commentCount: sql<number>`coalesce((select count(*)::int from comments cm where cm.block_id = ${blocks.id}), 0)`,
+      })
+      .from(connections)
+      .innerJoin(channels, eq(connections.channelId, channels.id))
+      .innerJoin(blocks, eq(connections.blockId, blocks.id))
+      .innerJoin(users, eq(blocks.authorId, users.id))
+      .where(and(...collectedConditions))
+      .orderBy(desc(connections.connectedAt))
+      .limit(180);
+
+    const seenCollectedIds = new Set<string>();
+    const hydratedCollectedBlocks: BlockSummary[] = [];
+    for (const row of collectedRows) {
+      if (seenCollectedIds.has(row.block.id)) continue;
+      seenCollectedIds.add(row.block.id);
+      const caps = computeBlockOwnershipAndCapabilities({
+        authorId: row.block.authorId,
+        origin: row.block.origin,
+        arenaBlockId: row.block.arenaBlockId,
+        blockType: row.block.type,
+        viewerId,
+      });
+      hydratedCollectedBlocks.push({
+        id: row.block.id,
+        authorId: row.block.authorId,
+        authorUsername: row.authorUsername,
+        authorFullName: row.authorFullName,
+        type: row.block.type,
+        origin: row.block.origin,
+        title: row.block.title,
+        descriptionMd: row.block.descriptionMd,
+        contentMd: row.block.contentMd,
+        sourceUrl: row.block.sourceUrl,
+        embedHtml: row.block.embedHtml,
+        altText: row.block.altText,
+        localFilePath: row.block.localFilePath,
+        thumbFilePath: row.block.thumbFilePath,
+        mimeType: row.block.mimeType,
+        fileSizeBytes: row.block.fileSizeBytes,
+        width: row.block.width,
+        height: row.block.height,
+        linkedChannelId: row.block.linkedChannelId,
+        linkedChannel: null,
+        arenaBlockId: row.block.arenaBlockId,
+        arenaSourceUrl: row.block.arenaSourceUrl,
+        remoteChannels: extractRemoteChannelsFromSnapshot(
+          row.block.arenaSnapshotJson
+        ),
+        createdAt: row.block.createdAt.toISOString(),
+        updatedAt: row.block.updatedAt.toISOString(),
+        connectionCount: Number(row.connectionCount ?? 0),
+        commentCount: Number(row.commentCount ?? 0),
+        ownership: caps.ownership,
+        canEdit: caps.canEdit,
+        canDelete: caps.canDelete,
+        canShield: caps.canShield,
+        canPushToArena: caps.canPushToArena,
+      });
+      if (hydratedCollectedBlocks.length >= 96) break;
+    }
 
     const payload: ProfileResponse = {
       user: {
@@ -304,9 +414,11 @@ export async function GET(
       },
       channels: hydratedChannels,
       blocks: hydratedBlocks,
+      collectedBlocks: hydratedCollectedBlocks,
       counts: {
         channels: hydratedChannels.length,
         blocks: hydratedBlocks.length,
+        collectedBlocks: hydratedCollectedBlocks.length,
       },
     };
 

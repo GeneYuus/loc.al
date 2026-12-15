@@ -530,10 +530,10 @@ export function NotificationsWorkspace() {
                         Local Sync &amp; Archive Events
                       </h2>
                       <Link
-                        href="/settings/sync"
+                        href="/bridge?tab=sync"
                         className="text-xs text-arena-fg-muted hover:text-arena-fg hover:underline"
                       >
-                        Open Sync Dashboard
+                        Open Are.na Hub
                       </Link>
                     </div>
 

@@ -170,12 +170,65 @@ export function canEditOwnedResource(
   return actor.id === ownerId || actor.role === "admin";
 }
 
+/**
+ * Strict ownership check used for Pass 18 block and channel mutation endpoints:
+ * ONLY the actual owner/author may edit or delete a block or channel (external
+ * Are.na users' blocks and mirrored channels are strictly read-only even for admins).
+ */
+export function canMutateOwnedResource(
+  ownerId: string,
+  actor: { id: string }
+): boolean {
+  return actor.id === ownerId;
+}
+
 export function canConnectToChannel(
-  channel: { visibility: string; ownerId: string },
+  channel: { visibility: string; ownerId: string; arenaChannelId?: number | null },
   actor: { id: string; role: string }
 ): boolean {
-  if (actor.id === channel.ownerId || actor.role === "admin") {
+  if (actor.id === channel.ownerId) {
+    return true;
+  }
+  // External mirrored Are.na channels owned by remote users are read-only locally
+  if (channel.arenaChannelId) {
+    return false;
+  }
+  if (actor.role === "admin") {
     return true;
   }
   return channel.visibility === "open";
 }
+
+export interface BlockCapabilityFlags {
+  ownership: "mine" | "external_arena" | "other_local_user";
+  canEdit: boolean;
+  canDelete: boolean;
+  canShield: boolean;
+  canPushToArena: boolean;
+}
+
+export function computeBlockOwnershipAndCapabilities(params: {
+  authorId: string;
+  origin: "local" | "arena_bridged";
+  arenaBlockId?: number | null;
+  blockType: string;
+  viewerId: string | null;
+}): BlockCapabilityFlags {
+  const isMine = Boolean(params.viewerId && params.authorId === params.viewerId);
+  const ownership: BlockCapabilityFlags["ownership"] = isMine
+    ? "mine"
+    : params.origin === "arena_bridged" || Boolean(params.arenaBlockId)
+      ? "external_arena"
+      : "other_local_user";
+
+  const isMutableBlock = isMine && params.blockType !== "Channel";
+
+  return {
+    ownership,
+    canEdit: isMine,
+    canDelete: isMine,
+    canShield: isMutableBlock,
+    canPushToArena: isMutableBlock,
+  };
+}
+

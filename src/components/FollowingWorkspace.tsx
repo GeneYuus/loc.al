@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
   ArrowRight,
@@ -11,7 +12,9 @@ import {
 } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
+import { PaginationBar } from "@/components/PaginationBar";
 import { TopBar } from "@/components/TopBar";
+import { buildUrlWithParams, parsePageParam } from "@/lib/pagination";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   ArenaFollowingResponse,
@@ -47,6 +50,8 @@ export interface FollowingWorkspaceProps {
 }
 
 export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const {
     authenticated,
     user: authUser,
@@ -55,12 +60,29 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
     loading: authLoading,
   } = useAuth();
 
-  const [filter, setFilter] = useState<FollowingFilter>("all");
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(false);
+  const rawType = searchParams.get("type");
+  const filter: FollowingFilter =
+    rawType === "User" || rawType === "Channel" || rawType === "Group"
+      ? rawType
+      : "all";
+  const currentPage = parsePageParam(searchParams.get("page"));
+
+  const buildFollowingHref = useCallback(
+    (overrides: { type?: FollowingFilter; page?: number }) => {
+      const nextType = overrides.type ?? filter;
+      const nextPage = overrides.page ?? currentPage;
+      return buildUrlWithParams(`/${encodeURIComponent(username)}/following`, {
+        type: nextType !== "all" ? nextType : undefined,
+        page: nextPage > 1 ? String(nextPage) : undefined,
+      });
+    },
+    [currentPage, filter, username]
+  );
+
+  const [totalPages, setTotalPages] = useState(1);
+  const [totalItems, setTotalItems] = useState(0);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
-  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
@@ -80,16 +102,16 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
       authUser.username.toLowerCase() === username.toLowerCase()
   );
 
-  const requestKey = `${username}|${filter}|${isOwnLocalProfile}|${arenaConnected}|${reloadTick}`;
+  const requestKey = `${username}|${filter}|${currentPage}|${isOwnLocalProfile}|${arenaConnected}|${reloadTick}`;
   const loading = authLoading || loadedKey !== requestKey;
 
   useEffect(() => {
     if (authLoading) return;
     let cancelled = false;
-    const currentKey = `${username}|${filter}|${isOwnLocalProfile}|${arenaConnected}|${reloadTick}`;
+    const currentKey = `${username}|${filter}|${currentPage}|${isOwnLocalProfile}|${arenaConnected}|${reloadTick}`;
 
     const params = new URLSearchParams({
-      page: "1",
+      page: String(currentPage),
       per: "24",
     });
     if (filter !== "all") {
@@ -114,11 +136,24 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
         setError(null);
         setTargetArenaUsername(data.targetArenaUsername ?? null);
         setNotice(data.notice ?? null);
-        setPage(data.meta?.page ?? 1);
-        setHasMore(Boolean(data.meta?.hasMorePages));
-        setUsers(data.users ?? []);
-        setChannels(data.channels ?? []);
-        setGroups(data.groups ?? []);
+        const nextUsers = data.users ?? [];
+        const nextChannels = data.channels ?? [];
+        const nextGroups = data.groups ?? [];
+        const hasNext = Boolean(data.meta?.hasMorePages);
+        const per = Math.max(1, data.meta?.per ?? 24);
+        const metaPages = data.meta?.totalCount
+          ? Math.ceil(data.meta.totalCount / per)
+          : 1;
+        setTotalPages(
+          Math.max(metaPages, hasNext ? currentPage + 1 : currentPage)
+        );
+        setTotalItems(
+          data.meta?.totalCount ??
+            nextUsers.length + nextChannels.length + nextGroups.length
+        );
+        setUsers(nextUsers);
+        setChannels(nextChannels);
+        setGroups(nextGroups);
       })
       .catch(() => {
         if (!cancelled) {
@@ -134,65 +169,15 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
     return () => {
       cancelled = true;
     };
-  }, [authLoading, filter, isOwnLocalProfile, arenaConnected, username, reloadTick]);
-
-  const handleLoadMore = async () => {
-    if (loading || loadingMore || !hasMore) return;
-    setLoadingMore(true);
-    setError(null);
-    const targetPage = page + 1;
-    try {
-      const params = new URLSearchParams({
-        page: String(targetPage),
-        per: "24",
-      });
-      if (filter !== "all") {
-        params.set("type", filter);
-      }
-      if (!isOwnLocalProfile || !arenaConnected) {
-        params.set("username", username);
-      }
-      const res = await fetch(`/api/arena/following?${params.toString()}`, {
-        cache: "no-store",
-      });
-      const data = (await res.json()) as ArenaFollowingResponse & {
-        error?: string;
-      };
-      if (!res.ok) {
-        setError(data.error ?? "Unable to load Are.na following list.");
-        return;
-      }
-      setTargetArenaUsername(data.targetArenaUsername ?? null);
-      setNotice(data.notice ?? null);
-      setPage(data.meta?.page ?? targetPage);
-      setHasMore(Boolean(data.meta?.hasMorePages));
-      setUsers((prev) => {
-        const seen = new Set(prev.map((u) => u.arenaUserId));
-        return [
-          ...prev,
-          ...(data.users ?? []).filter((u) => !seen.has(u.arenaUserId)),
-        ];
-      });
-      setChannels((prev) => {
-        const seen = new Set(prev.map((c) => c.arenaChannelId));
-        return [
-          ...prev,
-          ...(data.channels ?? []).filter((c) => !seen.has(c.arenaChannelId)),
-        ];
-      });
-      setGroups((prev) => {
-        const seen = new Set(prev.map((g) => g.id));
-        return [
-          ...prev,
-          ...(data.groups ?? []).filter((g) => !seen.has(g.id)),
-        ];
-      });
-    } catch {
-      setError("Unable to reach /api/arena/following.");
-    } finally {
-      setLoadingMore(false);
-    }
-  };
+  }, [
+    authLoading,
+    filter,
+    currentPage,
+    isOwnLocalProfile,
+    arenaConnected,
+    username,
+    reloadTick,
+  ]);
 
   const handleMirrorChannel = async (channel: BridgeRemoteChannelPreview) => {
     if (!authenticated) {
@@ -279,7 +264,12 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
                   type="button"
                   role="tab"
                   aria-selected={filter === tab.id}
-                  onClick={() => setFilter(tab.id)}
+                  onClick={() =>
+                    router.push(
+                      buildFollowingHref({ type: tab.id, page: 1 }),
+                      { scroll: false }
+                    )
+                  }
                   className={cn(
                     "cursor-pointer whitespace-nowrap rounded-[2px] px-2.5 py-1 text-xs font-medium transition-colors",
                     filter === tab.id
@@ -559,17 +549,17 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
               </section>
             )}
 
-            {hasMore && (
-              <div className="text-center">
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={() => void handleLoadMore()}
-                  className="cursor-pointer rounded-[3px] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
-                >
-                  {loading ? "Loading..." : "Load more"}
-                </button>
-              </div>
+            {totalPages > 1 && (
+              <PaginationBar
+                page={currentPage}
+                totalPages={totalPages}
+                totalItems={totalItems}
+                itemLabel="items"
+                onPageChange={(page) =>
+                  router.push(buildFollowingHref({ page }), { scroll: false })
+                }
+                getPageHref={(page) => buildFollowingHref({ page })}
+              />
             )}
           </div>
         )}

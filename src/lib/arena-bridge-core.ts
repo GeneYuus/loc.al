@@ -10,7 +10,7 @@ import {
   type Channel as ArenaChannel,
   type User as ArenaUser,
 } from "@aredotna/sdk";
-import { eq, sql } from "drizzle-orm";
+import { asc, eq, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { ensureDefaultLocalOwner } from "@/db/migrate";
 import { blocks, channels, connections, users } from "@/db/schema";
@@ -35,8 +35,18 @@ import {
   DEFAULT_INTERACTIVE_PER,
   type ArenaV3Client,
 } from "@/lib/arena-v3-client";
+import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { sanitizeEmbedHtml, ssrfSafeFetch } from "@/lib/scraper";
-import { readMediaFile, storeMediaBuffer } from "@/lib/storage";
+import {
+  readMediaFile,
+  storeMediaBuffer,
+  verifyMediaFileSha256,
+} from "@/lib/storage";
+import {
+  isBlockSyncUpToDate,
+  isChannelSyncUpToDate,
+  parseIsoTimestampMs,
+} from "@/lib/sync-dedupe";
 import type {
   ArenaRemoteUserProfile,
   BridgeInspectResponse,
@@ -176,6 +186,8 @@ export function normalizeRemoteChannel(
     visibility: mapArenaVisibility(channel.visibility),
     ownerName: getChannelOwnerName(channel),
     ownerSlug,
+    ownerArenaUserId:
+      typeof channel.owner?.id === "number" ? channel.owner.id : null,
     blockCount: channel.counts?.blocks ?? 0,
     totalContents: channel.counts?.contents ?? 0,
     arenaUrl: buildArenaChannelUrl(channel.slug, ownerSlug),
@@ -284,6 +296,7 @@ export function normalizeRemoteBlock(
     embedHtml,
     authorName: block.user?.name || block.user?.slug || "Are.na",
     authorSlug: block.user?.slug || "arena",
+    arenaAuthorId: typeof block.user?.id === "number" ? block.user.id : null,
     arenaUrl: buildArenaBlockUrl(block.id),
     state: block.state,
     position: block.connection?.position ?? null,
@@ -440,19 +453,297 @@ async function inspectUserBySlug(
   };
 }
 
+async function inspectLocalVaultTarget(params: {
+  parsed: ReturnType<typeof parseArenaInput>;
+  page: number;
+  per: number;
+  actorUserId: string | null;
+  writeEnabled: boolean;
+}): Promise<BridgeInspectResponse | null> {
+  const { parsed, page, per, actorUserId, writeEnabled } = params;
+  if (
+    parsed.kind !== "block" &&
+    parsed.kind !== "channel" &&
+    parsed.kind !== "numeric"
+  ) {
+    return null;
+  }
+
+  if (isDemoModeEnabled()) {
+    const { inspectDemoLocalArenaTarget } = await import("@/lib/demo-store");
+    return inspectDemoLocalArenaTarget({
+      kind: parsed.kind,
+      slug: parsed.kind === "channel" ? parsed.slug : undefined,
+      id:
+        parsed.kind === "block"
+          ? parsed.blockId
+          : parsed.kind === "numeric"
+            ? parsed.id
+            : undefined,
+      query: parsed.raw,
+      page,
+      per,
+      writeEnabled,
+    });
+  }
+
+  const canSeeChannel = (ch: {
+    visibility: string;
+    ownerId: string;
+  }): boolean =>
+    ch.visibility !== "private" ||
+    (actorUserId !== null && ch.ownerId === actorUserId);
+
+  const toPreviewFromRow = (row: {
+    block: typeof blocks.$inferSelect;
+    authorUsername: string;
+    authorFullName: string | null;
+    authorArenaUserId: number | null;
+    position?: number | null;
+    isPinned?: boolean;
+  }): BridgeRemoteBlockPreview => {
+    const b = row.block;
+    const arenaId = b.arenaBlockId ?? 0;
+    const blockType = b.type === "Channel" ? "Link" : b.type;
+    return {
+      arenaBlockId: arenaId,
+      type: blockType,
+      rawArenaType: blockType,
+      title: b.title,
+      descriptionMd: b.descriptionMd,
+      contentMd: b.contentMd,
+      sourceUrl: b.sourceUrl,
+      thumbnailUrl: b.thumbFilePath || b.localFilePath,
+      previewImageUrl: b.localFilePath || b.thumbFilePath,
+      attachmentFilename:
+        b.type === "Attachment" ? b.title || b.localFilePath : null,
+      attachmentContentType: b.mimeType,
+      attachmentFileSize: b.fileSizeBytes,
+      embedHtml: b.embedHtml,
+      authorName: row.authorFullName || row.authorUsername,
+      authorSlug: row.authorUsername,
+      arenaAuthorId: row.authorArenaUserId,
+      arenaUrl: b.arenaSourceUrl || buildArenaBlockUrl(arenaId),
+      state: "Available",
+      position: row.position ?? null,
+      pinned: Boolean(row.isPinned),
+      updatedAt: b.updatedAt.toISOString(),
+    };
+  };
+
+  const matchBlock = async (
+    arenaId: number
+  ): Promise<BridgeInspectResponse | null> => {
+    const [row] = await db
+      .select({
+        block: blocks,
+        authorUsername: users.username,
+        authorFullName: users.fullName,
+        authorArenaUserId: users.arenaUserId,
+      })
+      .from(blocks)
+      .innerJoin(users, eq(blocks.authorId, users.id))
+      .where(eq(blocks.arenaBlockId, arenaId))
+      .limit(1);
+
+    if (!row) return null;
+
+    const connRows = await db
+      .select({
+        channelId: channels.id,
+        ownerId: channels.ownerId,
+        visibility: channels.visibility,
+        arenaChannelId: channels.arenaChannelId,
+        arenaSlug: channels.arenaSlug,
+        slug: channels.slug,
+        title: channels.title,
+        ownerUsername: users.username,
+        ownerFullName: users.fullName,
+      })
+      .from(connections)
+      .innerJoin(channels, eq(connections.channelId, channels.id))
+      .innerJoin(users, eq(channels.ownerId, users.id))
+      .where(eq(connections.blockId, row.block.id));
+
+    const visibleConns = connRows.filter((c) => canSeeChannel(c));
+    // Never leak a block that only exists inside another user's private channel
+    if (
+      connRows.length > 0 &&
+      visibleConns.length === 0 &&
+      row.block.authorId !== actorUserId
+    ) {
+      return null;
+    }
+
+    const remoteConnections: RemoteArenaChannelRef[] = visibleConns
+      .filter((c) => typeof c.arenaChannelId === "number")
+      .map((c) => ({
+        id: c.arenaChannelId!,
+        slug: c.arenaSlug || c.slug,
+        title: c.title,
+        visibility: c.visibility,
+        ownerUsername: c.ownerUsername,
+        url: buildArenaChannelUrl(c.ownerUsername, c.arenaSlug || c.slug),
+      }));
+
+    return {
+      kind: "block",
+      query: parsed.raw,
+      writeEnabled,
+      servedFromLocalCache: true,
+      localLastSyncedAt: row.block.updatedAt.toISOString(),
+      channel: null,
+      blocks: [toPreviewFromRow(row)],
+      channels: [],
+      remoteConnections,
+    };
+  };
+
+  const matchChannel = async (
+    slugOrId: string | number
+  ): Promise<BridgeInspectResponse | null> => {
+    const condition =
+      typeof slugOrId === "number"
+        ? eq(channels.arenaChannelId, slugOrId)
+        : or(eq(channels.arenaSlug, slugOrId), eq(channels.slug, slugOrId));
+
+    const [chRow] = await db
+      .select({
+        channel: channels,
+        ownerUsername: users.username,
+        ownerFullName: users.fullName,
+        ownerArenaUserId: users.arenaUserId,
+      })
+      .from(channels)
+      .innerJoin(users, eq(channels.ownerId, users.id))
+      .where(condition)
+      .limit(1);
+
+    if (
+      !chRow ||
+      typeof chRow.channel.arenaChannelId !== "number" ||
+      !chRow.channel.lastSyncedAt ||
+      !canSeeChannel(chRow.channel)
+    ) {
+      return null;
+    }
+
+    const [countRow] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(connections)
+      .innerJoin(blocks, eq(connections.blockId, blocks.id))
+      .where(eq(connections.channelId, chRow.channel.id));
+
+    const totalCount = Number(countRow?.count ?? 0);
+    const offset = (page - 1) * per;
+
+    const itemRows = await db
+      .select({
+        block: blocks,
+        authorUsername: users.username,
+        authorFullName: users.fullName,
+        authorArenaUserId: users.arenaUserId,
+        position: connections.position,
+        isPinned: connections.isPinned,
+      })
+      .from(connections)
+      .innerJoin(blocks, eq(connections.blockId, blocks.id))
+      .innerJoin(users, eq(blocks.authorId, users.id))
+      .where(eq(connections.channelId, chRow.channel.id))
+      .orderBy(asc(connections.position))
+      .limit(per)
+      .offset(offset);
+
+    const slug = chRow.channel.arenaSlug || chRow.channel.slug;
+    const preview: BridgeRemoteChannelPreview = {
+      arenaChannelId: chRow.channel.arenaChannelId,
+      slug,
+      title: chRow.channel.title,
+      descriptionMd: chRow.channel.descriptionMd,
+      visibility: chRow.channel.visibility,
+      ownerName: chRow.ownerFullName || chRow.ownerUsername,
+      ownerSlug: chRow.ownerUsername,
+      ownerArenaUserId: chRow.ownerArenaUserId,
+      blockCount: totalCount,
+      totalContents: totalCount,
+      arenaUrl: buildArenaChannelUrl(chRow.ownerUsername, slug),
+      updatedAt: chRow.channel.updatedAt.toISOString(),
+    };
+
+    return {
+      kind: "channel",
+      query: parsed.raw,
+      writeEnabled,
+      servedFromLocalCache: true,
+      localLastSyncedAt: chRow.channel.lastSyncedAt.toISOString(),
+      channel: preview,
+      blocks: itemRows
+        .filter((r) => typeof r.block.arenaBlockId === "number")
+        .map((r) => toPreviewFromRow(r)),
+      channels: [],
+      meta: {
+        page,
+        per,
+        totalCount,
+        hasMorePages: offset + per < totalCount,
+      },
+    };
+  };
+
+  if (parsed.kind === "block") {
+    return matchBlock(parsed.blockId);
+  }
+  if (parsed.kind === "channel") {
+    return matchChannel(parsed.slug);
+  }
+  if (parsed.kind === "numeric") {
+    return (await matchBlock(parsed.id)) ?? (await matchChannel(parsed.id));
+  }
+  return null;
+}
+
 /**
  * Inspects any Are.na channel URL, block URL, user URL/@handle, slug, bare numeric ID, or search query
  * via Pass 9's `ArenaV3Client` (dual-bucket limiter + ETag/Cache-Control cache + User-Agent).
- * Handles HTTP 403 on `/v3/search` (Premium-gated) cleanly.
+ * Serves already-synced channels and blocks directly from the local vault with zero Are.na API calls
+ * unless `refresh: true` is explicitly requested.
  */
 export async function inspectArenaTarget(
   rawInput: string,
-  options?: { page?: number; per?: number; actorUserId?: string | null }
+  options?: {
+    page?: number;
+    per?: number;
+    actorUserId?: string | null;
+    refresh?: boolean;
+    clientOverride?: ArenaV3Client;
+  }
 ): Promise<BridgeInspectResponse> {
   const page = Math.max(1, Math.min(options?.page ?? 1, 100));
   const per = Math.max(1, Math.min(options?.per ?? DEFAULT_INTERACTIVE_PER, 50));
   const parsed = parseArenaInput(rawInput);
-  const client = await createArenaV3ClientForUser(options?.actorUserId ?? null);
+
+  if (!options?.refresh) {
+    const resolvedToken = options?.clientOverride
+      ? { token: "override", scope: options.clientOverride.writeEnabled ? "write" : "read" }
+      : await resolveArenaTokenForUser(options?.actorUserId ?? null);
+    const localWriteEnabled = Boolean(
+      resolvedToken.token && resolvedToken.scope === "write"
+    );
+    const localHit = await inspectLocalVaultTarget({
+      parsed,
+      page,
+      per,
+      actorUserId: options?.actorUserId ?? null,
+      writeEnabled: localWriteEnabled,
+    }).catch(() => null);
+    if (localHit) {
+      return localHit;
+    }
+  }
+
+  const client =
+    options?.clientOverride ??
+    (await createArenaV3ClientForUser(options?.actorUserId ?? null));
   const writeEnabled = client.writeEnabled;
 
   if (parsed.kind === "block") {
@@ -633,15 +924,29 @@ async function mirrorRemoteAsset(
   });
 }
 
-async function upsertArenaUser(embeddedUser?: {
-  id?: number;
-  name?: string;
-  slug?: string;
-  username?: string | null;
-} | null): Promise<string> {
-  const owner = await ensureDefaultLocalOwner();
+async function upsertArenaUser(
+  embeddedUser?: {
+    id?: number;
+    name?: string;
+    slug?: string;
+    username?: string | null;
+  } | null,
+  options?: {
+    fallbackUserId?: string;
+    myArenaUserId?: number | null;
+  }
+): Promise<string> {
+  const fallbackUserId =
+    options?.fallbackUserId ?? (await ensureDefaultLocalOwner()).id;
   if (!embeddedUser?.id) {
-    return owner.id;
+    return fallbackUserId;
+  }
+
+  if (
+    typeof options?.myArenaUserId === "number" &&
+    embeddedUser.id === options.myArenaUserId
+  ) {
+    return fallbackUserId;
   }
 
   const existing = await db
@@ -690,7 +995,7 @@ async function upsertArenaUser(embeddedUser?: {
     .where(eq(users.arenaUserId, embeddedUser.id))
     .limit(1);
 
-  return reloaded[0]?.id ?? owner.id;
+  return reloaded[0]?.id ?? fallbackUserId;
 }
 
 async function ensureUniqueChannelSlug(baseSlug: string): Promise<string> {
@@ -724,6 +1029,7 @@ export interface MirrorBlockOptions {
   includeRemoteConnections?: boolean;
   prefetchedBlock?: ArenaBlock;
   actorUserId?: string | null;
+  forceRefresh?: boolean;
 }
 
 export interface MirrorBlockResult {
@@ -732,26 +1038,142 @@ export interface MirrorBlockResult {
   type: string;
   mirroredMedia: boolean;
   connectedChannelIds: string[];
+  alreadyMirrored?: boolean;
 }
 
 /**
  * Fetches a remote Are.na block via `@aredotna/sdk`, mirrors its image/attachment
  * from `images.are.na` into `/data/media`, upserts into `blocks`, and connects it
- * to the chosen local channel(s). Idempotent by `arena_block_id`.
+ * to the chosen local channel(s). Idempotent by `arena_block_id`: if the block is
+ * already mirrored with verified local media and unchanged timestamp, reuses the
+ * local vault row with ZERO Are.na API or CDN calls.
  */
 export async function mirrorAndUpsertArenaBlock(
   arenaBlockId: number,
   options: MirrorBlockOptions = {}
 ): Promise<MirrorBlockResult> {
-  const client = await createArenaV3ClientForUser(options.actorUserId ?? null);
   const localOwner = await ensureDefaultLocalOwner();
   const connectedById = options.actorUserId ?? localOwner.id;
+
+  // Short-circuit BEFORE making any Are.na API or CDN calls if this block is
+  // already mirrored and verified locally.
+  const [preExisting] = await db
+    .select()
+    .from(blocks)
+    .where(eq(blocks.arenaBlockId, arenaBlockId))
+    .limit(1);
+
+  if (preExisting && !options.forceRefresh) {
+    let hasVerifiedLocalMedia = Boolean(
+      preExisting.localFilePath && preExisting.localVerifiedSha256
+    );
+    if (preExisting.localFilePath) {
+      const diskHash = await verifyMediaFileSha256(preExisting.localFilePath);
+      hasVerifiedLocalMedia = Boolean(diskHash);
+      if (diskHash && diskHash !== preExisting.localVerifiedSha256) {
+        await db
+          .update(blocks)
+          .set({ localVerifiedSha256: diskHash })
+          .where(eq(blocks.id, preExisting.id));
+      }
+    }
+
+    const snap =
+      preExisting.arenaSnapshotJson &&
+      typeof preExisting.arenaSnapshotJson === "object"
+        ? (preExisting.arenaSnapshotJson as Record<string, unknown>)
+        : null;
+    const snapUpdatedAt =
+      typeof snap?.updated_at === "string" ? snap.updated_at : null;
+
+    if (
+      isBlockSyncUpToDate({
+        remoteUpdatedAt: options.prefetchedBlock?.updated_at ?? null,
+        localSnapshotUpdatedAt: snapUpdatedAt,
+        blockType: preExisting.type,
+        hasVerifiedLocalMedia,
+        forceRefresh: options.forceRefresh,
+      })
+    ) {
+      const now = new Date();
+      const connectedChannelIds: string[] = [];
+      const channelIds = Array.from(new Set(options.localChannelIds ?? []));
+
+      for (const channelId of channelIds) {
+        let targetPosition = options.position;
+        if (targetPosition === undefined) {
+          const [minRow] = await db
+            .select({
+              minPos: sql<number | null>`min(${connections.position})`,
+            })
+            .from(connections)
+            .where(eq(connections.channelId, channelId));
+          targetPosition =
+            minRow?.minPos !== null && minRow?.minPos !== undefined
+              ? minRow.minPos - 1
+              : 0;
+        }
+
+        await db
+          .insert(connections)
+          .values({
+            channelId,
+            blockId: preExisting.id,
+            connectedById,
+            position: targetPosition,
+            isPinned: Boolean(options.isPinned),
+            arenaConnectionId: options.arenaConnectionId ?? null,
+            localVerifiedSha256: preExisting.localVerifiedSha256,
+          })
+          .onConflictDoUpdate({
+            target: [connections.channelId, connections.blockId],
+            set: {
+              ...(options.position !== undefined
+                ? { position: options.position }
+                : {}),
+              ...(options.isPinned !== undefined
+                ? { isPinned: options.isPinned }
+                : {}),
+              ...(options.arenaConnectionId !== undefined
+                ? { arenaConnectionId: options.arenaConnectionId }
+                : {}),
+            },
+          });
+
+        await db
+          .update(channels)
+          .set({ updatedAt: now })
+          .where(eq(channels.id, channelId));
+
+        connectedChannelIds.push(channelId);
+      }
+
+      return {
+        localBlockId: preExisting.id,
+        arenaBlockId,
+        type: preExisting.type,
+        mirroredMedia: Boolean(
+          preExisting.localFilePath || preExisting.thumbFilePath
+        ),
+        connectedChannelIds,
+        alreadyMirrored: true,
+      };
+    }
+  }
+
+  const client = await createArenaV3ClientForUser(options.actorUserId ?? null);
 
   const remoteBlock =
     options.prefetchedBlock ?? (await client.blocks.get(arenaBlockId));
 
   const mappedType = mapArenaBlockType(remoteBlock.type);
-  const authorId = await upsertArenaUser(remoteBlock.user);
+  const resolvedActorCred = await resolveArenaTokenForUser(
+    options.actorUserId ?? null
+  );
+  const authorId = await upsertArenaUser(remoteBlock.user, {
+    fallbackUserId: connectedById,
+    myArenaUserId: resolvedActorCred.arenaUserId ?? null,
+  });
   const remoteConnections =
     options.includeRemoteConnections !== false
       ? await fetchRemoteBlockConnectionsSafe(client, remoteBlock.id)
@@ -1068,6 +1490,7 @@ export interface SyncArenaChannelParams {
   targetLocalChannelId?: string | null;
   syncMode?: Exclude<BridgeSyncMode, "none">;
   actorUserId?: string | null;
+  forceFull?: boolean;
   onProgress?: (progress: BridgeJobProgress) => Promise<void> | void;
 }
 
@@ -1080,6 +1503,7 @@ export interface SyncArenaChannelResult {
   syncMode: Exclude<BridgeSyncMode, "none">;
   syncedBlocks: number;
   skippedItems: number;
+  skippedUnchanged?: boolean;
   lastSyncedAt: string;
 }
 
@@ -1148,16 +1572,81 @@ export async function syncArenaChannel(
   const mappedVisibility = mapArenaVisibility(remoteChannel.visibility);
   const now = new Date();
 
+  const resolvedActorCred = await resolveArenaTokenForUser(
+    params.actorUserId ?? null
+  );
+  const channelOwnerId = await upsertArenaUser(remoteChannel.owner, {
+    fallbackUserId: localOwner.id,
+    myArenaUserId: resolvedActorCred.arenaUserId ?? null,
+  });
+  const isExternalChannel = channelOwnerId !== localOwner.id;
+  const effectiveSyncMode: Exclude<BridgeSyncMode, "none"> = isExternalChannel
+    ? "pull_mirror"
+    : syncMode;
+
+  // Channel-level freshness gate: if this channel is already synced and remote
+  // updated_at <= local lastSyncedAt (and not forceFull / owner repair), skip
+  // paginating contents and re-fetching blocks completely.
+  const needsOwnerRepair =
+    Boolean(localChannel) &&
+    localChannel!.ownerId === localOwner.id &&
+    isExternalChannel;
+
+  if (
+    localChannel &&
+    isChannelSyncUpToDate({
+      remoteUpdatedAt: remoteChannel.updated_at,
+      localLastSyncedAt: localChannel.lastSyncedAt,
+      forceFull: params.forceFull,
+      needsOwnerRepair,
+    })
+  ) {
+    if (localChannel.bridgeSyncMode !== effectiveSyncMode) {
+      await db
+        .update(channels)
+        .set({ bridgeSyncMode: effectiveSyncMode })
+        .where(eq(channels.id, localChannel.id));
+    }
+
+    const [channelOwnerRow] = await db
+      .select({ username: users.username })
+      .from(users)
+      .where(eq(users.id, localChannel.ownerId))
+      .limit(1);
+
+    await params.onProgress?.({
+      phase: "completed",
+      processed: 0,
+      total: 0,
+      percent: 100,
+      message: `Channel “${localChannel.title}” is already up to date (0 duplicate API draws).`,
+    });
+
+    return {
+      localChannelId: localChannel.id,
+      localChannelSlug: localChannel.slug,
+      ownerUsername: channelOwnerRow?.username ?? localOwner.username,
+      arenaChannelId: remoteChannel.id,
+      arenaSlug: remoteChannel.slug,
+      syncMode: effectiveSyncMode,
+      syncedBlocks: 0,
+      skippedItems: 0,
+      skippedUnchanged: true,
+      lastSyncedAt: (localChannel.lastSyncedAt ?? now).toISOString(),
+    };
+  }
+
   if (localChannel) {
     const [updated] = await db
       .update(channels)
       .set({
+        ownerId: channelOwnerId,
         title: remoteChannel.title,
         descriptionMd: remoteChannel.description?.markdown ?? localChannel.descriptionMd,
         visibility: mappedVisibility,
         arenaChannelId: remoteChannel.id,
         arenaSlug: remoteChannel.slug,
-        bridgeSyncMode: syncMode,
+        bridgeSyncMode: effectiveSyncMode,
         updatedAt: now,
       })
       .where(eq(channels.id, localChannel.id))
@@ -1168,14 +1657,14 @@ export async function syncArenaChannel(
     const [created] = await db
       .insert(channels)
       .values({
-        ownerId: localOwner.id,
+        ownerId: channelOwnerId,
         slug: uniqueSlug,
         title: remoteChannel.title,
         descriptionMd: remoteChannel.description?.markdown ?? null,
         visibility: mappedVisibility,
         arenaChannelId: remoteChannel.id,
         arenaSlug: remoteChannel.slug,
-        bridgeSyncMode: syncMode,
+        bridgeSyncMode: effectiveSyncMode,
         createdAt: remoteChannel.created_at
           ? new Date(remoteChannel.created_at)
           : now,
@@ -1212,18 +1701,23 @@ export async function syncArenaChannel(
       const remotePinned = Boolean(item.connection?.pinned);
       const remoteConnId = item.connection?.id ?? null;
 
-      await mirrorAndUpsertArenaBlock(item.id, {
+      const mirrorRes = await mirrorAndUpsertArenaBlock(item.id, {
         prefetchedBlock: item,
         localChannelIds: [localChannel.id],
         position: remotePosition,
         isPinned: remotePinned,
         arenaConnectionId: remoteConnId,
         actorUserId: params.actorUserId ?? localOwner.id,
+        forceRefresh: params.forceFull,
         // Fetch remote connections for small/medium channels; stay budget-friendly on huge boards
         includeRemoteConnections: totalExpected <= 40,
       });
 
-      syncedBlocks += 1;
+      if (mirrorRes.alreadyMirrored) {
+        skippedItems += 1;
+      } else {
+        syncedBlocks += 1;
+      }
 
       const denominator = Math.max(totalExpected, processed, 1);
       await params.onProgress?.({
@@ -1231,7 +1725,7 @@ export async function syncArenaChannel(
         processed,
         total: denominator,
         percent: Math.min(95, Math.round((processed / denominator) * 90) + 5),
-        message: `Mirrored ${syncedBlocks} of ${denominator} items…`,
+        message: `Mirrored ${syncedBlocks} new (${skippedItems} already synced) of ${denominator} items…`,
       });
     }
 
@@ -1240,7 +1734,8 @@ export async function syncArenaChannel(
     if (page > 200) break; // Defensive pagination ceiling (10,000 blocks)
   }
 
-  const syncedAt = new Date();
+  const remoteUpdatedMs = parseIsoTimestampMs(remoteChannel.updated_at);
+  const syncedAt = new Date(Math.max(Date.now(), remoteUpdatedMs));
   await db
     .update(channels)
     .set({
@@ -1254,16 +1749,22 @@ export async function syncArenaChannel(
     processed,
     total: processed,
     percent: 100,
-    message: `Synced ${syncedBlocks} blocks into ${localChannel.title}.`,
+    message: `Synced ${syncedBlocks} new blocks into ${localChannel.title}${skippedItems > 0 ? ` (${skippedItems} already synced skipped)` : ""}.`,
   });
+
+  const [channelOwnerRow] = await db
+    .select({ username: users.username })
+    .from(users)
+    .where(eq(users.id, localChannel.ownerId))
+    .limit(1);
 
   return {
     localChannelId: localChannel.id,
     localChannelSlug: localChannel.slug,
-    ownerUsername: localOwner.username,
+    ownerUsername: channelOwnerRow?.username ?? localOwner.username,
     arenaChannelId: remoteChannel.id,
     arenaSlug: remoteChannel.slug,
-    syncMode,
+    syncMode: effectiveSyncMode,
     syncedBlocks,
     skippedItems,
     lastSyncedAt: syncedAt.toISOString(),

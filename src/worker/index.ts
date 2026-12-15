@@ -1,19 +1,25 @@
 import { Worker, type Job } from "bullmq";
+import { and, eq, inArray } from "drizzle-orm";
+import { db } from "@/db";
 import { runStartupMigration } from "@/db/migrate";
+import { channels, connections } from "@/db/schema";
 import {
   mirrorAndUpsertArenaBlock,
   pushLocalBlockToArena,
   syncArenaChannel,
 } from "@/lib/arena-bridge-core";
 import { getSharedArenaHttpCacheStore } from "@/lib/arena-http-cache";
+import { isAutopilotRunDue } from "@/lib/autopilot";
 import { runDiscoveryCacheGc } from "@/lib/cache-budget";
 import { syncAllEnabledMinifluxUsers } from "@/lib/discovery-miniflux";
 import {
   ARENA_BRIDGE_QUEUE_NAME,
-  enqueueUserSyncJob,
+  enqueueAutopilotUserPrune,
+  enqueueAutopilotUserSync,
   ensureDiscoveryRepeatableJobs,
   ensurePeriodicSyncRepeatableJob,
   parseRedisConnectionOptions,
+  scheduleDebouncedUserPush,
   type AutoPruneAccountJobData,
   type BridgeBlockJobData,
   type PushToArenaJobData,
@@ -22,7 +28,10 @@ import {
 } from "@/lib/queue";
 import { runAutoPruneForUser } from "@/lib/quota-pruner";
 import {
-  listUsersEligibleForPeriodicSync,
+  findActiveSyncRunForUser,
+  listUsersForAutopilotTick,
+  markUserAutoPruneRan,
+  markUserAutoSyncRan,
   runUserBidirectionalSync,
   runUserPullSync,
   runUserPushSync,
@@ -47,6 +56,43 @@ async function processArenaBridgeJob(job: Job) {
         includeRemoteConnections: true,
         actorUserId: data.actorUserId ?? null,
       });
+
+      // If any destination channel is bidirectionally synced for this user,
+      // mark the new connection pending_push and schedule an immediate push.
+      if (data.actorUserId && data.localChannelIds.length > 0 && result.localBlockId) {
+        try {
+          const bidirTargets = await db
+            .select({ id: channels.id })
+            .from(channels)
+            .where(
+              and(
+                inArray(channels.id, data.localChannelIds),
+                eq(channels.ownerId, data.actorUserId),
+                eq(channels.bridgeSyncMode, "bidirectional")
+              )
+            );
+          if (bidirTargets.length > 0) {
+            await db
+              .update(connections)
+              .set({ syncState: "pending_push" })
+              .where(
+                and(
+                  eq(connections.blockId, result.localBlockId),
+                  inArray(
+                    connections.channelId,
+                    bidirTargets.map((c) => c.id)
+                  )
+                )
+              );
+            void scheduleDebouncedUserPush(data.actorUserId);
+          }
+        } catch (err) {
+          console.warn(
+            `[worker:arena-bridge] Could not schedule bidirectional push for bridged block #${data.arenaBlockId}:`,
+            err instanceof Error ? err.message : String(err)
+          );
+        }
+      }
 
       const doneProgress: BridgeJobProgress = {
         phase: "completed",
@@ -86,7 +132,7 @@ async function processArenaBridgeJob(job: Job) {
 
     case "sync-user-pull": {
       const data = job.data as SyncUserJobData;
-      return runUserPullSync({
+      const pullResult = await runUserPullSync({
         userId: data.userId,
         syncRunId: data.syncRunId ?? null,
         forceFull: Boolean(data.forceFull),
@@ -94,13 +140,33 @@ async function processArenaBridgeJob(job: Job) {
           await job.updateProgress(progress);
         },
       });
+      await markUserAutoSyncRan(data.userId).catch(() => {});
+
+      // Archive-first hands-free protection: even after pull sync, automatically
+      // verify & prune oldest eligible blocks if the user enabled Auto-Prune.
+      try {
+        const pruneRes = await runAutoPruneForUser({ userId: data.userId });
+        if (pruneRes.executed) {
+          await markUserAutoPruneRan(data.userId).catch(() => {});
+        }
+      } catch (err) {
+        console.warn(
+          `[worker:arena-bridge] Post-pull auto-prune skipped for user ${data.userId}:`,
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+
+      return pullResult;
     }
 
     case "sync-user-push": {
       const data = job.data as SyncUserJobData;
       // Pre-push auto-prune frees online space before uploading new bidirectional blocks
       try {
-        await runAutoPruneForUser({ userId: data.userId });
+        const prePrune = await runAutoPruneForUser({ userId: data.userId });
+        if (prePrune.executed) {
+          await markUserAutoPruneRan(data.userId).catch(() => {});
+        }
       } catch (err) {
         console.warn(
           `[worker:arena-bridge] Pre-push auto-prune skipped for user ${data.userId}:`,
@@ -118,7 +184,10 @@ async function processArenaBridgeJob(job: Job) {
 
       // Post-push auto-prune brings account back down to prune_low_water if push crossed high-water
       try {
-        await runAutoPruneForUser({ userId: data.userId });
+        const postPrune = await runAutoPruneForUser({ userId: data.userId });
+        if (postPrune.executed) {
+          await markUserAutoPruneRan(data.userId).catch(() => {});
+        }
       } catch (err) {
         console.warn(
           `[worker:arena-bridge] Post-push auto-prune skipped for user ${data.userId}:`,
@@ -131,6 +200,19 @@ async function processArenaBridgeJob(job: Job) {
 
     case "sync-user-bidirectional": {
       const data = job.data as SyncUserJobData;
+      // Pre-bidirectional auto-prune ensures online headroom before pushing local additions
+      try {
+        const prePrune = await runAutoPruneForUser({ userId: data.userId });
+        if (prePrune.executed) {
+          await markUserAutoPruneRan(data.userId).catch(() => {});
+        }
+      } catch (err) {
+        console.warn(
+          `[worker:arena-bridge] Pre-bidirectional auto-prune skipped for user ${data.userId}:`,
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+
       const result = await runUserBidirectionalSync({
         userId: data.userId,
         syncRunId: data.syncRunId ?? null,
@@ -139,9 +221,13 @@ async function processArenaBridgeJob(job: Job) {
           await job.updateProgress(progress);
         },
       });
+      await markUserAutoSyncRan(data.userId).catch(() => {});
 
       try {
-        await runAutoPruneForUser({ userId: data.userId });
+        const postPrune = await runAutoPruneForUser({ userId: data.userId });
+        if (postPrune.executed) {
+          await markUserAutoPruneRan(data.userId).catch(() => {});
+        }
       } catch (err) {
         console.warn(
           `[worker:arena-bridge] Post-bidirectional auto-prune skipped for user ${data.userId}:`,
@@ -154,12 +240,14 @@ async function processArenaBridgeJob(job: Job) {
 
     case "auto-prune-account": {
       const data = job.data as AutoPruneAccountJobData;
-      return runAutoPruneForUser({
+      const result = await runAutoPruneForUser({
         userId: data.userId,
         onProgress: async (progress) => {
           await job.updateProgress(progress);
         },
       });
+      await markUserAutoPruneRan(data.userId).catch(() => {});
+      return result;
     }
 
     case "sync-periodic-sweep": {
@@ -168,26 +256,71 @@ async function processArenaBridgeJob(job: Job) {
         await cacheStore.pruneExpired().catch(() => {});
       }
 
-      const eligibleUsers = await listUsersEligibleForPeriodicSync();
-      let queued = 0;
-      for (const entry of eligibleUsers) {
-        const direction =
-          entry.scope === "write" ? "bidirectional" : "pull";
-        try {
-          await enqueueUserSyncJob(direction, { userId: entry.userId });
-          queued += 1;
-        } catch (err) {
-          console.error(
-            `[worker:arena-bridge] Periodic sweep failed to enqueue user ${entry.userId}:`,
-            err instanceof Error ? err.message : String(err)
+      const nowMs = Date.now();
+      const candidates = await listUsersForAutopilotTick();
+      let queuedSyncs = 0;
+      let queuedPrunes = 0;
+
+      for (const entry of candidates) {
+        const syncDue = isAutopilotRunDue(
+          entry.syncIntervalMinutes,
+          entry.lastAutoSyncAt,
+          nowMs
+        );
+        const pruneDue =
+          entry.autoPruneEnabled &&
+          entry.scope === "write" &&
+          isAutopilotRunDue(
+            entry.pruneIntervalMinutes,
+            entry.lastAutoPruneAt,
+            nowMs
           );
+
+        if (syncDue) {
+          const activeRun = await findActiveSyncRunForUser(entry.userId).catch(
+            () => null
+          );
+          if (activeRun) {
+            continue;
+          }
+          const direction =
+            entry.scope === "write" ? "bidirectional" : "pull";
+          try {
+            const enqueued = await enqueueAutopilotUserSync(
+              direction,
+              entry.userId
+            );
+            if (enqueued) {
+              await markUserAutoSyncRan(entry.userId).catch(() => {});
+              queuedSyncs += 1;
+            }
+          } catch (err) {
+            console.error(
+              `[worker:arena-bridge] Autopilot tick failed to enqueue sync for user ${entry.userId}:`,
+              err instanceof Error ? err.message : String(err)
+            );
+          }
+        } else if (pruneDue) {
+          try {
+            const enqueued = await enqueueAutopilotUserPrune(entry.userId);
+            if (enqueued) {
+              await markUserAutoPruneRan(entry.userId).catch(() => {});
+              queuedPrunes += 1;
+            }
+          } catch (err) {
+            console.error(
+              `[worker:arena-bridge] Autopilot tick failed to enqueue auto-prune for user ${entry.userId}:`,
+              err instanceof Error ? err.message : String(err)
+            );
+          }
         }
       }
 
       return {
-        checkedUsers: eligibleUsers.length,
-        queuedRuns: queued,
-        ranAt: new Date().toISOString(),
+        checkedUsers: candidates.length,
+        queuedSyncs,
+        queuedPrunes,
+        ranAt: new Date(nowMs).toISOString(),
       };
     }
 
@@ -235,7 +368,7 @@ async function main() {
   try {
     await ensurePeriodicSyncRepeatableJob();
     console.log(
-      "[worker:arena-bridge] Registered 30-minute periodic Are.na sync sweep."
+      "[worker:arena-bridge] Registered 1-minute per-user Are.na autopilot coordinator tick."
     );
   } catch (err) {
     console.warn(

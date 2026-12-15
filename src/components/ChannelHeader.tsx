@@ -83,6 +83,7 @@ export function ChannelHeader({
   const [exportOpen, setExportOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement>(null);
+  const isOwnChannel = channel.isOwnChannel !== false;
 
   useEffect(() => {
     if (!exportOpen) return;
@@ -220,11 +221,19 @@ export function ChannelHeader({
             </span>
             <span aria-hidden="true">·</span>
             <span>Updated {formattedUpdated}</span>
-            {channel.bridgeSyncMode !== "none" ? (
+            {!isOwnChannel && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-medium text-arena-fg-secondary">
+                  Mirrored from @{channel.ownerUsername} on Are.na · Read-only
+                </span>
+              </>
+            )}
+            {isOwnChannel && channel.bridgeSyncMode !== "none" ? (
               <>
                 <span aria-hidden="true">·</span>
                 <Link
-                  href="/settings/sync"
+                  href="/bridge?tab=sync"
                   className="font-medium text-arena-fg-secondary transition-colors hover:text-arena-fg hover:underline"
                 >
                   ↗ Are.na{" "}
@@ -236,7 +245,7 @@ export function ChannelHeader({
                     : ""}
                 </Link>
               </>
-            ) : channel.arenaChannelId ? (
+            ) : isOwnChannel && channel.arenaChannelId ? (
               <>
                 <span aria-hidden="true">·</span>
                 <span className="font-medium text-arena-fg-secondary">
@@ -244,7 +253,7 @@ export function ChannelHeader({
                 </span>
               </>
             ) : null}
-            {channel.protectFromPrune && (
+            {isOwnChannel && channel.protectFromPrune && (
               <>
                 <span aria-hidden="true">·</span>
                 <span className="font-medium text-arena-fg-secondary">
@@ -398,28 +407,30 @@ export function ChannelHeader({
             )}
           </div>
 
-          {/* Settings / Edit Drawer Toggle */}
-          <button
-            type="button"
-            onClick={() => {
-              setTitle(channel.title);
-              setDescriptionMd(channel.descriptionMd ?? "");
-              setVisibility(channel.visibility);
-              setBridgeSyncMode(channel.bridgeSyncMode);
-              setProtectFromPrune(Boolean(channel.protectFromPrune));
-              setEditing((prev) => !prev);
-              setConfirmDelete(false);
-            }}
-            className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
-          >
-            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{editing ? "Close" : "Settings"}</span>
-          </button>
+          {/* Settings / Edit Drawer Toggle (Owner Only) */}
+          {isOwnChannel && (
+            <button
+              type="button"
+              onClick={() => {
+                setTitle(channel.title);
+                setDescriptionMd(channel.descriptionMd ?? "");
+                setVisibility(channel.visibility);
+                setBridgeSyncMode(channel.bridgeSyncMode);
+                setProtectFromPrune(Boolean(channel.protectFromPrune));
+                setEditing((prev) => !prev);
+                setConfirmDelete(false);
+              }}
+              className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
+            >
+              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{editing ? "Close" : "Settings"}</span>
+            </button>
+          )}
         </div>
       </div>
 
       {/* Inline Settings / Edit Drawer */}
-      {editing && (
+      {isOwnChannel && editing && (
         <form
           onSubmit={handleSave}
           className="mt-6 space-y-4 rounded-[3px] border border-arena-border bg-arena-surface p-5"
@@ -498,10 +509,10 @@ export function ChannelHeader({
                   Are.na Sync Mode
                 </span>
                 <Link
-                  href="/settings/sync"
+                  href="/bridge?tab=sync"
                   className="text-[11px] text-arena-fg-muted hover:text-arena-fg hover:underline"
                 >
-                  Sync Dashboard
+                  Are.na Hub
                 </Link>
               </div>
               <div className="grid grid-cols-3 gap-2">

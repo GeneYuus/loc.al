@@ -348,6 +348,13 @@ const STARTUP_DDL_STATEMENTS: readonly string[] = [
       EXECUTE 'CREATE INDEX IF NOT EXISTS comments_body_trgm_idx ON comments USING GIN (body_md gin_trgm_ops)';
     END IF;
   END $$;`,
+
+  `ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS sync_interval_minutes integer NOT NULL DEFAULT 15;`,
+  `ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS prune_interval_minutes integer NOT NULL DEFAULT 15;`,
+  `ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS auto_sync_new_channels boolean NOT NULL DEFAULT false;`,
+  `ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS last_auto_sync_at timestamptz;`,
+  `ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS last_auto_prune_at timestamptz;`,
+  `ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS show_landing_splash boolean NOT NULL DEFAULT true;`,
 ];
 
 /**

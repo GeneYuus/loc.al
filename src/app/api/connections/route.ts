@@ -10,7 +10,7 @@ import {
 } from "@/lib/api-helpers";
 import {
   canConnectToChannel,
-  canEditOwnedResource,
+  canMutateOwnedResource,
   canViewChannel,
   getOptionalSession,
   requireWriteActor,
@@ -79,7 +79,7 @@ export async function GET(request: NextRequest) {
               slug: ch.slug,
               title: ch.title,
               visibility: ch.visibility,
-              ownerUsername: store.user.username,
+              ownerUsername: ch.ownerUsername || store.user.username,
               position: c.position,
               isPinned: c.isPinned,
               connectedAt: c.connectedAt,
@@ -192,6 +192,25 @@ export async function POST(request: NextRequest) {
           { status: 400 }
         );
       }
+      const store = await ensureDemoStoreLoaded();
+      const targetDemoChannel = store.channels.find(
+        (c) => c.id === parsed.data.channelId
+      );
+      if (!targetDemoChannel) {
+        return NextResponse.json(
+          { error: "Target channel not found." },
+          { status: 404 }
+        );
+      }
+      if (targetDemoChannel.ownerId !== store.user.id) {
+        return NextResponse.json(
+          {
+            error:
+              "You cannot connect blocks into another user's read-only mirrored channel.",
+          },
+          { status: 403 }
+        );
+      }
       const created = await createDemoConnection({
         channelId: parsed.data.channelId,
         blockId: parsed.data.blockId,
@@ -245,6 +264,7 @@ export async function POST(request: NextRequest) {
         ownerId: channels.ownerId,
         visibility: channels.visibility,
         bridgeSyncMode: channels.bridgeSyncMode,
+        arenaChannelId: channels.arenaChannelId,
       })
       .from(channels)
       .where(eq(channels.id, channelId))
@@ -387,6 +407,13 @@ export async function PATCH(request: NextRequest) {
           { status: 404 }
         );
       }
+      const targetCh = store.channels.find((c) => c.id === target.channelId);
+      if (targetCh && targetCh.ownerId !== store.user.id) {
+        return NextResponse.json(
+          { error: "Only the channel owner can reorder or pin blocks here." },
+          { status: 403 }
+        );
+      }
       await updateDemoConnection({
         connectionId: target.id,
         isPinned: parsed.data.isPinned,
@@ -458,7 +485,7 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
-    if (!canEditOwnedResource(existingConn.channelOwnerId, writeAuth.actor)) {
+    if (!canMutateOwnedResource(existingConn.channelOwnerId, writeAuth.actor)) {
       return NextResponse.json(
         { error: "Only the channel owner can reorder or pin blocks here." },
         { status: 403 }
@@ -561,6 +588,17 @@ export async function DELETE(request: NextRequest) {
         );
       }
 
+      const targetCh = store.channels.find((c) => c.id === targetConn.channelId);
+      if (targetCh && targetCh.ownerId !== store.user.id) {
+        return NextResponse.json(
+          {
+            error:
+              "You cannot disconnect blocks from another user's read-only channel.",
+          },
+          { status: 403 }
+        );
+      }
+
       await deleteDemoConnection({ connectionId: targetConn.id });
       return NextResponse.json({
         deleted: true,
@@ -646,7 +684,7 @@ export async function DELETE(request: NextRequest) {
     }
 
     if (
-      !canEditOwnedResource(existingConn.channelOwnerId, writeAuth.actor) &&
+      !canMutateOwnedResource(existingConn.channelOwnerId, writeAuth.actor) &&
       existingConn.connectedById !== writeAuth.actor.id
     ) {
       return NextResponse.json(

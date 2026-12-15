@@ -155,7 +155,12 @@ describe("Demo directory fallback (preview mode & Docker handoff)", () => {
     const feed = await getDemoFeed(12);
     assert.ok(feed.groups.length > 0);
 
-    const discovery = await getDemoDiscoveryFeed({ seed: 42, cursor: 0, limit: 24 });
+    const discovery = await getDemoDiscoveryFeed({
+      seed: 42,
+      cursor: 0,
+      limit: 24,
+      scope: "all",
+    });
     assert.ok(discovery.items.length > 0);
     assert.ok(discovery.sourceCounts.localVault > 0);
     assert.ok(discovery.sourceCounts.arenaCache > 0);
