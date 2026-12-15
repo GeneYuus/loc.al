@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { AnimatePresence, motion } from "motion/react";
 import { ArrowRight, Moon, Sun, User, X } from "lucide-react";
+import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import { useTheme } from "@/hooks/use-theme";
 import { backdropVariants, glassModalVariants } from "@/lib/motion";
@@ -120,8 +121,9 @@ export function ProfileSettingsModal({
             if (e.target === e.currentTarget) onClose();
           }}
         >
-          <motion.div
+          <LiquidGlassSurface
             ref={dialogRef}
+            variant="modal"
             variants={glassModalVariants}
             initial="hidden"
             animate="visible"
@@ -283,7 +285,7 @@ export function ProfileSettingsModal({
             </div>
           </div>
         </div>
-          </motion.div>
+          </LiquidGlassSurface>
         </motion.div>
       )}
     </AnimatePresence>

@@ -7,7 +7,6 @@ import { ArrowRight, ExternalLink, RefreshCw, Search } from "lucide-react";
 import { ArenaIcon } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { PaginationBar } from "@/components/PaginationBar";
-import { TopBar } from "@/components/TopBar";
 import { buildUrlWithParams, parsePageParam } from "@/lib/pagination";
 import type { ArenaGroupsListResponse, ArenaGroupSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -96,31 +95,25 @@ export function GroupsWorkspace() {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <TopBar />
 
-      <main className="mx-auto max-w-[1440px] px-4 py-8 sm:px-6 sm:py-10">
-        <header className="flex flex-col justify-between gap-4 border-b border-arena-border pb-6 md:flex-row md:items-end">
-          <div className="min-w-0 space-y-1.5">
+      <main className="mx-auto max-w-[1440px] px-[65px] py-[35px] max-[520px]:p-[15px]">
+        <header className="flex flex-col justify-between gap-4 border-b border-arena-surface pb-6 md:flex-row md:items-end">
+          <div className="min-w-0 space-y-1">
             <div className="flex items-center gap-2 text-xs text-arena-fg-muted">
               <ArenaIcon name="Team" size={13} />
               <span>Are.na Groups</span>
-            </div>
-            <h1 className="text-2xl font-medium tracking-tight text-arena-fg md:text-3xl">
-              Groups
-            </h1>
-            <p className="arena-wrap-anywhere text-xs text-arena-fg-muted">
-              Browse shared Are.na groups, inspect channels &amp; members,
-              mirror group channels locally, and manage invite links.
               {arenaUsername && (
                 <>
-                  {" "}
-                  · Connected as{" "}
+                  <span aria-hidden="true">·</span>
                   <span className="arena-mono-axis text-arena-fg">
                     @{arenaUsername}
                   </span>
                 </>
               )}
-            </p>
+            </div>
+            <h1 className="text-2xl font-medium tracking-tight text-arena-fg md:text-3xl">
+              Groups
+            </h1>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -180,19 +173,18 @@ export function GroupsWorkspace() {
         ) : !connected ? (
           <section className="mx-auto my-12 max-w-lg rounded-[3px] border border-arena-border bg-arena-surface p-6 text-center sm:p-8">
             <h2 className="text-base font-medium text-arena-fg">
-              Connect Are.na to list your groups
+              Connect Are.na to list groups
             </h2>
-            <p className="mt-2 text-xs leading-relaxed text-arena-fg-muted">
-              {notice ??
-                "Sign in and connect your Are.na token to automatically load all groups you belong to — or enter any public group slug above."}
-            </p>
+            {notice && (
+              <p className="mt-2 text-xs text-arena-fg-muted">{notice}</p>
+            )}
             <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
               <Link
                 href={authenticated ? "/setup?step=2" : "/login"}
                 className="inline-flex items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
               >
                 <span>
-                  {authenticated ? "Connect Are.na Account" : "Sign in"}
+                  {authenticated ? "Connect Are.na" : "Sign in"}
                 </span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
               </Link>
@@ -205,13 +197,9 @@ export function GroupsWorkspace() {
             </div>
           </section>
         ) : groups.length === 0 ? (
-          <section className="my-12 rounded-[3px] border border-arena-border bg-arena-surface px-6 py-12 text-center">
+          <section className="my-12 rounded-[3px] border border-arena-border bg-arena-surface px-6 py-10 text-center">
             <p className="text-sm font-medium text-arena-fg">
-              No Are.na groups found
-            </p>
-            <p className="mt-1.5 text-xs text-arena-fg-muted">
-              Groups you create or join on Are.na appear here automatically. You
-              can also enter any group slug in the field above.
+              No Are.na groups found.
             </p>
           </section>
         ) : (

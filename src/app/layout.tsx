@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import localFont from "next/font/local";
+import { AppChrome } from "@/components/AppChrome";
 import { AuthProvider } from "@/components/AuthProvider";
 import { LightboxNavProvider } from "@/components/LightboxNavProvider";
 import { MotionShell } from "@/components/MotionShell";
@@ -53,8 +54,10 @@ export default function RootLayout({
           <AuthProvider>
             <VaultOverlayProvider>
               <LightboxNavProvider>
-                {children}
-                {modal}
+                <AppChrome>
+                  {children}
+                  {modal}
+                </AppChrome>
               </LightboxNavProvider>
             </VaultOverlayProvider>
           </AuthProvider>

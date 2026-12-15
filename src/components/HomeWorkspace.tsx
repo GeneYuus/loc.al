@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { motion } from "motion/react";
@@ -13,7 +14,7 @@ import {
   Plus,
   RefreshCw,
 } from "lucide-react";
-import { ArenaConnectModal } from "@/components/ArenaConnectModal";
+import { useChromeChannelCreated } from "@/components/AppChrome";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { BlockLightbox } from "@/components/BlockLightbox";
@@ -22,9 +23,7 @@ import { ConnectPopover } from "@/components/ConnectPopover";
 import { DiscoveryFeedPanel } from "@/components/DiscoveryFeedPanel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { MarkdownProse } from "@/components/MarkdownProse";
-import { NewChannelModal } from "@/components/NewChannelModal";
 import { PaginationBar } from "@/components/PaginationBar";
-import { TopBar } from "@/components/TopBar";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import { subscribeBlockCreatedEvent } from "@/lib/create-flow";
 import { isSafeHttpUrl, toMediaUrl } from "@/lib/media-url";
@@ -34,6 +33,14 @@ import {
   paginateItems,
   parsePageParam,
 } from "@/lib/pagination";
+import {
+  channelRouteKey,
+  createRoutePrefetchHandlers,
+  fetchRouteSWR,
+  getCachedRoute,
+  invalidateRouteCache,
+  profileRouteKey,
+} from "@/lib/route-cache";
 import { mergeUnifiedFeedItems, type ArenaActivityGroup } from "@/lib/unified-feed";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
@@ -54,6 +61,34 @@ import { cn } from "@/lib/utils";
 
 type HomeView = "feed" | "explore";
 type FeedSourceFilter = "all" | "arena" | "local";
+
+const NewChannelModal = dynamic(
+  () => import("@/components/NewChannelModal").then((m) => m.NewChannelModal),
+  { ssr: false }
+);
+
+const ArenaConnectModal = dynamic(
+  () =>
+    import("@/components/ArenaConnectModal").then((m) => m.ArenaConnectModal),
+  { ssr: false }
+);
+
+const HOME_FEED_KEY = "/api/feed?limit=24";
+const HOME_CHANNELS_KEY = "/api/channels?includePreviews=true";
+const HOME_ARENA_FEED_KEY = "/api/arena/feed?limit=20";
+
+interface HomeFeedFetchPayload {
+  groups?: FeedGroupItem[];
+  owner?: UserSummary | null;
+  error?: string;
+  dbUnavailable?: boolean;
+}
+
+interface HomeChannelsFetchPayload {
+  channels?: ChannelSummary[];
+  error?: string;
+  dbUnavailable?: boolean;
+}
 
 const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
   open: "Open",
@@ -142,12 +177,14 @@ function remoteBlockToDiscoveryItem(
 
 interface FeedLocalBlockCardProps {
   block: BlockSummary;
+  priority?: boolean;
   onOpen: (block: BlockSummary) => void;
   onConnectionsChanged: () => void;
 }
 
 function FeedLocalBlockCard({
   block,
+  priority = false,
   onOpen,
   onConnectionsChanged,
 }: FeedLocalBlockCardProps) {
@@ -205,7 +242,9 @@ function FeedLocalBlockCard({
               <img
                 src={previewImageUrl}
                 alt={block.altText || displayTitle}
-                loading="lazy"
+                loading={priority ? "eager" : "lazy"}
+                decoding="async"
+                fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}
                 className="max-h-full max-w-full object-contain"
@@ -243,7 +282,9 @@ function FeedLocalBlockCard({
                 <img
                   src={previewImageUrl}
                   alt={block.altText || displayTitle}
-                  loading="lazy"
+                  loading={priority ? "eager" : "lazy"}
+                  decoding="async"
+                  fetchPriority={priority ? "high" : undefined}
                   referrerPolicy="no-referrer"
                   onError={() => setImgFailed(true)}
                   className="h-full w-full object-cover"
@@ -295,7 +336,9 @@ function FeedLocalBlockCard({
               <img
                 src={previewImageUrl}
                 alt={block.altText || displayTitle}
-                loading="lazy"
+                loading={priority ? "eager" : "lazy"}
+                decoding="async"
+                fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}
                 className="h-full w-full object-cover"
@@ -407,6 +450,7 @@ function FeedLocalBlockCard({
 
 interface FeedArenaBlockCardProps {
   block: BridgeRemoteBlockPreview;
+  priority?: boolean;
   fallbackAuthor: string;
   isConnectOpen: boolean;
   onToggleConnect: () => void;
@@ -417,6 +461,7 @@ interface FeedArenaBlockCardProps {
 
 function FeedArenaBlockCard({
   block,
+  priority = false,
   fallbackAuthor,
   isConnectOpen,
   onToggleConnect,
@@ -458,7 +503,9 @@ function FeedArenaBlockCard({
               <img
                 src={previewUrl}
                 alt={displayTitle}
-                loading="lazy"
+                loading={priority ? "eager" : "lazy"}
+                decoding="async"
+                fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}
                 className="max-h-full max-w-full object-contain"
@@ -496,7 +543,9 @@ function FeedArenaBlockCard({
                 <img
                   src={previewUrl}
                   alt={displayTitle}
-                  loading="lazy"
+                  loading={priority ? "eager" : "lazy"}
+                  decoding="async"
+                  fetchPriority={priority ? "high" : undefined}
                   referrerPolicy="no-referrer"
                   onError={() => setImgFailed(true)}
                   className="h-full w-full object-cover"
@@ -549,7 +598,9 @@ function FeedArenaBlockCard({
               <img
                 src={previewUrl}
                 alt={displayTitle}
-                loading="lazy"
+                loading={priority ? "eager" : "lazy"}
+                decoding="async"
+                fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}
                 className="h-full w-full object-cover"
@@ -685,21 +736,42 @@ export function HomeWorkspace() {
     [activeView, feedSource, router]
   );
 
-  const [feedGroups, setFeedGroups] = useState<FeedGroupItem[]>([]);
-  const [owner, setOwner] = useState<UserSummary | null>(null);
-  const [channels, setChannels] = useState<ChannelSummary[]>([]);
+  const cachedFeed = getCachedRoute<HomeFeedFetchPayload>(HOME_FEED_KEY)?.data;
+  const cachedChannels =
+    getCachedRoute<HomeChannelsFetchPayload>(HOME_CHANNELS_KEY)?.data;
+  const cachedArenaFeed =
+    getCachedRoute<ArenaFeedResponse>(HOME_ARENA_FEED_KEY)?.data;
+  const hasWarmLocalCache = Boolean(
+    cachedFeed && !cachedFeed.dbUnavailable && cachedChannels && !cachedChannels.dbUnavailable
+  );
+
+  const [feedGroups, setFeedGroups] = useState<FeedGroupItem[]>(
+    cachedFeed?.groups ?? []
+  );
+  const [owner, setOwner] = useState<UserSummary | null>(
+    cachedFeed?.owner ?? null
+  );
+  const [channels, setChannels] = useState<ChannelSummary[]>(
+    cachedChannels?.channels ?? []
+  );
 
   // Live Are.na feed state
   const [arenaFeedItems, setArenaFeedItems] = useState<ArenaFeedActivityItem[]>(
-    []
+    cachedArenaFeed?.items ?? []
   );
-  const [arenaNextCursor, setArenaNextCursor] = useState<string | null>(null);
-  const [arenaHasMore, setArenaHasMore] = useState(false);
+  const [arenaNextCursor, setArenaNextCursor] = useState<string | null>(
+    cachedArenaFeed?.meta?.nextCursor ?? null
+  );
+  const [arenaHasMore, setArenaHasMore] = useState(
+    Boolean(cachedArenaFeed?.meta?.hasMore)
+  );
   const [arenaFeedLoadedKey, setArenaFeedLoadedKey] = useState<string | null>(
-    null
+    cachedArenaFeed ? "true|0" : null
   );
   const [arenaFeedLoadingMore, setArenaFeedLoadingMore] = useState(false);
-  const [arenaFeedNotice, setArenaFeedNotice] = useState<string | null>(null);
+  const [arenaFeedNotice, setArenaFeedNotice] = useState<string | null>(
+    cachedArenaFeed?.notice ?? null
+  );
   const [openConnectBlockKey, setOpenConnectBlockKey] = useState<string | null>(
     null
   );
@@ -711,7 +783,9 @@ export function HomeWorkspace() {
     index: number;
   } | null>(null);
 
-  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const [loadedKey, setLoadedKey] = useState<string | null>(
+    hasWarmLocalCache ? "0" : null
+  );
   const [reloadTick, setReloadTick] = useState(0);
   const [dbUnavailable, setDbUnavailable] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -723,6 +797,9 @@ export function HomeWorkspace() {
   const loading = loadedKey !== requestKey;
 
   const loadWorkspace = useCallback(() => {
+    invalidateRouteCache("/api/feed");
+    invalidateRouteCache("/api/channels");
+    invalidateRouteCache("/api/arena/feed");
     setReloadTick((t) => t + 1);
   }, []);
 
@@ -732,67 +809,111 @@ export function HomeWorkspace() {
     });
   }, [loadWorkspace]);
 
-  // Load local feed & channels
+  // Load local feed & channels via SWR route cache
   useEffect(() => {
     let cancelled = false;
     const currentKey = `${reloadTick}`;
+    const force = reloadTick > 0;
+
+    const applyLocal = (
+      feedData: HomeFeedFetchPayload,
+      channelsData: HomeChannelsFetchPayload
+    ) => {
+      if (cancelled) return;
+      if (feedData.dbUnavailable || channelsData.dbUnavailable) {
+        setDbUnavailable(true);
+        setErrorMessage(
+          feedData.error ??
+            channelsData.error ??
+            "PostgreSQL 17 is not connected."
+        );
+        setFeedGroups([]);
+        setChannels([]);
+        setLoadedKey(currentKey);
+        return;
+      }
+      if (feedData.error || channelsData.error) {
+        setDbUnavailable(false);
+        setErrorMessage(
+          feedData.error ?? channelsData.error ?? "Failed to load archive."
+        );
+        setLoadedKey(currentKey);
+        return;
+      }
+      setDbUnavailable(false);
+      setErrorMessage(null);
+      const nextFeedGroups = feedData.groups ?? [];
+      setFeedGroups(nextFeedGroups);
+      seedBlockPreviews(nextFeedGroups.flatMap((g) => g.blocks));
+      setOwner(feedData.owner ?? null);
+      setChannels(channelsData.channels ?? []);
+      setLoadedKey(currentKey);
+    };
+
+    const fetchFeed = async (): Promise<HomeFeedFetchPayload> => {
+      const res = await fetch(HOME_FEED_KEY, { cache: "no-store" });
+      const data = (await res.json()) as Partial<FeedResponse> & {
+        error?: string;
+        dbUnavailable?: boolean;
+      };
+      if (res.status === 503 || data.dbUnavailable) {
+        return {
+          dbUnavailable: true,
+          error: data.error ?? "PostgreSQL 17 is not connected.",
+        };
+      }
+      if (!res.ok) {
+        return { error: data.error ?? "Failed to load archive." };
+      }
+      return data;
+    };
+
+    const fetchChannels = async (): Promise<HomeChannelsFetchPayload> => {
+      const res = await fetch(HOME_CHANNELS_KEY, { cache: "no-store" });
+      const data = (await res.json()) as HomeChannelsFetchPayload;
+      if (res.status === 503 || data.dbUnavailable) {
+        return {
+          dbUnavailable: true,
+          error: data.error ?? "PostgreSQL 17 is not connected.",
+        };
+      }
+      if (!res.ok) {
+        return { error: data.error ?? "Failed to load archive." };
+      }
+      return data;
+    };
+
+    let latestFeed: HomeFeedFetchPayload | null = null;
+    let latestChannels: HomeChannelsFetchPayload | null = null;
 
     Promise.all([
-      fetch("/api/feed?limit=24", { cache: "no-store" }),
-      fetch("/api/channels?includePreviews=true", { cache: "no-store" }),
+      fetchRouteSWR<HomeFeedFetchPayload>(HOME_FEED_KEY, fetchFeed, {
+        force,
+        onUpdate: (freshFeed) => {
+          latestFeed = freshFeed;
+          if (latestChannels) applyLocal(freshFeed, latestChannels);
+        },
+      }),
+      fetchRouteSWR<HomeChannelsFetchPayload>(
+        HOME_CHANNELS_KEY,
+        fetchChannels,
+        {
+          force,
+          onUpdate: (freshChannels) => {
+            latestChannels = freshChannels;
+            if (latestFeed) applyLocal(latestFeed, freshChannels);
+          },
+        }
+      ),
     ])
-      .then(async ([feedRes, channelsRes]) => {
-        const feedData = (await feedRes.json()) as Partial<FeedResponse> & {
-          error?: string;
-          dbUnavailable?: boolean;
-        };
-        const channelsData = (await channelsRes.json()) as {
-          channels?: ChannelSummary[];
-          error?: string;
-          dbUnavailable?: boolean;
-        };
-        if (cancelled) return;
-
-        if (
-          feedRes.status === 503 ||
-          channelsRes.status === 503 ||
-          feedData.dbUnavailable ||
-          channelsData.dbUnavailable
-        ) {
-          setDbUnavailable(true);
-          setErrorMessage(
-            feedData.error ??
-              channelsData.error ??
-              "PostgreSQL 17 is not connected."
-          );
-          setFeedGroups([]);
-          setChannels([]);
-          return;
-        }
-
-        if (!feedRes.ok || !channelsRes.ok) {
-          setDbUnavailable(false);
-          setErrorMessage(
-            feedData.error ?? channelsData.error ?? "Failed to load archive."
-          );
-          return;
-        }
-
-        setDbUnavailable(false);
-        setErrorMessage(null);
-        const nextFeedGroups = feedData.groups ?? [];
-        setFeedGroups(nextFeedGroups);
-        seedBlockPreviews(nextFeedGroups.flatMap((g) => g.blocks));
-        setOwner(feedData.owner ?? null);
-        setChannels(channelsData.channels ?? []);
+      .then(([feedData, channelsData]) => {
+        latestFeed = feedData;
+        latestChannels = channelsData;
+        applyLocal(feedData, channelsData);
       })
       .catch(() => {
         if (!cancelled) {
           setErrorMessage("Unable to reach loc.al server routes.");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
           setLoadedKey(currentKey);
         }
       });
@@ -811,7 +932,7 @@ export function HomeWorkspace() {
   );
   const activeArenaFeedNotice = arenaConnected ? arenaFeedNotice : null;
 
-  // Load live Are.na feed when signed in & connected
+  // Load live Are.na feed when signed in & connected (SWR cached)
   useEffect(() => {
     if (!arenaConnected) {
       return;
@@ -819,31 +940,50 @@ export function HomeWorkspace() {
 
     let cancelled = false;
     const currentArenaKey = `${arenaConnected}|${reloadTick}`;
+    const force = reloadTick > 0;
 
-    fetch("/api/arena/feed?limit=20", { cache: "no-store" })
-      .then(async (res) => {
+    const applyArena = (
+      data: ArenaFeedResponse & { error?: string }
+    ) => {
+      if (cancelled) return;
+      if (data.error) {
+        setArenaFeedNotice(data.error);
+        setArenaFeedLoadedKey(currentArenaKey);
+        return;
+      }
+      setArenaFeedItems(data.items ?? []);
+      setArenaNextCursor(data.meta?.nextCursor ?? null);
+      setArenaHasMore(Boolean(data.meta?.hasMore));
+      setArenaFeedNotice(data.notice ?? null);
+      setArenaFeedLoadedKey(currentArenaKey);
+    };
+
+    fetchRouteSWR<ArenaFeedResponse & { error?: string }>(
+      HOME_ARENA_FEED_KEY,
+      async () => {
+        const res = await fetch(HOME_ARENA_FEED_KEY, { cache: "no-store" });
         const data = (await res.json()) as ArenaFeedResponse & {
           error?: string;
         };
-        if (cancelled) return;
         if (!res.ok) {
-          setArenaFeedNotice(
+          throw new Error(
             data.error ?? "Could not reach Are.na live feed right now."
           );
-          return;
         }
-        setArenaFeedItems(data.items ?? []);
-        setArenaNextCursor(data.meta?.nextCursor ?? null);
-        setArenaHasMore(Boolean(data.meta?.hasMore));
-        setArenaFeedNotice(data.notice ?? null);
+        return data;
+      },
+      { force, onUpdate: applyArena }
+    )
+      .then((data) => {
+        applyArena(data);
       })
-      .catch(() => {
+      .catch((err) => {
         if (!cancelled) {
-          setArenaFeedNotice("Could not reach Are.na live feed right now.");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
+          setArenaFeedNotice(
+            err instanceof Error
+              ? err.message
+              : "Could not reach Are.na live feed right now."
+          );
           setArenaFeedLoadedKey(currentArenaKey);
         }
       });
@@ -1036,10 +1176,18 @@ export function HomeWorkspace() {
     return map;
   }, [channels]);
 
-  const handleChannelCreated = (channel: ChannelSummary) => {
-    setChannels((prev) => [channel, ...prev]);
-    router.push(`/${channel.ownerUsername}/${channel.slug}`);
-  };
+  const handleChannelCreated = useCallback(
+    (channel: ChannelSummary) => {
+      invalidateRouteCache("/api/channels");
+      invalidateRouteCache("/api/feed");
+      invalidateRouteCache("/api/users");
+      setChannels((prev) => [channel, ...prev]);
+      router.push(`/${channel.ownerUsername}/${channel.slug}`);
+    },
+    [router]
+  );
+
+  useChromeChannelCreated(handleChannelCreated);
 
   const handleJobQueued = (job: BridgeJobStatus) => {
     setConnectBanner(
@@ -1058,8 +1206,6 @@ export function HomeWorkspace() {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <TopBar onChannelCreated={handleChannelCreated} />
-
       <main className="w-full">
         {/* Exact Are.na Breadcrumb-Switcher Page Header */}
         <section className="px-[65px] py-[35px] max-[520px]:p-[15px]">
@@ -1140,6 +1286,12 @@ export function HomeWorkspace() {
 
               <Link
                 href={`/${encodeURIComponent(profileUsername)}`}
+                {...createRoutePrefetchHandlers(
+                  profileRouteKey(
+                    profileUsername,
+                    "sort=updated&visibility=all&origin=all"
+                  )
+                )}
                 className="pb-0.5 text-arena-fg-subtle transition-colors hover:text-arena-fg"
               >
                 Profile
@@ -1313,15 +1465,11 @@ export function HomeWorkspace() {
 
             {unifiedEntries.length === 0 ? (
               <div className="px-[65px] py-16 max-[520px]:px-[15px]">
-                <div className="mx-auto max-w-xl rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-6 py-14 text-center">
+                <div className="mx-auto max-w-xl rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-6 py-12 text-center">
                   <p className="text-sm font-medium text-arena-fg">
                     {arenaFeedLoading
                       ? "Loading live Are.na feed..."
-                      : "Your chronological feed is quiet"}
-                  </p>
-                  <p className="mt-1.5 text-xs text-arena-fg-muted">
-                    Create a channel and add files, URLs, or Markdown notes — or
-                    connect your Are.na account to stream live activity.
+                      : "No feed activity yet."}
                   </p>
                   <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
                     <button
@@ -1350,7 +1498,13 @@ export function HomeWorkspace() {
                         }
                         className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
                       >
-                        <span>Explore Channels ({channels.length})</span>
+                        <span>
+                          Explore Channels (
+                          <span className="arena-mono-axis">
+                            {channels.length}
+                          </span>
+                          )
+                        </span>
                       </button>
                     )}
                   </div>
@@ -1358,7 +1512,7 @@ export function HomeWorkspace() {
               </div>
             ) : (
               <div className="divide-y divide-arena-surface">
-                {feedPagination.items.map((entry) => {
+                {feedPagination.items.map((entry, entryIdx) => {
                   if (entry.source === "local") {
                     const group = entry.localGroup;
                     const groupBlockIds = group.blocks.map((b) => b.id);
@@ -1374,6 +1528,12 @@ export function HomeWorkspace() {
                           <p className="arena-wrap-anywhere text-[1.5rem] leading-[1.25] text-arena-fg-secondary max-[520px]:text-[1.15rem]">
                             <Link
                               href={`/${encodeURIComponent(group.actorUsername)}`}
+                              {...createRoutePrefetchHandlers(
+                                profileRouteKey(
+                                  group.actorUsername,
+                                  "sort=updated&visibility=all&origin=all"
+                                )
+                              )}
                               className="font-bold text-arena-fg hover:underline"
                             >
                               {group.actorFullName || group.actorUsername}
@@ -1387,6 +1547,9 @@ export function HomeWorkspace() {
                               href={`/${encodeURIComponent(
                                 group.channel.ownerUsername
                               )}/${encodeURIComponent(group.channel.slug)}`}
+                              {...createRoutePrefetchHandlers(
+                                channelRouteKey(group.channel.slug)
+                              )}
                               className={cn(
                                 "inline-flex items-baseline gap-1.5 font-bold hover:underline",
                                 VISIBILITY_TEXT[group.channel.visibility]
@@ -1416,10 +1579,11 @@ export function HomeWorkspace() {
 
                             {/* Centered 315px Flex-Wrap Square Card Grid */}
                             <div className="flex flex-wrap justify-center gap-x-[15px] gap-y-[45px] max-[520px]:gap-y-[25px]">
-                              {group.blocks.map((block) => (
+                              {group.blocks.map((block, blockIdx) => (
                                 <FeedLocalBlockCard
                                   key={`${group.id}-${block.id}`}
                                   block={block}
+                                  priority={entryIdx === 0 && blockIdx < 4}
                                   onOpen={(b) =>
                                     openBlockModal(
                                       b.id,
@@ -1560,6 +1724,7 @@ export function HomeWorkspace() {
                                 <FeedArenaBlockCard
                                   key={connectKey}
                                   block={block}
+                                  priority={entryIdx === 0 && blockIndex < 4}
                                   fallbackAuthor={group.actor.name}
                                   isConnectOpen={openConnectBlockKey === connectKey}
                                   onToggleConnect={() =>
@@ -1656,17 +1821,21 @@ export function HomeWorkspace() {
         />
       )}
 
-      <NewChannelModal
-        open={newChannelOpen}
-        onClose={() => setNewChannelOpen(false)}
-        onCreated={handleChannelCreated}
-      />
+      {newChannelOpen && (
+        <NewChannelModal
+          open={newChannelOpen}
+          onClose={() => setNewChannelOpen(false)}
+          onCreated={handleChannelCreated}
+        />
+      )}
 
-      <ArenaConnectModal
-        open={arenaModalOpen}
-        onClose={() => setArenaModalOpen(false)}
-        onSynced={loadWorkspace}
-      />
+      {arenaModalOpen && (
+        <ArenaConnectModal
+          open={arenaModalOpen}
+          onClose={() => setArenaModalOpen(false)}
+          onSynced={loadWorkspace}
+        />
+      )}
     </div>
   );
 }

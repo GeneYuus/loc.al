@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
+import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import {
   backdropVariants,
@@ -64,12 +65,14 @@ function formatBytes(bytes: number): string {
 export interface AddBlockModalProps {
   open: boolean;
   onClose: () => void;
+  defaultChannelId?: string | null;
   onCreated?: (detail: BlockCreatedEventDetail) => void;
 }
 
 export function AddBlockModal({
   open,
   onClose,
+  defaultChannelId = null,
   onCreated,
 }: AddBlockModalProps) {
   const pathname = usePathname();
@@ -156,7 +159,11 @@ export function AddBlockModal({
       .then((data: { channels?: ChannelSummary[]; error?: string } | null) => {
         if (cancelled) return;
         const allChannels = data?.channels ?? [];
-        const currentMatch = resolveCurrentOwnedChannel(pathname, allChannels);
+        const explicitMatch = defaultChannelId
+          ? allChannels.find((ch) => ch.id === defaultChannelId) ?? null
+          : null;
+        const currentMatch =
+          explicitMatch ?? resolveCurrentOwnedChannel(pathname, allChannels);
         const ordered = orderOwnedChannelsForPicker(
           allChannels,
           currentMatch?.id ?? null
@@ -175,7 +182,7 @@ export function AddBlockModal({
     return () => {
       cancelled = true;
     };
-  }, [open, pathname]);
+  }, [open, pathname, defaultChannelId]);
 
   const detected = useMemo(
     () => classifySmartBlockInput(inputValue),
@@ -499,8 +506,9 @@ export function AddBlockModal({
             if (e.target === e.currentTarget) handleClose();
           }}
         >
-          <motion.div
+          <LiquidGlassSurface
             ref={dialogRef}
+            variant="modal"
             variants={isMobileSheet ? sheetBottomVariants : glassModalVariants}
             initial="hidden"
             animate="visible"
@@ -885,7 +893,7 @@ export function AddBlockModal({
             {submitButtonLabel}
           </button>
         </div>
-          </motion.div>
+          </LiquidGlassSurface>
         </motion.div>
       )}
     </AnimatePresence>

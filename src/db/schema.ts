@@ -222,6 +222,9 @@ export const channels = pgTable(
       .default("none"),
     protectFromPrune: boolean("protect_from_prune").notNull().default(false),
     lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
+    localAddedAt: timestamp("local_added_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -231,6 +234,7 @@ export const channels = pgTable(
   },
   (table) => [
     index("channels_owner_id_idx").on(table.ownerId),
+    index("channels_owner_updated_idx").on(table.ownerId, table.updatedAt),
     index("channels_visibility_idx").on(table.visibility),
   ]
 );
@@ -276,6 +280,9 @@ export const blocks = pgTable(
       (): SQL =>
         sql`setweight(to_tsvector('english', coalesce(title, '')), 'A') || setweight(to_tsvector('english', coalesce(description_md, '')), 'B') || setweight(to_tsvector('english', coalesce(content_md, '')), 'C') || setweight(to_tsvector('english', coalesce(alt_text, '')), 'D')`
     ),
+    localAddedAt: timestamp("local_added_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -288,6 +295,9 @@ export const blocks = pgTable(
     index("blocks_type_idx").on(table.type),
     index("blocks_linked_channel_id_idx").on(table.linkedChannelId),
     index("blocks_sync_state_idx").on(table.syncState),
+    index("blocks_updated_at_idx").on(table.updatedAt),
+    index("blocks_local_file_path_idx").on(table.localFilePath),
+    index("blocks_thumb_file_path_idx").on(table.thumbFilePath),
     index("blocks_search_tsv_gin_idx").using("gin", table.searchTsv),
   ]
 );
@@ -314,6 +324,9 @@ export const connections = pgTable(
     localVerifiedSha256: text("local_verified_sha256"),
     onlinePrunedAt: timestamp("online_pruned_at", { withTimezone: true }),
     protectFromPrune: boolean("protect_from_prune").notNull().default(false),
+    localAddedAt: timestamp("local_added_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
     connectedAt: timestamp("connected_at", { withTimezone: true })
       .notNull()
       .defaultNow(),

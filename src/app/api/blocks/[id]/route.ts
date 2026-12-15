@@ -212,6 +212,7 @@ async function loadBlockDetail(
       ? row.block.onlinePrunedAt.toISOString()
       : null,
     protectFromPrune: row.block.protectFromPrune,
+    localAddedAt: row.block.localAddedAt.toISOString(),
     createdAt: row.block.createdAt.toISOString(),
     updatedAt: row.block.updatedAt.toISOString(),
     connectionCount: backlinks.length,

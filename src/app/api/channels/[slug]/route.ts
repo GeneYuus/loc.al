@@ -104,6 +104,7 @@ export async function GET(
         syncState: connections.syncState,
         onlinePrunedAt: connections.onlinePrunedAt,
         protectFromPrune: connections.protectFromPrune,
+        localAddedAt: connections.localAddedAt,
         connectedAt: connections.connectedAt,
         block: blocks,
         authorUsername: users.username,
@@ -181,6 +182,7 @@ export async function GET(
           ? row.onlinePrunedAt.toISOString()
           : null,
         protectFromPrune: row.protectFromPrune,
+        localAddedAt: row.localAddedAt.toISOString(),
         connectedAt: row.connectedAt.toISOString(),
         block: {
           id: row.block.id,
@@ -216,6 +218,7 @@ export async function GET(
             ? row.block.onlinePrunedAt.toISOString()
             : null,
           protectFromPrune: row.block.protectFromPrune,
+          localAddedAt: row.block.localAddedAt.toISOString(),
           createdAt: row.block.createdAt.toISOString(),
           updatedAt: row.block.updatedAt.toISOString(),
           connectionCount: Number(row.connectionCount ?? 0),
@@ -246,6 +249,7 @@ export async function GET(
       lastSyncedAt: found.channel.lastSyncedAt
         ? found.channel.lastSyncedAt.toISOString()
         : null,
+      localAddedAt: found.channel.localAddedAt.toISOString(),
       createdAt: found.channel.createdAt.toISOString(),
       updatedAt: found.channel.updatedAt.toISOString(),
       blockCount: hydratedConnections.length,

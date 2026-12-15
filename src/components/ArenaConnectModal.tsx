@@ -5,6 +5,7 @@ import Link from "next/link";
 import { AnimatePresence, motion } from "motion/react";
 import { ArrowRight, Check, ExternalLink, RefreshCw, Unlink, X } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
+import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import { backdropVariants, glassModalVariants } from "@/lib/motion";
 import type { ArenaConnectionSummary, SyncRunSummary } from "@/lib/types";
@@ -164,8 +165,9 @@ export function ArenaConnectModal({
             if (e.target === e.currentTarget && !isBusy) onClose();
           }}
         >
-          <motion.div
+          <LiquidGlassSurface
             ref={dialogRef}
+            variant="modal"
             variants={glassModalVariants}
             initial="hidden"
             animate="visible"
@@ -326,7 +328,7 @@ export function ArenaConnectModal({
             </p>
           )}
         </div>
-          </motion.div>
+          </LiquidGlassSurface>
         </motion.div>
       )}
     </AnimatePresence>

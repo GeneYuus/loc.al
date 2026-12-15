@@ -27,8 +27,13 @@ export function isChannelSyncUpToDate(params: {
   localLastSyncedAt: string | Date | null | undefined;
   forceFull?: boolean;
   needsOwnerRepair?: boolean;
+  needsTimestampRepair?: boolean;
 }): boolean {
-  if (params.forceFull || params.needsOwnerRepair) {
+  if (
+    params.forceFull ||
+    params.needsOwnerRepair ||
+    params.needsTimestampRepair
+  ) {
     return false;
   }
   const localMs = parseIsoTimestampMs(params.localLastSyncedAt);

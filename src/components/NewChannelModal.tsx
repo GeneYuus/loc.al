@@ -4,6 +4,7 @@ import React, { useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { X } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
+import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import { backdropVariants, glassModalVariants } from "@/lib/motion";
 import type { ChannelVisibility } from "@/lib/tokens";
@@ -126,8 +127,9 @@ export function NewChannelModal({
             if (e.target === e.currentTarget) onClose();
           }}
         >
-          <motion.div
+          <LiquidGlassSurface
             ref={dialogRef}
+            variant="modal"
             variants={glassModalVariants}
             initial="hidden"
             animate="visible"
@@ -245,7 +247,7 @@ export function NewChannelModal({
             </button>
           </div>
         </form>
-          </motion.div>
+          </LiquidGlassSurface>
         </motion.div>
       )}
     </AnimatePresence>

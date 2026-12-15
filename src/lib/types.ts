@@ -128,6 +128,7 @@ export interface ChannelSummary {
   bridgeSyncMode: BridgeSyncMode;
   protectFromPrune?: boolean;
   lastSyncedAt: string | null;
+  localAddedAt?: string | null;
   createdAt: string;
   updatedAt: string;
   blockCount: number;
@@ -174,6 +175,7 @@ export interface BlockSummary {
   localVerifiedSha256?: string | null;
   onlinePrunedAt?: string | null;
   protectFromPrune?: boolean;
+  localAddedAt?: string | null;
   createdAt: string;
   updatedAt: string;
   connectionCount?: number;
@@ -195,6 +197,7 @@ export interface ConnectionWithBlock {
   localVerifiedSha256?: string | null;
   onlinePrunedAt?: string | null;
   protectFromPrune?: boolean;
+  localAddedAt?: string | null;
   connectedAt: string;
   block: BlockSummary;
 }
@@ -252,6 +255,8 @@ export interface BridgeRemoteBlockPreview {
   state: string;
   position: number | null;
   pinned: boolean;
+  createdAt?: string | null;
+  connectedAt?: string | null;
   updatedAt: string;
 }
 
@@ -267,6 +272,7 @@ export interface BridgeRemoteChannelPreview {
   blockCount: number;
   totalContents: number;
   arenaUrl: string;
+  createdAt?: string | null;
   updatedAt: string;
 }
 

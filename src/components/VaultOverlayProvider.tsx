@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { ArenaIcon } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
+import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import {
   backdropVariants,
@@ -137,6 +138,10 @@ export function VaultOverlayProvider({
   const [refreshing, setRefreshing] = useState(false);
   const evaluatedHomeVisitRef = useRef(false);
   const splashRef = useRef<HTMLDivElement>(null);
+  const summaryFetchedAtRef = useRef<number>(0);
+  const summaryInflightRef = useRef<Promise<void> | null>(null);
+
+  const VAULT_SUMMARY_CACHE_TTL_MS = 30_000;
 
   // Sync unauthenticated guest browser preference on client mount
   useEffect(() => {
@@ -201,61 +206,80 @@ export function VaultOverlayProvider({
     [authenticated, preferences, applyAuthSnapshot]
   );
 
-  const refreshVaultSummary = useCallback(async () => {
-    setRefreshing(true);
-    try {
-      const [syncRes, channelsRes, blocksRes] = await Promise.all([
-        fetch("/api/sync/status", { cache: "no-store" }).catch(() => null),
-        fetch("/api/channels", { cache: "no-store" }).catch(() => null),
-        fetch("/api/blocks?limit=1", { cache: "no-store" }).catch(() => null),
-      ]);
-
-      let nextSync: SyncStatusResponse | null = null;
-      if (syncRes && syncRes.ok) {
-        nextSync = (await syncRes.json()) as SyncStatusResponse;
-        setSyncStatus(nextSync);
-      } else {
-        setSyncStatus(null);
-      }
-
-      let channelCount = 0;
-      if (channelsRes && channelsRes.ok) {
-        const chData = (await channelsRes.json()) as {
-          channels?: unknown[];
-        };
-        channelCount = Array.isArray(chData.channels)
-          ? chData.channels.length
-          : 0;
-      }
-
-      let blockCount = 0;
-      if (blocksRes && blocksRes.ok) {
-        const blkData = (await blocksRes.json()) as {
-          total?: number;
-          blocks?: unknown[];
-        };
-        blockCount =
-          typeof blkData.total === "number"
-            ? blkData.total
-            : Array.isArray(blkData.blocks)
-              ? blkData.blocks.length
-              : 0;
-      }
-
-      const prunedCount =
-        nextSync?.archivedConnections?.length ??
-        nextSync?.stats?.archivedLocalOnlyCount ??
-        0;
-
-      setCounts({
-        channels: channelCount,
-        blocks: blockCount,
-        pruned: prunedCount,
-        loaded: true,
-      });
-    } finally {
-      setRefreshing(false);
+  const refreshVaultSummary = useCallback(async (force = false) => {
+    const now = Date.now();
+    if (
+      !force &&
+      summaryFetchedAtRef.current > 0 &&
+      now - summaryFetchedAtRef.current < VAULT_SUMMARY_CACHE_TTL_MS
+    ) {
+      return;
     }
+    if (summaryInflightRef.current) {
+      return summaryInflightRef.current;
+    }
+
+    setRefreshing(true);
+    const task = (async () => {
+      try {
+        const [syncRes, channelsRes, blocksRes] = await Promise.all([
+          fetch("/api/sync/status", { cache: "no-store" }).catch(() => null),
+          fetch("/api/channels", { cache: "no-store" }).catch(() => null),
+          fetch("/api/blocks?limit=1", { cache: "no-store" }).catch(() => null),
+        ]);
+
+        let nextSync: SyncStatusResponse | null = null;
+        if (syncRes && syncRes.ok) {
+          nextSync = (await syncRes.json()) as SyncStatusResponse;
+          setSyncStatus(nextSync);
+        } else {
+          setSyncStatus(null);
+        }
+
+        let channelCount = 0;
+        if (channelsRes && channelsRes.ok) {
+          const chData = (await channelsRes.json()) as {
+            channels?: unknown[];
+          };
+          channelCount = Array.isArray(chData.channels)
+            ? chData.channels.length
+            : 0;
+        }
+
+        let blockCount = 0;
+        if (blocksRes && blocksRes.ok) {
+          const blkData = (await blocksRes.json()) as {
+            total?: number;
+            blocks?: unknown[];
+          };
+          blockCount =
+            typeof blkData.total === "number"
+              ? blkData.total
+              : Array.isArray(blkData.blocks)
+                ? blkData.blocks.length
+                : 0;
+        }
+
+        const prunedCount =
+          nextSync?.archivedConnections?.length ??
+          nextSync?.stats?.archivedLocalOnlyCount ??
+          0;
+
+        setCounts({
+          channels: channelCount,
+          blocks: blockCount,
+          pruned: prunedCount,
+          loaded: true,
+        });
+        summaryFetchedAtRef.current = Date.now();
+      } finally {
+        summaryInflightRef.current = null;
+        setRefreshing(false);
+      }
+    })();
+
+    summaryInflightRef.current = task;
+    return task;
   }, []);
 
   // Open the Liquid Glass splash screen at most once per browser session on home visits
@@ -288,13 +312,13 @@ export function VaultOverlayProvider({
     }
   }, [pathname, authLoading, authenticated, preferences.showLandingSplash]);
 
-  // Refresh local vault telemetry whenever the splash screen opens
+  // Strictly defer the 3 summary fetches until the splash overlay opens (cached 30s)
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       if (!cancelled) {
-        void refreshVaultSummary();
+        void refreshVaultSummary(false);
       }
     }, 0);
     return () => {
@@ -376,8 +400,9 @@ export function VaultOverlayProvider({
             }}
             className="arena-scrim fixed inset-0 z-[80] flex items-center justify-center p-4 sm:p-6"
           >
-            <motion.div
+            <LiquidGlassSurface
               ref={splashRef}
+              variant="modal"
               variants={glassModalVariants}
               initial="hidden"
               animate="visible"
@@ -385,23 +410,18 @@ export function VaultOverlayProvider({
               className="arena-liquid-glass relative w-full max-w-[540px] overflow-hidden rounded-2xl p-6 sm:p-8"
             >
               {/* Header row */}
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <div className="flex items-center gap-2.5 text-arena-fg">
-                    <ArenaIcon name="ArenaLogo" size={18} label="loc.al" />
-                    <span className="text-lg font-bold tracking-tight">
-                      loc.al
-                    </span>
-                  </div>
-                  <p className="mt-1.5 text-xs text-arena-fg-muted">
-                    Local Are.na archive, sync bridge, and zero-API offline vault
-                  </p>
+              <div className="flex items-center justify-between gap-4">
+                <div className="flex items-center gap-2.5 text-arena-fg">
+                  <ArenaIcon name="ArenaLogo" size={18} label="loc.al" />
+                  <span className="text-lg font-bold tracking-tight">
+                    loc.al
+                  </span>
                 </div>
 
                 <button
                   type="button"
                   onClick={dismiss}
-                  aria-label="Close splash screen and enter Are.na view"
+                  aria-label="Close splash screen"
                   className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-arena-border/60 bg-arena-bg/40 text-arena-fg-muted transition-colors hover:border-arena-border-strong hover:text-arena-fg"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
@@ -410,11 +430,11 @@ export function VaultOverlayProvider({
 
               {/* Three ultra-simple primary vault destinations */}
               <div className="arena-liquid-glass-well mt-6 divide-y divide-arena-border/60 rounded-xl">
-                {/* 1. Prominent Pruned Files label */}
+                {/* 1. Pruned Files */}
                 <button
                   type="button"
                   onClick={() => navigateAndClose("/offline?view=pruned")}
-                  className="group flex w-full cursor-pointer items-center justify-between gap-4 px-4 py-4 text-left transition-colors hover:bg-arena-surface/60 first:rounded-t-xl"
+                  className="group flex w-full cursor-pointer items-center justify-between gap-4 px-4 py-3.5 text-left transition-colors hover:bg-arena-surface/60 first:rounded-t-xl"
                 >
                   <div className="flex min-w-0 items-start gap-3">
                     <Archive
@@ -426,12 +446,12 @@ export function VaultOverlayProvider({
                         <span className="text-sm font-semibold text-arena-fg">
                           Pruned Files
                         </span>
-                        <span className="arena-mono-axis text-xs font-medium text-arena-open-fg">
+                        <span className="arena-mono-axis text-[0.78125rem] font-medium text-arena-open-fg">
                           {counts.loaded ? counts.pruned : "—"}
                         </span>
                       </div>
-                      <p className="mt-0.5 text-xs text-arena-fg-muted">
-                        Locally archived blocks freed from Are.na with SHA-256 verification
+                      <p className="mt-0.5 text-[0.78125rem] text-arena-fg-muted">
+                        Archived locally · SHA-256
                       </p>
                     </div>
                   </div>
@@ -445,7 +465,7 @@ export function VaultOverlayProvider({
                 <button
                   type="button"
                   onClick={() => navigateAndClose("/bridge?tab=sync")}
-                  className="group flex w-full cursor-pointer items-center justify-between gap-4 px-4 py-4 text-left transition-colors hover:bg-arena-surface/60"
+                  className="group flex w-full cursor-pointer items-center justify-between gap-4 px-4 py-3.5 text-left transition-colors hover:bg-arena-surface/60"
                 >
                   <div className="flex min-w-0 items-start gap-3">
                     <RefreshCw
@@ -456,16 +476,11 @@ export function VaultOverlayProvider({
                       aria-hidden="true"
                     />
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                        <span className="text-sm font-semibold text-arena-fg">
-                          Sync Bridge
-                        </span>
-                        <span className="arena-mono-axis text-xs text-arena-fg-muted">
-                          {syncSummary.headline}
-                        </span>
-                      </div>
-                      <p className="mt-0.5 truncate text-xs text-arena-fg-muted">
-                        {syncSummary.detail}
+                      <span className="block text-sm font-semibold text-arena-fg">
+                        Sync Bridge
+                      </span>
+                      <p className="arena-mono-axis mt-0.5 truncate text-[0.78125rem] text-arena-fg-muted">
+                        {syncSummary.headline}
                       </p>
                     </div>
                   </div>
@@ -475,11 +490,11 @@ export function VaultOverlayProvider({
                   />
                 </button>
 
-                {/* 3. Dedicated Offline View */}
+                {/* 3. Offline View */}
                 <button
                   type="button"
                   onClick={() => navigateAndClose("/offline")}
-                  className="group flex w-full cursor-pointer items-center justify-between gap-4 px-4 py-4 text-left transition-colors hover:bg-arena-surface/60 last:rounded-b-xl"
+                  className="group flex w-full cursor-pointer items-center justify-between gap-4 px-4 py-3.5 text-left transition-colors hover:bg-arena-surface/60 last:rounded-b-xl"
                 >
                   <div className="flex min-w-0 items-start gap-3">
                     <HardDrive
@@ -491,14 +506,14 @@ export function VaultOverlayProvider({
                         <span className="text-sm font-semibold text-arena-fg">
                           Offline View
                         </span>
-                        <span className="arena-mono-axis text-xs text-arena-fg-muted">
+                        <span className="arena-mono-axis text-[0.78125rem] text-arena-fg-muted">
                           {counts.loaded
                             ? `${counts.channels} channels · ${counts.blocks} blocks`
-                            : "Loading local vault..."}
+                            : "—"}
                         </span>
                       </div>
-                      <p className="mt-0.5 text-xs text-arena-fg-muted">
-                        Full local Are.na replication served directly from disk
+                      <p className="mt-0.5 text-[0.78125rem] text-arena-fg-muted">
+                        Local disk mirror
                       </p>
                     </div>
                   </div>
@@ -509,7 +524,7 @@ export function VaultOverlayProvider({
                 </button>
               </div>
 
-              {/* Footer: per-account home visit toggle + primary Are.na view CTA */}
+              {/* Footer: per-account home visit toggle + primary Feed CTA */}
               <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-arena-border/50 pt-4">
                 <button
                   type="button"
@@ -540,7 +555,7 @@ export function VaultOverlayProvider({
                     />
                   </span>
                   <span className="text-xs text-arena-fg-secondary transition-colors group-hover:text-arena-fg">
-                    Show on home visits
+                    Show on visit
                   </span>
                 </button>
 
@@ -549,11 +564,11 @@ export function VaultOverlayProvider({
                   onClick={dismiss}
                   className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-arena-fg px-5 py-2.5 text-xs font-semibold text-arena-bg transition-opacity hover:opacity-90"
                 >
-                  <span>Enter Are.na View</span>
+                  <span>Enter Feed</span>
                   <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </div>
-            </motion.div>
+            </LiquidGlassSurface>
           </motion.div>
         )}
       </AnimatePresence>

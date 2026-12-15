@@ -11,7 +11,6 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
-import { TopBar } from "@/components/TopBar";
 import type {
   ArenaNotificationItem,
   LocalSystemNotificationItem,
@@ -228,7 +227,6 @@ export function NotificationsWorkspace() {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <TopBar />
 
       <main className="mx-auto max-w-[1040px] px-4 py-8 sm:px-6 sm:py-10">
         <header className="flex flex-col justify-between gap-4 border-b border-arena-border pb-6 sm:flex-row sm:items-end">

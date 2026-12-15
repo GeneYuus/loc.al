@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Plus, Search, X } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
+import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
 import { useKeyboardListNavigation } from "@/hooks/use-keyboard-list-navigation";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type { BridgeJobStatus, ChannelSummary } from "@/lib/types";
@@ -222,8 +223,9 @@ export function BridgeConnectPopover({
   );
 
   return (
-    <div
+    <LiquidGlassSurface
       ref={containerRef}
+      variant="popover"
       role="dialog"
       aria-label={`Connect remote block ${blockTitle ?? arenaBlockId} to local channels`}
       onClick={(e) => e.stopPropagation()}
@@ -355,6 +357,6 @@ export function BridgeConnectPopover({
           {submitting ? "Queuing..." : "Mirror & Connect"}
         </button>
       </div>
-    </div>
+    </LiquidGlassSurface>
   );
 }

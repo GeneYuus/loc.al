@@ -7,8 +7,8 @@ import { MessageSquare, RefreshCw, Search, X } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { BlockCard } from "@/components/BlockCard";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
+import { useChromeSearchBinding } from "@/components/AppChrome";
 import { PaginationBar } from "@/components/PaginationBar";
-import { TopBar } from "@/components/TopBar";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import {
   buildUrlWithParams,
@@ -202,13 +202,10 @@ export function SearchWorkspace() {
     setReloadTick((t) => t + 1);
   }, []);
 
+  useChromeSearchBinding(inputValue, setInputValue);
+
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <TopBar
-        searchQuery={inputValue}
-        onSearchChange={(val) => setInputValue(val)}
-      />
-
       <main className="mx-auto max-w-[1440px] px-4 py-8 sm:px-6 sm:py-10">
         {/* Search Header & Query Form */}
         <section className="border-b border-arena-border pb-8">

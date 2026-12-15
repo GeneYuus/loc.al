@@ -80,11 +80,18 @@
   --arena-shadow-1: 0px 0px 20px 0px var(--arena-fg-shadow);
   --arena-blur-1: blur(18px);
 
+  /* @aredotna/tokens optical blend mode (light) */
+  --arena-blend: multiply;
+
   /* Apple Liquid Glass surface tokens (light) */
   --arena-glass-bg: rgba(255, 255, 255, 0.72);
   --arena-glass-bg-elevated: rgba(255, 255, 255, 0.84);
   --arena-glass-bar-bg: rgba(255, 255, 255, 0.78);
   --arena-glass-well: rgba(247, 247, 247, 0.62);
+  --arena-glass-modal-filter: blur(24px) saturate(190%) brightness(1.03);
+  --arena-glass-bar-filter: blur(20px) saturate(180%);
+  --arena-glass-spot: rgba(255, 255, 255, 0.11);
+  --arena-glass-spot-edge: rgba(255, 255, 255, 0.035);
   --arena-glass-sheen: linear-gradient(
     180deg,
     rgba(255, 255, 255, 0.44) 0%,
@@ -143,11 +150,18 @@
   --arena-bg-light: rgba(26, 26, 26, 0.6);
   --arena-bg-heavy: rgba(0, 0, 0, 0.95);
 
+  /* @aredotna/tokens optical blend mode (dark) */
+  --arena-blend: screen;
+
   /* Apple Liquid Glass surface tokens (dark) */
   --arena-glass-bg: rgba(20, 20, 22, 0.74);
   --arena-glass-bg-elevated: rgba(26, 26, 29, 0.84);
   --arena-glass-bar-bg: rgba(14, 14, 16, 0.78);
   --arena-glass-well: rgba(255, 255, 255, 0.045);
+  --arena-glass-modal-filter: blur(24px) saturate(185%) brightness(0.94);
+  --arena-glass-bar-filter: blur(20px) saturate(175%);
+  --arena-glass-spot: rgba(255, 255, 255, 0.085);
+  --arena-glass-spot-edge: rgba(255, 255, 255, 0.025);
   --arena-glass-sheen: linear-gradient(
     180deg,
     rgba(255, 255, 255, 0.09) 0%,
@@ -205,11 +219,18 @@
   --arena-bg-light: #f5f1f099;
   --arena-bg-heavy: #f5f1f0f2;
 
+  /* @aredotna/tokens optical blend mode (dawn) */
+  --arena-blend: multiply;
+
   /* Apple Liquid Glass surface tokens (dawn) */
   --arena-glass-bg: rgba(245, 241, 240, 0.75);
   --arena-glass-bg-elevated: rgba(249, 246, 245, 0.86);
   --arena-glass-bar-bg: rgba(245, 241, 240, 0.8);
   --arena-glass-well: rgba(234, 230, 229, 0.62);
+  --arena-glass-modal-filter: blur(24px) saturate(190%) brightness(1.03);
+  --arena-glass-bar-filter: blur(20px) saturate(180%);
+  --arena-glass-spot: rgba(255, 255, 255, 0.11);
+  --arena-glass-spot-edge: rgba(255, 255, 255, 0.035);
   --arena-glass-sheen: linear-gradient(
     180deg,
     rgba(255, 255, 255, 0.42) 0%,
@@ -267,11 +288,18 @@
   --arena-bg-light: #342e3899;
   --arena-bg-heavy: #16171ef2;
 
+  /* @aredotna/tokens optical blend mode (dusk) */
+  --arena-blend: screen;
+
   /* Apple Liquid Glass surface tokens (dusk) */
   --arena-glass-bg: rgba(28, 27, 36, 0.75);
   --arena-glass-bg-elevated: rgba(34, 32, 44, 0.86);
   --arena-glass-bar-bg: rgba(22, 23, 30, 0.8);
   --arena-glass-well: rgba(231, 219, 240, 0.055);
+  --arena-glass-modal-filter: blur(24px) saturate(185%) brightness(0.94);
+  --arena-glass-bar-filter: blur(20px) saturate(175%);
+  --arena-glass-spot: rgba(231, 219, 240, 0.09);
+  --arena-glass-spot-edge: rgba(231, 219, 240, 0.025);
   --arena-glass-sheen: linear-gradient(
     180deg,
     rgba(231, 219, 240, 0.1) 0%,
@@ -378,6 +406,7 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
     gap: var(--arena-space-4);
+    contain: layout style;
   }
 
   @media (min-width: 1200px) {
@@ -391,6 +420,7 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 175px), 1fr));
     gap: var(--arena-space-3);
+    contain: layout style;
   }
 
   @media (min-width: 1200px) {
@@ -406,6 +436,8 @@
     border: 1px solid var(--arena-border);
     background-color: var(--arena-bg);
     border-radius: var(--arena-radius-1);
+    content-visibility: auto;
+    contain-intrinsic-size: 315px 350px;
     transition: border-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
   }
 
@@ -455,8 +487,8 @@
     background-image: var(--arena-glass-sheen);
     border: 1px solid var(--arena-glass-border);
     box-shadow: var(--arena-glass-shadow);
-    backdrop-filter: blur(28px) saturate(185%);
-    -webkit-backdrop-filter: blur(28px) saturate(185%);
+    backdrop-filter: var(--arena-glass-modal-filter);
+    -webkit-backdrop-filter: var(--arena-glass-modal-filter);
   }
 
   /* Crisp Apple Liquid Glass (subtle) — dropdown menus & floating popovers */
@@ -475,8 +507,35 @@
     background-image: var(--arena-glass-sheen);
     border-color: var(--arena-glass-border);
     box-shadow: inset 0 1px 0 0 var(--arena-glass-specular);
-    backdrop-filter: blur(20px) saturate(180%);
-    -webkit-backdrop-filter: blur(20px) saturate(180%);
+    backdrop-filter: var(--arena-glass-bar-filter);
+    -webkit-backdrop-filter: var(--arena-glass-bar-filter);
+  }
+
+  /* Whisper-subtle reactive specular catchlight driven by LiquidGlassTicker (fine-pointer desktop only) */
+  :where(.arena-glass-sheen-reactive) {
+    position: relative;
+  }
+
+  .arena-glass-sheen-reactive {
+    --glass-spot-x: 50%;
+    --glass-spot-y: 0%;
+  }
+
+  .arena-glass-sheen-reactive::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    z-index: 1;
+    opacity: 0;
+    background: radial-gradient(
+      260px circle at var(--glass-spot-x) var(--glass-spot-y),
+      var(--arena-glass-spot) 0%,
+      var(--arena-glass-spot-edge) 38%,
+      transparent 70%
+    );
+    transition: opacity 220ms cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   /* Recessed nested well inside Liquid Glass sheets */
@@ -493,7 +552,23 @@
   }
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .arena-glass-sheen-reactive:hover::before {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .arena-glass-sheen-reactive::before {
+    display: none;
+  }
+}
+
 @media (prefers-reduced-transparency: reduce) {
+  .arena-glass-sheen-reactive::before {
+    display: none;
+  }
+
   .arena-liquid-glass,
   .arena-liquid-glass-subtle,
   .arena-liquid-glass-bar,

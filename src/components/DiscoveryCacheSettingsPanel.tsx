@@ -282,21 +282,12 @@ export function DiscoveryCacheSettingsPanel({
           : "rounded-[3px] border border-arena-border bg-arena-surface p-5 sm:p-6"
       )}
     >
-      <div className="flex flex-col justify-between gap-3 border-b border-arena-border pb-4 sm:flex-row sm:items-end">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2 text-xs text-arena-fg-muted">
-            <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Discovery Feed &amp; Bounded Ephemeral Cache</span>
-          </div>
-          <h2 className="text-base font-medium text-arena-fg">
-            Recency Half-Life, Disk Budget &amp; Optional Miniflux RSS
+      <div className="flex flex-col justify-between gap-3 border-b border-arena-surface pb-4 sm:flex-row sm:items-end">
+        <div className="flex items-center gap-2">
+          <SlidersHorizontal className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
+          <h2 className="text-sm font-medium text-arena-fg">
+            Discovery Cache
           </h2>
-          <p className="text-xs text-arena-fg-muted">
-            Ephemeral thumbnails live exclusively in{" "}
-            <span className="arena-mono-axis">/data/media/discovery-cache/</span>{" "}
-            and are LRU-evicted above 95% down to 85%. Permanent vault blocks
-            are never evicted.
-          </p>
         </div>
 
         <button
@@ -446,28 +437,18 @@ export function DiscoveryCacheSettingsPanel({
                 className="w-28 rounded-[3px] border border-arena-border bg-arena-surface px-3 py-1.5 text-xs text-arena-fg focus:border-arena-focus focus:bg-arena-bg focus:outline-none"
               />
               <span className="text-xs text-arena-fg-muted">
-                GB max in <span className="arena-mono-axis">discovery-cache/</span>
+                GB max · <span className="arena-mono-axis">discovery-cache/</span>
               </span>
             </div>
-            <p className="text-[11px] text-arena-fg-muted">
-              Default is 10 GB. Eviction runs daily via worker or on demand
-              below.
-            </p>
           </div>
         </div>
 
         {/* Optional Miniflux RSS Integration */}
         <div className="space-y-4 rounded-[3px] border border-arena-border bg-arena-bg p-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="space-y-0.5">
-              <div className="flex items-center gap-2 text-xs font-medium text-arena-fg">
-                <Rss className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
-                <span>Optional Miniflux RSS Adapter</span>
-              </div>
-              <p className="text-[11px] text-arena-fg-muted">
-                Off by default. When enabled, unread RSS entries blend into
-                Discovery with a 1-click Connect → button to save permanently.
-              </p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs font-medium text-arena-fg">
+              <Rss className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
+              <span>Miniflux RSS</span>
             </div>
 
             <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-arena-fg">

@@ -13,7 +13,6 @@ import {
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { PaginationBar } from "@/components/PaginationBar";
-import { TopBar } from "@/components/TopBar";
 import { buildUrlWithParams, parsePageParam } from "@/lib/pagination";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
@@ -215,7 +214,6 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <TopBar />
 
       <main className="mx-auto max-w-[1440px] px-4 py-8 sm:px-6 sm:py-10">
         <div className="mb-5">

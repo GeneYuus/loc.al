@@ -31,6 +31,7 @@ import {
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { ConnectPopover } from "@/components/ConnectPopover";
+import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
 import { MarkdownProse } from "@/components/MarkdownProse";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import {
@@ -961,6 +962,27 @@ export function BlockLightbox({
     ? discoveryItem!.publishedAt
     : block?.createdAt ?? null;
 
+  const mirroredDate = (() => {
+    if (
+      isEphemeralDiscovery ||
+      !block ||
+      block.origin !== "arena_bridged" ||
+      !block.localAddedAt ||
+      !displayDate
+    ) {
+      return null;
+    }
+    const localMs = Date.parse(block.localAddedAt);
+    const canonicalMs = Date.parse(displayDate);
+    if (!Number.isFinite(localMs) || !Number.isFinite(canonicalMs)) {
+      return null;
+    }
+    if (Math.abs(localMs - canonicalMs) <= 5 * 60 * 1000) {
+      return null;
+    }
+    return block.localAddedAt;
+  })();
+
   const originalMediaUrl = isEphemeralDiscovery
     ? toMediaUrl(discoveryItem!.thumbPath) ||
       (isSafeHttpUrl(discoveryItem!.remoteThumbUrl) ? discoveryItem!.remoteThumbUrl : null)
@@ -1503,6 +1525,18 @@ export function BlockLightbox({
                       </div>
                     )}
 
+                    {mirroredDate && (
+                      <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.72rem] text-arena-fg-muted/75">
+                        <dt className="shrink-0">Mirrored</dt>
+                        <dd
+                          title={formatCompactDate(mirroredDate)}
+                          className="arena-mono-axis min-w-0 truncate text-right text-arena-fg-muted/75"
+                        >
+                          {formatRelativeAge(mirroredDate)}
+                        </dd>
+                      </div>
+                    )}
+
                     <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
                       <dt className="shrink-0">By</dt>
                       <dd className="min-w-0 truncate text-right font-semibold text-arena-fg">
@@ -1765,7 +1799,8 @@ export function BlockLightbox({
                     </button>
 
                     {moreMenuOpen && (
-                      <div
+                      <LiquidGlassSurface
+                        variant="popover"
                         role="menu"
                         aria-label="Block actions"
                         className="arena-liquid-glass-subtle absolute top-full left-0 z-[50] mt-1.5 w-48 min-w-[176px] overflow-hidden rounded-xl py-1"
@@ -1860,7 +1895,7 @@ export function BlockLightbox({
                             </button>
                           </>
                         )}
-                      </div>
+                      </LiquidGlassSurface>
                     )}
                   </div>
                 )}
@@ -2277,8 +2312,9 @@ export function BlockLightbox({
       }}
       className="arena-scrim fixed inset-0 z-[70] h-full w-full max-w-full overflow-hidden p-0 min-[521px]:p-4 sm:p-5 lg:p-6"
     >
-      <motion.div
+      <LiquidGlassSurface
         ref={lightboxRef}
+        variant="modal"
         variants={glassModalVariants}
         initial="hidden"
         animate="visible"
@@ -2298,7 +2334,7 @@ export function BlockLightbox({
             {innerLayout}
           </motion.div>
         </AnimatePresence>
-      </motion.div>
+      </LiquidGlassSurface>
     </motion.div>
   );
 }

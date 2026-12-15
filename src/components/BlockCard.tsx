@@ -49,6 +49,7 @@ function getHostname(url: string | null): string | null {
 
 export interface BlockCardProps {
   block: BlockSummary;
+  priority?: boolean;
   isPinned?: boolean;
   draggable?: boolean;
   isDragTarget?: boolean;
@@ -62,8 +63,9 @@ export interface BlockCardProps {
   onDrop?: (e: React.DragEvent) => void;
 }
 
-export function BlockCard({
+function BlockCardInner({
   block,
+  priority = false,
   isPinned = false,
   draggable = false,
   isDragTarget = false,
@@ -161,6 +163,9 @@ export function BlockCard({
               <img
                 src={previewImageUrl}
                 alt={block.altText || displayTitle}
+                loading={priority ? "eager" : "lazy"}
+                decoding="async"
+                fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}
                 className="max-h-full max-w-full object-contain"
@@ -200,6 +205,9 @@ export function BlockCard({
                 <img
                   src={previewImageUrl}
                   alt={block.altText || displayTitle}
+                  loading={priority ? "eager" : "lazy"}
+                  decoding="async"
+                  fetchPriority={priority ? "high" : undefined}
                   referrerPolicy="no-referrer"
                   onError={() => setImgFailed(true)}
                   className="h-full w-full object-cover"
@@ -258,6 +266,9 @@ export function BlockCard({
               <img
                 src={previewImageUrl}
                 alt={block.altText || displayTitle}
+                loading={priority ? "eager" : "lazy"}
+                decoding="async"
+                fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}
                 className="h-full w-full object-cover"
@@ -457,3 +468,6 @@ export function BlockCard({
     </article>
   );
 }
+
+export const BlockCard = React.memo(BlockCardInner);
+BlockCard.displayName = "BlockCard";

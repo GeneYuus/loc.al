@@ -1,10 +1,11 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence } from "motion/react";
 import { Check, Plus, Search, X } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
+import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
 import { useKeyboardListNavigation } from "@/hooks/use-keyboard-list-navigation";
 import { glassPopoverVariants } from "@/lib/motion";
 import type { ChannelVisibility } from "@/lib/tokens";
@@ -318,9 +319,10 @@ export function ConnectPopover({
   return (
     <AnimatePresence>
       {open && (
-        <motion.div
+        <LiquidGlassSurface
           key="connect-popover"
           ref={containerRef}
+          variant="popover"
           role="dialog"
           aria-label={
             isChannelNestMode
@@ -477,7 +479,7 @@ export function ConnectPopover({
         <span>↑↓ navigate · Enter toggle</span>
         <span>Esc close</span>
       </div>
-        </motion.div>
+        </LiquidGlassSurface>
       )}
     </AnimatePresence>
   );

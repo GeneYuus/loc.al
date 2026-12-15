@@ -4,6 +4,7 @@ import React, { useRef } from "react";
 import Link from "next/link";
 import { AnimatePresence, motion } from "motion/react";
 import { X } from "lucide-react";
+import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import { backdropVariants, glassModalVariants } from "@/lib/motion";
 
@@ -43,8 +44,9 @@ export function GuestAuthPromptModal({
             if (e.target === e.currentTarget) onClose();
           }}
         >
-          <motion.div
+          <LiquidGlassSurface
             ref={dialogRef}
+            variant="modal"
             variants={glassModalVariants}
             initial="hidden"
             animate="visible"
@@ -99,7 +101,7 @@ export function GuestAuthPromptModal({
                 Continue browsing
               </button>
             </div>
-          </motion.div>
+          </LiquidGlassSurface>
         </motion.div>
       )}
     </AnimatePresence>

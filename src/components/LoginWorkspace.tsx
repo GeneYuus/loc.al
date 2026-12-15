@@ -5,7 +5,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowRight } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
-import { TopBar } from "@/components/TopBar";
 import type { AuthMeResponse } from "@/lib/types";
 
 export function LoginWorkspace() {
@@ -66,7 +65,6 @@ export function LoginWorkspace() {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <TopBar />
 
       <main className="mx-auto max-w-md px-6 py-16">
         <div className="rounded-[3px] border border-arena-border bg-arena-bg p-6 sm:p-8">

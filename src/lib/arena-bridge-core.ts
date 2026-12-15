@@ -10,12 +10,19 @@ import {
   type Channel as ArenaChannel,
   type User as ArenaUser,
 } from "@aredotna/sdk";
-import { asc, eq, or, sql } from "drizzle-orm";
+import { and, asc, eq, gte, isNotNull, lte, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { ensureDefaultLocalOwner } from "@/db/migrate";
 import { blocks, channels, connections, users } from "@/db/schema";
 import { slugifyTitle } from "@/lib/db-bootstrap";
 import { resolveArenaTokenForUser } from "@/lib/arena-credentials";
+import {
+  parseArenaTimestamp,
+  resolveCanonicalBlockTimestamps,
+  resolveCanonicalChannelTimestamps,
+  resolveCanonicalConnectionTime,
+  SYNC_STAMP_REPAIR_WINDOW_MS,
+} from "@/lib/arena-timestamps";
 import {
   buildArenaBlockUrl,
   buildArenaChannelUrl,
@@ -191,6 +198,7 @@ export function normalizeRemoteChannel(
     blockCount: channel.counts?.blocks ?? 0,
     totalContents: channel.counts?.contents ?? 0,
     arenaUrl: buildArenaChannelUrl(channel.slug, ownerSlug),
+    createdAt: channel.created_at ?? null,
     updatedAt: channel.updated_at,
   };
 }
@@ -301,6 +309,8 @@ export function normalizeRemoteBlock(
     state: block.state,
     position: block.connection?.position ?? null,
     pinned: Boolean(block.connection?.pinned),
+    createdAt: block.created_at ?? null,
+    connectedAt: block.connection?.connected_at ?? null,
     updatedAt: block.updated_at,
   };
 }
@@ -501,6 +511,7 @@ async function inspectLocalVaultTarget(params: {
     authorArenaUserId: number | null;
     position?: number | null;
     isPinned?: boolean;
+    connectedAt?: Date | null;
   }): BridgeRemoteBlockPreview => {
     const b = row.block;
     const arenaId = b.arenaBlockId ?? 0;
@@ -527,6 +538,8 @@ async function inspectLocalVaultTarget(params: {
       state: "Available",
       position: row.position ?? null,
       pinned: Boolean(row.isPinned),
+      createdAt: b.createdAt.toISOString(),
+      connectedAt: row.connectedAt ? row.connectedAt.toISOString() : null,
       updatedAt: b.updatedAt.toISOString(),
     };
   };
@@ -645,6 +658,7 @@ async function inspectLocalVaultTarget(params: {
         authorArenaUserId: users.arenaUserId,
         position: connections.position,
         isPinned: connections.isPinned,
+        connectedAt: connections.connectedAt,
       })
       .from(connections)
       .innerJoin(blocks, eq(connections.blockId, blocks.id))
@@ -667,6 +681,7 @@ async function inspectLocalVaultTarget(params: {
       blockCount: totalCount,
       totalContents: totalCount,
       arenaUrl: buildArenaChannelUrl(chRow.ownerUsername, slug),
+      createdAt: chRow.channel.createdAt.toISOString(),
       updatedAt: chRow.channel.updatedAt.toISOString(),
     };
 
@@ -1188,6 +1203,8 @@ export interface MirrorBlockOptions {
   position?: number;
   isPinned?: boolean;
   arenaConnectionId?: number | null;
+  connectedAt?: string | Date | null;
+  bumpChannelUpdatedAt?: boolean;
   includeRemoteConnections?: boolean;
   prefetchedBlock?: ArenaBlock;
   actorUserId?: string | null;
@@ -1277,6 +1294,46 @@ export async function mirrorAndUpsertArenaBlock(
       })
     ) {
       const now = new Date();
+      const rawConnectedAt =
+        options.connectedAt ??
+        options.prefetchedBlock?.connection?.connected_at ??
+        null;
+      const parsedRemoteConnectedAt = parseArenaTimestamp(rawConnectedAt);
+      const canonicalConnectedAt = resolveCanonicalConnectionTime({
+        remoteConnectedAt: parsedRemoteConnectedAt,
+        remoteBlockCreatedAt:
+          options.prefetchedBlock?.created_at ?? preExisting.createdAt,
+        remoteBlockUpdatedAt:
+          options.prefetchedBlock?.updated_at ?? preExisting.updatedAt,
+        fallbackNow: now,
+      });
+
+      // Quietly align stored block timestamps if a prefetched remote block carries canonical dates
+      if (options.prefetchedBlock) {
+        const canonicalBlockTimes = resolveCanonicalBlockTimestamps({
+          remoteCreatedAt: options.prefetchedBlock.created_at,
+          remoteUpdatedAt: options.prefetchedBlock.updated_at,
+          existingCreatedAt: preExisting.createdAt,
+          existingUpdatedAt: preExisting.updatedAt,
+          fallbackNow: now,
+        });
+        const createdDiff = Math.abs(
+          preExisting.createdAt.getTime() - canonicalBlockTimes.createdAt.getTime()
+        );
+        const updatedDiff = Math.abs(
+          preExisting.updatedAt.getTime() - canonicalBlockTimes.updatedAt.getTime()
+        );
+        if (createdDiff > 1000 || updatedDiff > 1000) {
+          await db
+            .update(blocks)
+            .set({
+              createdAt: canonicalBlockTimes.createdAt,
+              updatedAt: canonicalBlockTimes.updatedAt,
+            })
+            .where(eq(blocks.id, preExisting.id));
+        }
+      }
+
       const connectedChannelIds: string[] = [];
       const channelIds = Array.from(new Set(options.localChannelIds ?? []));
 
@@ -1305,6 +1362,8 @@ export async function mirrorAndUpsertArenaBlock(
             isPinned: Boolean(options.isPinned),
             arenaConnectionId: options.arenaConnectionId ?? null,
             localVerifiedSha256: preExisting.localVerifiedSha256,
+            connectedAt: canonicalConnectedAt,
+            localAddedAt: now,
           })
           .onConflictDoUpdate({
             target: [connections.channelId, connections.blockId],
@@ -1318,13 +1377,18 @@ export async function mirrorAndUpsertArenaBlock(
               ...(options.arenaConnectionId !== undefined
                 ? { arenaConnectionId: options.arenaConnectionId }
                 : {}),
+              ...(parsedRemoteConnectedAt
+                ? { connectedAt: parsedRemoteConnectedAt }
+                : {}),
             },
           });
 
-        await db
-          .update(channels)
-          .set({ updatedAt: now })
-          .where(eq(channels.id, channelId));
+        if (options.bumpChannelUpdatedAt === true) {
+          await db
+            .update(channels)
+            .set({ updatedAt: now })
+            .where(eq(channels.id, channelId));
+        }
 
         connectedChannelIds.push(channelId);
       }
@@ -1522,7 +1586,8 @@ export async function mirrorAndUpsertArenaBlock(
     type: remoteBlock.type,
     state: remoteBlock.state,
     visibility: remoteBlock.visibility,
-    updated_at: remoteBlock.updated_at,
+    created_at: remoteBlock.created_at ?? null,
+    updated_at: remoteBlock.updated_at ?? null,
     user: remoteBlock.user
       ? {
           id: remoteBlock.user.id,
@@ -1549,6 +1614,14 @@ export async function mirrorAndUpsertArenaBlock(
     .limit(1);
 
   const now = new Date();
+  const canonicalBlockTimes = resolveCanonicalBlockTimestamps({
+    remoteCreatedAt: remoteBlock.created_at,
+    remoteUpdatedAt: remoteBlock.updated_at,
+    existingCreatedAt: existing[0]?.createdAt ?? null,
+    existingUpdatedAt: existing[0]?.updatedAt ?? null,
+    fallbackNow: now,
+  });
+  const parsedRemoteCreatedAt = parseArenaTimestamp(remoteBlock.created_at);
   let localBlockId: string;
 
   if (existing[0]) {
@@ -1582,7 +1655,10 @@ export async function mirrorAndUpsertArenaBlock(
         height: height ?? existing[0].height,
         arenaSourceUrl,
         arenaSnapshotJson: mergedSnapshot,
-        updatedAt: now,
+        ...(parsedRemoteCreatedAt
+          ? { createdAt: canonicalBlockTimes.createdAt }
+          : {}),
+        updatedAt: canonicalBlockTimes.updatedAt,
       })
       .where(eq(blocks.id, existing[0].id))
       .returning({ id: blocks.id });
@@ -1610,13 +1686,27 @@ export async function mirrorAndUpsertArenaBlock(
         arenaBlockId: remoteBlock.id,
         arenaSourceUrl,
         arenaSnapshotJson: snapshot,
-        createdAt: remoteBlock.created_at ? new Date(remoteBlock.created_at) : now,
-        updatedAt: now,
+        localAddedAt: now,
+        createdAt: canonicalBlockTimes.createdAt,
+        updatedAt: canonicalBlockTimes.updatedAt,
       })
       .returning({ id: blocks.id });
 
     localBlockId = inserted.id;
   }
+
+  const rawConnectedAt =
+    options.connectedAt ??
+    options.prefetchedBlock?.connection?.connected_at ??
+    remoteBlock.connection?.connected_at ??
+    null;
+  const parsedRemoteConnectedAt = parseArenaTimestamp(rawConnectedAt);
+  const canonicalConnectedAt = resolveCanonicalConnectionTime({
+    remoteConnectedAt: parsedRemoteConnectedAt,
+    remoteBlockCreatedAt: remoteBlock.created_at,
+    remoteBlockUpdatedAt: remoteBlock.updated_at,
+    fallbackNow: now,
+  });
 
   const connectedChannelIds: string[] = [];
   const channelIds = Array.from(new Set(options.localChannelIds ?? []));
@@ -1642,6 +1732,8 @@ export async function mirrorAndUpsertArenaBlock(
         position: targetPosition,
         isPinned: Boolean(options.isPinned),
         arenaConnectionId: options.arenaConnectionId ?? null,
+        connectedAt: canonicalConnectedAt,
+        localAddedAt: now,
       })
       .onConflictDoUpdate({
         target: [connections.channelId, connections.blockId],
@@ -1651,13 +1743,18 @@ export async function mirrorAndUpsertArenaBlock(
           ...(options.arenaConnectionId !== undefined
             ? { arenaConnectionId: options.arenaConnectionId }
             : {}),
+          ...(parsedRemoteConnectedAt
+            ? { connectedAt: parsedRemoteConnectedAt }
+            : {}),
         },
       });
 
-    await db
-      .update(channels)
-      .set({ updatedAt: now })
-      .where(eq(channels.id, channelId));
+    if (options.bumpChannelUpdatedAt === true) {
+      await db
+        .update(channels)
+        .set({ updatedAt: now })
+        .where(eq(channels.id, channelId));
+    }
 
     connectedChannelIds.push(channelId);
   }
@@ -1795,12 +1892,18 @@ export async function syncArenaChannel(
   }
 
   // Channel-level freshness gate: if this channel is already synced and remote
-  // updated_at <= local lastSyncedAt (and not forceFull / owner repair), skip
-  // paginating contents and re-fetching blocks completely.
+  // updated_at <= local lastSyncedAt (and not forceFull / owner or timestamp repair),
+  // skip paginating contents and re-fetching blocks completely.
   const needsOwnerRepair =
     Boolean(localChannel) &&
     localChannel!.ownerId === localOwner.id &&
     isExternalChannel;
+  const needsTimestampRepair =
+    Boolean(localChannel) &&
+    (await channelHasSyncStampedConnections(
+      localChannel!.id,
+      localChannel!.lastSyncedAt
+    ));
 
   if (
     localChannel &&
@@ -1809,6 +1912,7 @@ export async function syncArenaChannel(
       localLastSyncedAt: localChannel.lastSyncedAt,
       forceFull: params.forceFull,
       needsOwnerRepair,
+      needsTimestampRepair,
     })
   ) {
     if (localChannel.bridgeSyncMode !== effectiveSyncMode) {
@@ -1846,6 +1950,14 @@ export async function syncArenaChannel(
     };
   }
 
+  const canonicalChannelTimes = resolveCanonicalChannelTimestamps({
+    remoteCreatedAt: remoteChannel.created_at,
+    remoteUpdatedAt: remoteChannel.updated_at,
+    existingCreatedAt: localChannel?.createdAt ?? null,
+    existingUpdatedAt: localChannel?.updatedAt ?? null,
+    fallbackNow: now,
+  });
+
   if (localChannel) {
     const [updated] = await db
       .update(channels)
@@ -1857,7 +1969,8 @@ export async function syncArenaChannel(
         arenaChannelId: remoteChannel.id,
         arenaSlug: remoteChannel.slug,
         bridgeSyncMode: effectiveSyncMode,
-        updatedAt: now,
+        createdAt: canonicalChannelTimes.createdAt,
+        updatedAt: canonicalChannelTimes.updatedAt,
       })
       .where(eq(channels.id, localChannel.id))
       .returning();
@@ -1875,10 +1988,9 @@ export async function syncArenaChannel(
         arenaChannelId: remoteChannel.id,
         arenaSlug: remoteChannel.slug,
         bridgeSyncMode: effectiveSyncMode,
-        createdAt: remoteChannel.created_at
-          ? new Date(remoteChannel.created_at)
-          : now,
-        updatedAt: now,
+        localAddedAt: now,
+        createdAt: canonicalChannelTimes.createdAt,
+        updatedAt: canonicalChannelTimes.updatedAt,
       })
       .returning();
     localChannel = created;
@@ -1917,6 +2029,8 @@ export async function syncArenaChannel(
         position: remotePosition,
         isPinned: remotePinned,
         arenaConnectionId: remoteConnId,
+        connectedAt: item.connection?.connected_at ?? null,
+        bumpChannelUpdatedAt: false,
         actorUserId: params.actorUserId ?? localOwner.id,
         fallbackExternalAuthorId: isExternalChannel ? channelOwnerId : null,
         myArenaSlug: resolvedActorCred.arenaUsername ?? null,
@@ -1952,7 +2066,6 @@ export async function syncArenaChannel(
     .update(channels)
     .set({
       lastSyncedAt: syncedAt,
-      updatedAt: syncedAt,
     })
     .where(eq(channels.id, localChannel.id));
 
@@ -1981,6 +2094,98 @@ export async function syncArenaChannel(
     skippedItems,
     lastSyncedAt: syncedAt.toISOString(),
   };
+}
+
+/**
+ * Checks whether a synced channel contains any synced connections whose
+ * `connectedAt` matches `lastSyncedAt` within ±2 minutes (indicating legacy
+ * sync-clock stamping that should be refreshed from Are.na metadata on pull).
+ */
+export async function channelHasSyncStampedConnections(
+  channelId: string,
+  lastSyncedAt: Date | null
+): Promise<boolean> {
+  if (!lastSyncedAt) return false;
+  const syncMs = lastSyncedAt.getTime();
+  if (!Number.isFinite(syncMs) || syncMs <= 0) return false;
+
+  const minWindow = new Date(syncMs - SYNC_STAMP_REPAIR_WINDOW_MS);
+  const maxWindow = new Date(syncMs + SYNC_STAMP_REPAIR_WINDOW_MS);
+
+  const [hit] = await db
+    .select({ id: connections.id })
+    .from(connections)
+    .where(
+      and(
+        eq(connections.channelId, channelId),
+        eq(connections.syncState, "synced"),
+        gte(connections.connectedAt, minWindow),
+        lte(connections.connectedAt, maxWindow)
+      )
+    )
+    .limit(1);
+
+  return Boolean(hit);
+}
+
+/**
+ * Idempotently backfills `blocks.createdAt` and `blocks.updatedAt` from
+ * `arenaSnapshotJson.created_at` / `arenaSnapshotJson.updated_at` for any
+ * synced Are.na blocks whose stored timestamps diverge from their snapshot,
+ * without touching `localAddedAt`.
+ */
+export async function repairSyncedTimestamps(): Promise<{
+  blocksRepaired: number;
+}> {
+  const rows = await db
+    .select({
+      id: blocks.id,
+      createdAt: blocks.createdAt,
+      updatedAt: blocks.updatedAt,
+      arenaSnapshotJson: blocks.arenaSnapshotJson,
+    })
+    .from(blocks)
+    .where(
+      and(
+        eq(blocks.syncState, "synced"),
+        isNotNull(blocks.arenaSnapshotJson)
+      )
+    );
+
+  let blocksRepaired = 0;
+  for (const row of rows) {
+    const snap =
+      row.arenaSnapshotJson && typeof row.arenaSnapshotJson === "object"
+        ? (row.arenaSnapshotJson as Record<string, unknown>)
+        : null;
+    if (!snap) continue;
+
+    const snapCreated = parseArenaTimestamp(
+      typeof snap.created_at === "string" ? snap.created_at : null
+    );
+    const snapUpdated = parseArenaTimestamp(
+      typeof snap.updated_at === "string" ? snap.updated_at : null
+    );
+    if (!snapCreated && !snapUpdated) continue;
+
+    const nextCreated = snapCreated ?? row.createdAt;
+    const nextUpdated = snapUpdated ?? row.updatedAt;
+
+    const createdDiff = Math.abs(row.createdAt.getTime() - nextCreated.getTime());
+    const updatedDiff = Math.abs(row.updatedAt.getTime() - nextUpdated.getTime());
+    if (createdDiff <= 1000 && updatedDiff <= 1000) continue;
+
+    await db
+      .update(blocks)
+      .set({
+        createdAt: nextCreated,
+        updatedAt: nextUpdated,
+      })
+      .where(eq(blocks.id, row.id));
+    blocksRepaired += 1;
+  }
+
+  return { blocksRepaired };
 }
 
 export interface PushBlockToArenaParams {

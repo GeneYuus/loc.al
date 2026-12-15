@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { ArenaIcon } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
-import { TopBar } from "@/components/TopBar";
+import { QuietInfoPopover } from "@/components/QuietInfoPopover";
 import { useVaultOverlay } from "@/components/VaultOverlayProvider";
 import { useTheme } from "@/hooks/use-theme";
 import { IOS_SPRING_SNAPPY } from "@/lib/motion";
@@ -330,29 +330,21 @@ export function SettingsWorkspace() {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <TopBar />
 
-      <main className="mx-auto max-w-[1160px] space-y-8 px-4 pt-8 pb-[max(5.5rem,calc(4.25rem+env(safe-area-inset-bottom)))] sm:px-6 sm:pt-10 min-[521px]:pb-12">
+      <main className="mx-auto max-w-[1440px] space-y-8 px-[65px] py-[35px] pb-[max(5.5rem,calc(4.25rem+env(safe-area-inset-bottom)))] max-[520px]:px-[15px] max-[520px]:pt-[15px] min-[521px]:pb-12">
         {/* Settings Header */}
-        <section className="flex flex-col justify-between gap-4 border-b border-arena-border pb-6 md:flex-row md:items-end">
-          <div className="min-w-0 space-y-1.5">
+        <section className="flex flex-col justify-between gap-4 border-b border-arena-surface pb-6 md:flex-row md:items-end">
+          <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2 text-xs text-arena-fg-muted">
               <ArenaIcon name="ArenaLogo" size={12} />
-              <span>Settings</span>
-              <span aria-hidden="true">·</span>
               <span className="capitalize">
-                Active palette: {theme}
-                {themePreference === "twilight" ? " (Twilight)" : ""}
+                {theme}
+                {themePreference === "twilight" ? " · Twilight" : ""}
               </span>
             </div>
             <h1 className="text-balance text-2xl font-medium tracking-tight text-arena-fg md:text-3xl">
-              Settings &amp; Appearance
+              Settings
             </h1>
-            <p className="max-w-2xl text-xs leading-relaxed text-arena-fg-secondary sm:text-sm">
-              Customize loc.al with Are.na&apos;s official Light, Dark, Dawn,
-              Dusk, and solar Twilight themes, layout defaults, and your local
-              profile.
-            </p>
           </div>
 
           {/* Section Tabs */}
@@ -390,22 +382,25 @@ export function SettingsWorkspace() {
         {activeTab === "appearance" && (
           <div className="space-y-10">
             <section className="space-y-4">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
                   <h2 className="text-base font-medium text-arena-fg">Theme</h2>
-                  <p className="mt-1 text-xs text-arena-fg-muted">
-                    Exact color tokens from{" "}
-                    <span className="arena-mono-axis">@aredotna/tokens</span>.
-                    Twilight automatically shifts through Dawn (05:00), Light
-                    (09:00), Dusk (17:00), and Dark (21:00) using your local
-                    clock.
-                  </p>
+                  <QuietInfoPopover
+                    label="Twilight solar schedule"
+                    title="Twilight"
+                    items={[
+                      "05:00 Dawn",
+                      "09:00 Light",
+                      "17:00 Dusk",
+                      "21:00 Dark",
+                    ]}
+                  />
                 </div>
                 <Link
                   href="/tokens"
                   className="inline-flex shrink-0 items-center gap-1 text-xs text-arena-fg-muted hover:text-arena-fg hover:underline"
                 >
-                  <span>Inspect token specimen</span>
+                  <span>Token specimen</span>
                   <ArrowRight className="h-3 w-3" aria-hidden="true" />
                 </Link>
               </div>
@@ -465,17 +460,11 @@ export function SettingsWorkspace() {
             </section>
 
             {/* Layout Preferences */}
-            <section className="grid gap-6 border-t border-arena-border pt-8 md:grid-cols-2">
+            <section className="grid gap-6 border-t border-arena-surface pt-8 md:grid-cols-2">
               <div className="flex flex-col justify-between gap-3">
-                <div>
-                  <h2 className="text-sm font-medium text-arena-fg">
-                    Default Channel View
-                  </h2>
-                  <p className="mt-1 text-xs text-arena-fg-muted">
-                    Choose whether channels open in the 1:1 block grid or
-                    sortable table view by default.
-                  </p>
-                </div>
+                <h2 className="text-sm font-medium text-arena-fg">
+                  Default Channel View
+                </h2>
                 <div className="grid grid-cols-2 gap-2.5">
                   {(
                     [
@@ -520,15 +509,9 @@ export function SettingsWorkspace() {
               </div>
 
               <div className="flex flex-col justify-between gap-3">
-                <div>
-                  <h2 className="text-sm font-medium text-arena-fg">
-                    Grid Density
-                  </h2>
-                  <p className="mt-1 text-xs text-arena-fg-muted">
-                    Adjust spacing and tile density across channel and profile
-                    grids.
-                  </p>
-                </div>
+                <h2 className="text-sm font-medium text-arena-fg">
+                  Grid Density
+                </h2>
                 <div className="grid grid-cols-2 gap-2.5">
                   {(
                     [
@@ -564,21 +547,18 @@ export function SettingsWorkspace() {
 
             {/* Home Splash Screen Preference */}
             <section className="flex flex-col gap-4 rounded-[3px] border border-arena-border bg-arena-surface p-5 sm:flex-row sm:items-center sm:justify-between">
-              <div className="min-w-0 space-y-1">
+              <div className="min-w-0 space-y-0.5">
                 <div className="flex items-center gap-2">
                   <PanelTop
                     className="h-4 w-4 text-arena-fg-secondary"
                     aria-hidden="true"
                   />
                   <h2 className="text-sm font-medium text-arena-fg">
-                    Home Splash Screen
+                    Home Splash
                   </h2>
                 </div>
-                <p className="text-xs leading-relaxed text-arena-fg-muted">
-                  Show the Liquid Glass vault overview (Pruned Files, Sync Bridge,
-                  and Offline View) once per browser session when you visit the
-                  home page. You can always open it manually from your profile
-                  menu or Offline View.
+                <p className="text-xs text-arena-fg-muted">
+                  Once per browser session.
                 </p>
               </div>
 
@@ -648,13 +628,8 @@ export function SettingsWorkspace() {
             {!authenticated || !user ? (
               <div className="rounded-[3px] border border-arena-border bg-arena-surface p-6 space-y-3">
                 <h2 className="text-sm font-medium text-arena-fg">
-                  Sign in to edit your profile
+                  Sign in to edit profile
                 </h2>
-                <p className="text-xs leading-relaxed text-arena-fg-secondary">
-                  Guest visitors can browse public channels and switch local
-                  themes anytime. Sign in or complete setup to customize your
-                  local profile and sync settings.
-                </p>
                 <div className="flex flex-wrap gap-2.5 pt-1">
                   <Link
                     href="/login"

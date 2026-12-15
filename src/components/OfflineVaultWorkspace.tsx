@@ -19,10 +19,16 @@ import {
 } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
-import { TopBar } from "@/components/TopBar";
 import { useVaultOverlay } from "@/components/VaultOverlayProvider";
 import { toMediaUrl } from "@/lib/media-url";
 import { IOS_SPRING_TAB } from "@/lib/motion";
+import {
+  channelRouteKey,
+  createRoutePrefetchHandlers,
+  fetchRouteSWR,
+  getCachedRoute,
+  invalidateRouteCache,
+} from "@/lib/route-cache";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   ArchivedConnectionItem,
@@ -81,64 +87,128 @@ export function OfflineVaultWorkspace() {
     searchParams.get("view")
   );
 
-  const [channels, setChannels] = useState<ChannelSummary[]>([]);
-  const [blocks, setBlocks] = useState<BlockSummary[]>([]);
-  const [totalBlocks, setTotalBlocks] = useState(0);
-  const [prunedFiles, setPrunedFiles] = useState<ArchivedConnectionItem[]>([]);
-  const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const CHANNELS_KEY = "/api/channels?includePreviews=true";
+  const BLOCKS_KEY = "/api/blocks?limit=100";
+  const SYNC_STATUS_KEY = "/api/sync/status";
+
+  interface ChannelsPayload {
+    channels?: ChannelSummary[];
+  }
+  interface BlocksPayload {
+    blocks?: BlockSummary[];
+    total?: number;
+  }
+
+  const cachedChannels = getCachedRoute<ChannelsPayload>(CHANNELS_KEY)?.data;
+  const cachedBlocks = getCachedRoute<BlocksPayload>(BLOCKS_KEY)?.data;
+  const cachedStatus =
+    getCachedRoute<SyncStatusResponse | null>(SYNC_STATUS_KEY)?.data ?? null;
+  const hasWarmCache = Boolean(cachedChannels && cachedBlocks);
+
+  const [channels, setChannels] = useState<ChannelSummary[]>(
+    Array.isArray(cachedChannels?.channels) ? cachedChannels.channels : []
+  );
+  const [blocks, setBlocks] = useState<BlockSummary[]>(
+    Array.isArray(cachedBlocks?.blocks) ? cachedBlocks.blocks : []
+  );
+  const [totalBlocks, setTotalBlocks] = useState(
+    typeof cachedBlocks?.total === "number"
+      ? cachedBlocks.total
+      : Array.isArray(cachedBlocks?.blocks)
+        ? cachedBlocks.blocks.length
+        : 0
+  );
+  const [prunedFiles, setPrunedFiles] = useState<ArchivedConnectionItem[]>(
+    Array.isArray(cachedStatus?.archivedConnections)
+      ? cachedStatus.archivedConnections
+      : []
+  );
+  const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(
+    cachedStatus
+  );
+  const [loading, setLoading] = useState(!hasWarmCache);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [localQuery, setLocalQuery] = useState("");
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [restoreNotice, setRestoreNotice] = useState<string | null>(null);
 
-  const loadOfflineVault = useCallback(async () => {
-    setLoading(true);
+  const loadOfflineVault = useCallback(async (force = false) => {
+    if (force) {
+      invalidateRouteCache("/api/channels");
+      invalidateRouteCache("/api/blocks");
+      invalidateRouteCache("/api/sync");
+    }
+    const warmChannels = !force
+      ? getCachedRoute<ChannelsPayload>(CHANNELS_KEY)
+      : null;
+    const warmBlocks = !force
+      ? getCachedRoute<BlocksPayload>(BLOCKS_KEY)
+      : null;
+    if (!warmChannels || !warmBlocks) {
+      setLoading(true);
+    }
     setErrorMessage(null);
     try {
-      // Strictly local API calls — zero outbound Are.na API requests
-      const [channelsRes, blocksRes, statusRes] = await Promise.all([
-        fetch("/api/channels?includePreviews=true", { cache: "no-store" }),
-        fetch("/api/blocks?limit=100", { cache: "no-store" }),
-        fetch("/api/sync/status", { cache: "no-store" }).catch(() => null),
-      ]);
-
-      if (!channelsRes.ok) {
-        const err = (await channelsRes.json().catch(() => ({}))) as {
-          error?: string;
-        };
-        throw new Error(err.error || "Could not load local channels.");
-      }
-
-      const chData = (await channelsRes.json()) as {
-        channels?: ChannelSummary[];
+      const applyChannels = (chData: ChannelsPayload) => {
+        setChannels(Array.isArray(chData.channels) ? chData.channels : []);
       };
-      setChannels(Array.isArray(chData.channels) ? chData.channels : []);
-
-      if (blocksRes.ok) {
-        const blkData = (await blocksRes.json()) as {
-          blocks?: BlockSummary[];
-          total?: number;
-        };
+      const applyBlocks = (blkData: BlocksPayload) => {
         const loadedBlocks = Array.isArray(blkData.blocks) ? blkData.blocks : [];
         setBlocks(loadedBlocks);
         setTotalBlocks(
           typeof blkData.total === "number" ? blkData.total : loadedBlocks.length
         );
-      }
-
-      if (statusRes && statusRes.ok) {
-        const stData = (await statusRes.json()) as SyncStatusResponse;
+      };
+      const applyStatus = (stData: SyncStatusResponse | null) => {
         setSyncStatus(stData);
         setPrunedFiles(
-          Array.isArray(stData.archivedConnections)
+          Array.isArray(stData?.archivedConnections)
             ? stData.archivedConnections
             : []
         );
-      } else {
-        setSyncStatus(null);
-        setPrunedFiles([]);
-      }
+      };
+
+      // Strictly local API calls — zero outbound Are.na API requests
+      const [chData, blkData, stData] = await Promise.all([
+        fetchRouteSWR<ChannelsPayload>(
+          CHANNELS_KEY,
+          async () => {
+            const res = await fetch(CHANNELS_KEY, { cache: "no-store" });
+            if (!res.ok) {
+              const err = (await res.json().catch(() => ({}))) as {
+                error?: string;
+              };
+              throw new Error(err.error || "Could not load local channels.");
+            }
+            return (await res.json()) as ChannelsPayload;
+          },
+          { force, onUpdate: applyChannels }
+        ),
+        fetchRouteSWR<BlocksPayload>(
+          BLOCKS_KEY,
+          async () => {
+            const res = await fetch(BLOCKS_KEY, { cache: "no-store" });
+            if (!res.ok) return { blocks: [], total: 0 };
+            return (await res.json()) as BlocksPayload;
+          },
+          { force, onUpdate: applyBlocks }
+        ),
+        fetchRouteSWR<SyncStatusResponse | null>(
+          SYNC_STATUS_KEY,
+          async () => {
+            const res = await fetch(SYNC_STATUS_KEY, {
+              cache: "no-store",
+            }).catch(() => null);
+            if (!res || !res.ok) return null;
+            return (await res.json()) as SyncStatusResponse;
+          },
+          { force, onUpdate: applyStatus }
+        ),
+      ]);
+
+      applyChannels(chData);
+      applyBlocks(blkData);
+      applyStatus(stData);
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : "Failed to load local vault."
@@ -152,7 +222,7 @@ export function OfflineVaultWorkspace() {
     let cancelled = false;
     const timer = window.setTimeout(() => {
       if (!cancelled) {
-        void loadOfflineVault();
+        void loadOfflineVault(false);
       }
     }, 0);
     return () => {
@@ -190,7 +260,7 @@ export function OfflineVaultWorkspace() {
           data.message ||
             `Queued "${item.blockTitle || "block"}" to restore back to Are.na.`
         );
-        await loadOfflineVault();
+        await loadOfflineVault(true);
       } catch (err) {
         setRestoreNotice(
           err instanceof Error ? err.message : "Restore failed."
@@ -201,6 +271,10 @@ export function OfflineVaultWorkspace() {
     },
     [loadOfflineVault]
   );
+
+  const handleBlockChanged = useCallback(() => {
+    void loadOfflineVault(true);
+  }, [loadOfflineVault]);
 
   const normalizedQuery = localQuery.trim().toLowerCase();
 
@@ -261,9 +335,7 @@ export function OfflineVaultWorkspace() {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <TopBar />
-
-      <main className="mx-auto max-w-[1440px] px-[65px] pt-8 pb-24 max-[520px]:px-[15px] max-[520px]:pt-5">
+      <main className="mx-auto max-w-[1440px] px-[65px] py-[35px] pb-24 max-[520px]:px-[15px] max-[520px]:pt-[15px]">
         {/* Clean Are.na Breadcrumb Header */}
         <section aria-label="Offline replication header" className="pb-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
@@ -281,7 +353,7 @@ export function OfflineVaultWorkspace() {
                 aria-hidden="true"
                 className="inline-block h-[1em] w-[2px] shrink-0 rotate-[22.5deg] bg-arena-border-strong"
               />
-              <span className="text-arena-fg-secondary">Offline View</span>
+              <span className="text-arena-fg-secondary">Offline</span>
             </nav>
 
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
@@ -318,20 +390,14 @@ export function OfflineVaultWorkspace() {
 
           {/* Unboxed archival metadata strip */}
           <p className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-arena-fg-muted">
-            <span className="inline-flex items-center gap-1.5 text-arena-fg-secondary">
-              <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Local Are.na replication</span>
-            </span>
-            <span aria-hidden="true">·</span>
+            <HardDrive className="h-3.5 w-3.5 text-arena-fg-secondary" aria-hidden="true" />
             <span className="arena-mono-axis">{channels.length} channels</span>
             <span aria-hidden="true">·</span>
             <span className="arena-mono-axis">{totalBlocks} blocks</span>
             <span aria-hidden="true">·</span>
             <span className="arena-mono-axis text-arena-open-fg">
-              {prunedFiles.length} pruned files preserved
+              {prunedFiles.length} pruned
             </span>
-            <span aria-hidden="true">·</span>
-            <span>0 external API calls</span>
           </p>
 
           {/* Segmented iOS spring tabs + instant local search */}
@@ -416,7 +482,7 @@ export function OfflineVaultWorkspace() {
             <p className="font-medium">{errorMessage}</p>
             <button
               type="button"
-              onClick={() => void loadOfflineVault()}
+              onClick={() => void loadOfflineVault(true)}
               className="mt-3 inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-arena-private-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg"
             >
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -439,35 +505,27 @@ export function OfflineVaultWorkspace() {
                       Pruned Files
                     </h2>
                     <span className="arena-mono-axis text-xs text-arena-open-fg">
-                      {filteredPruned.length} preserved locally
+                      {filteredPruned.length}
                     </span>
                   </div>
-                  <p className="text-xs text-arena-fg-muted">
-                    Freed from Are.na online storage after local SHA-256 verification
-                  </p>
                 </div>
 
                 {filteredPruned.length === 0 ? (
-                  <div className="rounded-xl border border-arena-border bg-arena-surface px-6 py-12 text-center">
+                  <div className="rounded-xl border border-arena-border bg-arena-surface px-6 py-10 text-center">
                     <Archive
                       className="mx-auto h-5 w-5 text-arena-fg-subtle"
                       aria-hidden="true"
                     />
-                    <p className="mt-3 text-sm font-medium text-arena-fg">
+                    <p className="mt-2.5 text-sm font-medium text-arena-fg">
                       {normalizedQuery
-                        ? "No pruned files match your filter"
-                        : "No files pruned from Are.na yet"}
-                    </p>
-                    <p className="mx-auto mt-1.5 max-w-md text-xs text-arena-fg-muted">
-                      When Autopilot or archive-first pruning frees oldest blocks
-                      from your Are.na account, every verified local copy appears
-                      here for instant offline viewing or one-click restore.
+                        ? "No matching pruned files."
+                        : "No pruned files yet."}
                     </p>
                     <Link
                       href="/bridge?tab=quota"
-                      className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-arena-border bg-arena-bg px-3.5 py-2 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
+                      className="mt-3.5 inline-flex items-center gap-1.5 rounded-lg border border-arena-border bg-arena-bg px-3.5 py-2 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
                     >
-                      <span>Configure Auto-Prune in Sync Bridge</span>
+                      <span>Auto-Prune settings</span>
                       <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                     </Link>
                   </div>
@@ -490,7 +548,7 @@ export function OfflineVaultWorkspace() {
                                 openBlockModal(
                                   item.blockId,
                                   prunedBlockIds,
-                                  loadOfflineVault
+                                  handleBlockChanged
                                 )
                               }
                               className="flex h-12 w-12 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface text-[11px] text-arena-fg-muted"
@@ -500,6 +558,8 @@ export function OfflineVaultWorkspace() {
                                 <img
                                   src={thumbUrl}
                                   alt={item.blockTitle || "Archived block"}
+                                  loading="lazy"
+                                  decoding="async"
                                   referrerPolicy="no-referrer"
                                   className="h-full w-full object-cover"
                                 />
@@ -515,7 +575,7 @@ export function OfflineVaultWorkspace() {
                                   openBlockModal(
                                     item.blockId,
                                     prunedBlockIds,
-                                    loadOfflineVault
+                                    handleBlockChanged
                                   )
                                 }
                                 className="block max-w-full cursor-pointer truncate text-left text-sm font-medium text-arena-fg hover:underline"
@@ -530,7 +590,7 @@ export function OfflineVaultWorkspace() {
                                   {item.channelTitle}
                                 </Link>
                                 <span aria-hidden="true">·</span>
-                                <span>
+                                <span className="arena-mono-axis">
                                   Pruned {formatDateCompact(item.onlinePrunedAt)}
                                 </span>
                                 {item.localVerifiedSha256 && (
@@ -558,7 +618,7 @@ export function OfflineVaultWorkspace() {
                                 openBlockModal(
                                   item.blockId,
                                   prunedBlockIds,
-                                  loadOfflineVault
+                                  handleBlockChanged
                                 )
                               }
                               className="cursor-pointer rounded-md border border-arena-border bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
@@ -621,6 +681,9 @@ export function OfflineVaultWorkspace() {
                         <Link
                           key={ch.id}
                           href={`/${encodeURIComponent(ch.ownerUsername)}/${encodeURIComponent(ch.slug)}`}
+                          {...createRoutePrefetchHandlers(
+                            channelRouteKey(ch.slug)
+                          )}
                           className={cn(
                             "group flex flex-col justify-between rounded-[var(--arena-radius-1)] border p-4 transition-colors hover:border-arena-border-strong",
                             VISIBILITY_SURFACE[ch.visibility]
@@ -677,6 +740,8 @@ export function OfflineVaultWorkspace() {
                                       <img
                                         src={thumb}
                                         alt=""
+                                        loading="lazy"
+                                        decoding="async"
                                         referrerPolicy="no-referrer"
                                         className="h-full w-full object-cover"
                                       />
@@ -723,13 +788,14 @@ export function OfflineVaultWorkspace() {
                   </div>
                 ) : (
                   <div className="arena-block-grid">
-                    {filteredBlocks.map((block) => {
+                    {filteredBlocks.map((block, idx) => {
                       const imgUrl = toMediaUrl(
                         block.thumbFilePath || block.localFilePath
                       );
                       const isPruned =
                         block.syncState === "archived_local_only" ||
                         Boolean(block.onlinePrunedAt);
+                      const isPriority = idx < 4;
                       return (
                         <article
                           key={block.id}
@@ -741,7 +807,7 @@ export function OfflineVaultWorkspace() {
                               openBlockModal(
                                 block.id,
                                 filteredBlockIds,
-                                loadOfflineVault,
+                                handleBlockChanged,
                                 block
                               )
                             }
@@ -752,6 +818,9 @@ export function OfflineVaultWorkspace() {
                               <img
                                 src={imgUrl}
                                 alt={block.title || `${block.type} block`}
+                                loading={isPriority ? "eager" : "lazy"}
+                                decoding="async"
+                                fetchPriority={isPriority ? "high" : undefined}
                                 referrerPolicy="no-referrer"
                                 className="h-full w-full object-contain bg-arena-surface/40"
                               />
@@ -785,7 +854,7 @@ export function OfflineVaultWorkspace() {
                                 openBlockModal(
                                   block.id,
                                   filteredBlockIds,
-                                  loadOfflineVault,
+                                  handleBlockChanged,
                                   block
                                 )
                               }
@@ -795,7 +864,7 @@ export function OfflineVaultWorkspace() {
                             </button>
                             <p className="mt-0.5 truncate text-[11px] text-arena-fg-muted">
                               {block.type}
-                              {isPruned ? " · Pruned local copy" : ""}
+                              {isPruned ? " · Pruned" : ""}
                             </p>
                           </div>
                         </article>

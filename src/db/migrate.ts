@@ -172,6 +172,7 @@ const STARTUP_DDL_STATEMENTS: readonly string[] = [
   );`,
 
   `CREATE INDEX IF NOT EXISTS channels_owner_id_idx ON channels(owner_id);`,
+  `CREATE INDEX IF NOT EXISTS channels_owner_updated_idx ON channels(owner_id, updated_at);`,
   `CREATE INDEX IF NOT EXISTS channels_visibility_idx ON channels(visibility);`,
 
   `CREATE TABLE IF NOT EXISTS blocks (
@@ -208,6 +209,9 @@ const STARTUP_DDL_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS blocks_author_id_idx ON blocks(author_id);`,
   `CREATE INDEX IF NOT EXISTS blocks_type_idx ON blocks(type);`,
   `CREATE INDEX IF NOT EXISTS blocks_linked_channel_id_idx ON blocks(linked_channel_id);`,
+  `CREATE INDEX IF NOT EXISTS blocks_updated_at_idx ON blocks(updated_at);`,
+  `CREATE INDEX IF NOT EXISTS blocks_local_file_path_idx ON blocks(local_file_path);`,
+  `CREATE INDEX IF NOT EXISTS blocks_thumb_file_path_idx ON blocks(thumb_file_path);`,
   `CREATE INDEX IF NOT EXISTS blocks_search_tsv_gin_idx ON blocks USING GIN (search_tsv);`,
 
   `CREATE TABLE IF NOT EXISTS connections (
@@ -355,6 +359,10 @@ const STARTUP_DDL_STATEMENTS: readonly string[] = [
   `ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS last_auto_sync_at timestamptz;`,
   `ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS last_auto_prune_at timestamptz;`,
   `ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS show_landing_splash boolean NOT NULL DEFAULT true;`,
+
+  `ALTER TABLE channels ADD COLUMN IF NOT EXISTS local_added_at TIMESTAMPTZ NOT NULL DEFAULT NOW();`,
+  `ALTER TABLE blocks ADD COLUMN IF NOT EXISTS local_added_at TIMESTAMPTZ NOT NULL DEFAULT NOW();`,
+  `ALTER TABLE connections ADD COLUMN IF NOT EXISTS local_added_at TIMESTAMPTZ NOT NULL DEFAULT NOW();`,
 ];
 
 /**

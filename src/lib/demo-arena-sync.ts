@@ -17,6 +17,7 @@ import {
   cacheDemoDiscoveryBlocks,
   getDemoChannelSyncMap,
   repairDemoSyncedOwnership,
+  repairDemoSyncedTimestamps,
   upsertDemoArenaChannelAndBlocks,
 } from "@/lib/demo-store";
 import { isChannelSyncUpToDate } from "@/lib/sync-dedupe";
@@ -208,6 +209,7 @@ export async function runDemoArenaSync(
             remoteUpdatedAt: remoteChannel.updated_at,
             localLastSyncedAt: existing.lastSyncedAt,
             forceFull,
+            needsTimestampRepair: existing.needsTimestampRepair,
           })
         ) {
           channelsSkippedUnchanged += 1;
@@ -282,6 +284,7 @@ export async function runDemoArenaSync(
               remoteUpdatedAt: remoteChannel.updated_at,
               localLastSyncedAt: existing.lastSyncedAt,
               forceFull,
+              needsTimestampRepair: existing.needsTimestampRepair,
             })
           ) {
             channelsSkippedUnchanged += 1;
@@ -349,8 +352,9 @@ export async function runDemoArenaSync(
         // Non-fatal: feed caching is opportunistic
       }
 
-      // Run idempotent ownership repair so any legacy synced records are re-parented
+      // Run idempotent ownership & timestamp repairs so legacy synced records stay canonical
       await repairDemoSyncedOwnership().catch(() => undefined);
+      await repairDemoSyncedTimestamps().catch(() => undefined);
 
       run.status = "completed";
       run.finishedAt = new Date().toISOString();

@@ -368,5 +368,118 @@
 - **Production Build (`npm run build` / `node scripts/run-next-build.mjs`)**: `Build succeeded - the applet is compiled`.
 - **Unresolved Items**: None.
 
+---
+
+## 9. Pass 25 Update — Instant Navigation: Persistent TopBar Shell, SWR Route Cache, Lazy Grid Decoding & DB Indexes
+
+### Summary of Changes
+1. **Persistent Root `<TopBar />` Chrome (`src/components/AppChrome.tsx`, `src/app/layout.tsx`, `src/components/TopBar.tsx`, `src/components/AddBlockModal.tsx`)**:
+   - Created `src/components/AppChrome.tsx` mounted once inside `src/app/layout.tsx` (inside `AuthProvider` -> `VaultOverlayProvider` -> `LightboxNavProvider`, above `{children}` and `{modal}`), exposing lightweight page hooks (`useChromeChannelContext`, `useChromeChannelCreated`, `useChromeSearchBinding`).
+   - Removed duplicate `<TopBar />` mounts across all workspace components (`HomeWorkspace`, `ChannelWorkspace`, `ProfileWorkspace`, `OfflineVaultWorkspace`, `ArenaHubWorkspace`, `SearchWorkspace`, `GroupsWorkspace`, `GroupDetailWorkspace`, `FollowingWorkspace`, `NotificationsWorkspace`, `SettingsWorkspace`, `SetupWorkspace`, `LoginWorkspace`, and `src/app/block/[id]/page.tsx`).
+   - Added a **60-second** user-ID-keyed module TTL cache (`unreadCountCache`) for notification unread counts in `TopBar.tsx` so route clicks do not re-hit `/api/arena/notifications`.
+   - Updated `VaultOverlayProvider.tsx` to defer its 3 summary fetches (`/api/sync/status`, `/api/channels`, `/api/blocks?limit=1`) strictly until the splash overlay opens, backed by a **30-second** TTL cache with single-flight deduplication.
+2. **Client Stale-While-Revalidate Route Cache (`src/lib/route-cache.ts`)**:
+   - Built a bounded in-memory LRU SWR cache (`maxEntries = 64`, `staleMs = 30_000`, `maxAgeMs = 300_000`) with single-flight request deduplication (`fetchRouteSWR`, `prefetchRoute`), prefix invalidation (`invalidateRouteCache`), and `80ms` debounced pointer/focus prefetch helpers (`scheduleRoutePrefetch`, `cancelScheduledRoutePrefetch`, `createRoutePrefetchHandlers`).
+   - Wired `route-cache.ts` into `HomeWorkspace.tsx`, `ChannelWorkspace.tsx`, `ProfileWorkspace.tsx`, `OfflineVaultWorkspace.tsx`, and `ArenaHubWorkspace.tsx`, invalidating relevant API prefixes immediately after mutations.
+   - Added `80ms` debounced `onPointerEnter`/`onFocus` prefetching on channel cards and profile links across `HomeWorkspace`, `ProfileWorkspace`, `OfflineVaultWorkspace`, and `DiscoveryFeedPanel`.
+3. **Lazy Async Image Decoding, `content-visibility: auto`, Memoized Cards & Dynamic Modal Splitting**:
+   - Added `loading="lazy" decoding="async"` across grid images in `BlockCard.tsx`, `OfflineVaultWorkspace.tsx`, `HomeWorkspace.tsx`, `DiscoveryFeedPanel.tsx`, `ProfileWorkspace.tsx`, and `ArenaHubWorkspace.tsx`, with `priority` above-the-fold support (`loading="eager" fetchPriority="high"`) for the first 4 tiles.
+   - Wrapped `BlockCard` in `React.memo` and added `content-visibility: auto; contain-intrinsic-size: 315px 350px;` on `.arena-block-cell` plus `contain: layout style;` on `.arena-block-grid` / `.arena-block-grid-compact` in `src/app/globals.css`.
+   - Dynamically imported heavy overlays and panels via `next/dynamic({ ssr: false })`: `AddBlockModal`, `NewChannelModal`, `ArenaConnectModal`, `PresentationMode`, and `DiscoveryCacheSettingsPanel`.
+4. **PostgreSQL Sort & Private Media Lookup Indexes (`src/db/schema.ts`, `src/db/migrate.ts`)**:
+   - Added idempotent B-tree indexes (`CREATE INDEX IF NOT EXISTS`): `channels_owner_updated_idx` on `channels (owner_id, updated_at)`, `blocks_updated_at_idx` on `blocks (updated_at)`, `blocks_local_file_path_idx` on `blocks (local_file_path)`, and `blocks_thumb_file_path_idx` on `blocks (thumb_file_path)`.
+5. **Tests (`src/lib/pass25.test.ts`)**:
+   - Added 9 `node:test` tests verifying SWR fresh hits, stale background revalidation (`onUpdate`), single-flight coalescing, bounded LRU eviction/promotion, prefix invalidation, single root `<TopBar />` mounting across all workspaces, 60s/30s TTL caching + dynamic modal splitting, lazy/async grid decoding + `React.memo` + `content-visibility: auto`, and all 4 PostgreSQL indexes.
+
+### Exact Verification Outputs (Pass 25)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **169 pass, 0 fail** across 22 files in `1079.00ms` (all 160 prior tests + 9 new tests in `src/lib/pass25.test.ts`).
+- **ESLint (`npm run lint` / `eslint .`)**: `0 errors, 0 warnings` (exit code `0`).
+- **Production Build (`NODE_ENV=production npm run build` / `compile_applet`)**: `Compiled successfully in 39.8s`, `Generating static pages (24/24)` (exit code `0`).
+- **Unresolved Items**: None.
+
+---
+
+## 10. Pass 26 Update — Are.na Timestamp Fidelity & Local Mirror Timestamp Separation
+
+### Summary of Changes
+1. **Pure Canonical Timestamp Helper (`src/lib/arena-timestamps.ts`)**:
+   - Added worker-safe pure helpers (0 `next/*` or `server-only` imports): `parseArenaTimestamp`, `resolveCanonicalConnectionTime`, `resolveCanonicalBlockTimestamps`, `resolveCanonicalChannelTimestamps`, `SYNC_STAMP_REPAIR_WINDOW_MS` (2 minutes), and `isLikelySyncStampedTimestamp`.
+   - Enforces strict precedence (`remoteConnectedAt` -> `remoteBlockCreatedAt` -> `remoteBlockUpdatedAt` -> `existingConnectedAt` -> `fallbackNow`) and preserves historical Are.na `created_at`/`updated_at` without ever stamping the local sync clock or clamping `updatedAt` upward.
+2. **Schema, Idempotent Migration & Types (`src/db/schema.ts`, `src/db/migrate.ts`, `src/lib/types.ts`)**:
+   - Added `local_added_at TIMESTAMPTZ NOT NULL DEFAULT NOW()` (`localAddedAt`) to `channels`, `blocks`, and `connections` in `src/db/schema.ts` and idempotent `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` statements in `src/db/migrate.ts`.
+   - Exposed optional `localAddedAt?: string | null` on `ChannelSummary`, `BlockSummary`, and `ConnectionWithBlock`, plus `createdAt`/`connectedAt` on `BridgeRemoteChannelPreview` and `BridgeRemoteBlockPreview`.
+3. **PostgreSQL Bridge, Sync Engine & Automatic Pull Repair (`src/lib/arena-bridge-core.ts`, `src/lib/sync-engine.ts`, `src/lib/sync-dedupe.ts`, `src/worker/index.ts`)**:
+   - Updated `normalizeRemoteChannel`, `normalizeRemoteBlock`, `mirrorAndUpsertArenaBlock`, `syncArenaChannel`, `pullSingleRemoteBlock`, and `runPullSync` to preserve authentic Are.na `created_at`, `updated_at`, and `connection.connected_at` separately from immutable `localAddedAt`.
+   - Stopped pull completion from overwriting `channels.updatedAt` with sync `now`; kept `lastSyncedAt = max(now, remoteUpdatedMs)` so the bidirectional push gate (`updatedAt > lastSyncedAt`) never false-triggers after a pull while still firing on genuine local edits.
+   - Added `needsTimestampRepair` to `isChannelSyncUpToDate`, `channelHasSyncStampedConnections(...)`, and idempotent `repairSyncedTimestamps()` so already-synced channels with sync-clock `connected_at` values automatically refresh canonical timestamps on the next normal pull without re-downloading local media.
+4. **Demo Store, Demo Sync & API Payloads (`src/lib/demo-store.ts`, `src/lib/demo-arena-sync.ts`, `src/app/api/{blocks/[id],channels/[slug],channels,feed}/route.ts`)**:
+   - Preserved canonical Are.na timestamps separately from `localAddedAt` in Demo Mode, flagged `needsTimestampRepair` in `getDemoChannelSyncMap()`, exported `repairDemoSyncedTimestamps()`, and exposed `localAddedAt` across Postgres and Demo JSON responses.
+5. **Quiet Lightbox Metadata Row (`src/components/BlockLightbox.tsx`)**:
+   - Added a single quiet `Mirrored` row (`text-[0.72rem] text-arena-fg-muted/75`, `arena-mono-axis`, relative age with full-date `title`) strictly inside `BlockLightbox` metadata when `block.origin === "arena_bridged"` and `|localAddedAt - displayDate| > 5 minutes`. Feeds, grids, and channel tables remain untouched.
+6. **Tests (`src/lib/pass26.test.ts`)**:
+   - Added 7 `node:test` tests covering `parseArenaTimestamp`, `resolveCanonicalConnectionTime`, `resolveCanonicalBlockTimestamps`/`resolveCanonicalChannelTimestamps`, bidirectional push-gate safety, `isLikelySyncStampedTimestamp` + `isChannelSyncUpToDate({ needsTimestampRepair: true })`, Demo Mode canonical persistence & automatic sync-stamp repair without mutating `localAddedAt`, and schema/migration/Lightbox/worker-purity invariants.
+
+### Exact Verification Outputs (Pass 26)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **176 pass, 0 fail** across 23 files in `2.76s` (all 169 prior tests + 7 new tests in `src/lib/pass26.test.ts`, including `pass22.test.ts` worker purity check).
+- **ESLint (`npm run lint` / `eslint .`)**: `0 errors, 0 warnings` (exit code `0`).
+- **Production Build (`NODE_ENV=production npm run build`)**: `Compiled successfully in 33.4s`, `Generating static pages (24/24)` (exit code `0`).
+- **Unresolved Items**: None.
+
+---
+
+## 11. Pass 27 Update — Native Lagless iOS Liquid Frosted Glass Engine
+
+### Summary of Changes
+1. **Shared Lagless Optical Ticker (`src/lib/liquid-glass-engine.ts`)**:
+   - Implemented a zero-dependency, SSR-safe client controller (`LiquidGlassTicker`, `dampStep`, `getLiquidGlassTicker`, `canRunInteractiveLiquidGlass`, `createNoopLiquidGlassController`).
+   - Uses frame-rate-independent exponential damping (`alpha = 1 - Math.exp(-lambda * clampedDt)` with `dt <= 0.05s` clamping) for consistent physics across 60Hz–144Hz ProMotion displays.
+   - Implements automatic calm-sleep hibernation (`cancelAnimationFrame` when all surfaces settle within `SETTLE_EPSILON = 0.001`), passive `scroll`/`wheel`/`touchmove` yield gating (`yieldOnTouchScroll` pausing updates for `120ms` during active scrolling), and a capability gate returning a no-op controller under SSR, `(hover: none)`, `prefers-reduced-motion: reduce`, or `prefers-reduced-transparency: reduce`.
+2. **Reusable Native `<LiquidGlassSurface>` Component (`src/components/LiquidGlassSurface.tsx`)**:
+   - Created a polymorphic glass primitive supporting `variant: "bar" | "popover" | "modal" | "pill"`, `as?: "div" | "aside" | "nav" | "header"`, optional `motion/react` entrance props, merged `ref` forwarding, and zero-rerender direct DOM custom-property updates (`--glass-spot-x` / `--glass-spot-y`).
+   - Enables whisper-subtle interactive specular catchlight by default strictly on `modal` and `popover` surfaces on fine-pointer desktop, keeping `bar` and `pill` surfaces optically calm and static.
+3. **4-Theme Optical Blend & Specular Calibration (`src/app/globals.css`)**:
+   - Wired Are.na's exact `@aredotna/tokens` optical blend modes across all 4 themes (`light`/`dawn`: `--arena-blend: multiply`, `dark`/`dusk`: `--arena-blend: screen`).
+   - Calibrated theme-specific `backdrop-filter` brightness (`light`/`dawn`: `blur(24px) saturate(190%) brightness(1.03)` on modals, `blur(20px) saturate(180%)` on bars; `dark`/`dusk`: `blur(24px) saturate(185%) brightness(0.94)` on modals, `blur(20px) saturate(175%)` on bars).
+   - Added `.arena-glass-sheen-reactive::before` whisper-subtle radial specular catchlight gated strictly to `@media (hover: hover) and (pointer: fine)` on hover and explicitly disabled (`display: none`) under both `prefers-reduced-transparency: reduce` and `prefers-reduced-motion: reduce`, while preserving zero `backdrop-filter` on archival `.arena-block-cell` / grid surfaces.
+4. **Full Elevated Chrome Adoption**:
+   - Adopted `<LiquidGlassSurface>` across `TopBar.tsx` (desktop bar, mobile dock bar, desktop dropdown popovers, upward mobile dock sheets), `VaultOverlayProvider.tsx` (splash card), `BlockLightbox.tsx` (modal frame and actions popover), `AddBlockModal.tsx`, `NewChannelModal.tsx`, `ArenaConnectModal.tsx`, `ProfileSettingsModal.tsx`, `GuestAuthPromptModal.tsx`, `ConnectPopover.tsx`, `BridgeConnectPopover.tsx`, and `ArenaHubWorkspace.tsx` (dry-run modal), preserving all Pass 24 `useModalAccessibility` hooks, z-index layers (`z-[30]`–`z-[80]`), tint-only scrims, and directional springs.
+5. **Tests (`src/lib/pass27.test.ts`)**:
+   - Added 4 `node:test` suites verifying `dampStep` frame-rate independence (60Hz vs 120Hz/144Hz `< 1e-4`) and large-`dt` clamping, `LiquidGlassTicker` calm-sleep hibernation & `120ms` scroll-yield gating, 4-theme `--arena-blend` / calibrated filters / reduced-motion & reduced-transparency sheen disablement / zero grid blur, and `<LiquidGlassSurface>` adoption with zero DOM-capture or WebGL bloat.
+
+### Exact Verification Outputs (Pass 27)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **180 pass, 0 fail** across 24 files in `2.39s` (all 176 prior tests + 4 new test suites in `src/lib/pass27.test.ts`).
+- **ESLint (`npm run lint` / `eslint .`)**: `0 errors, 0 warnings` (exit code `0`).
+- **Production Build (`NODE_ENV=production npm run build`)**: `Compiled successfully in 34.2s`, `Generating static pages (24/24)` (exit code `0`).
+- **Unresolved Items**: None.
+
+---
+
+## 12. Pass 28 Update — Are.na Archival Restraint: Zero UI Verbosity, Exact Token Rhythm & Quiet Keyboard Craft
+
+### Summary of Changes
+1. **Quiet Inline `?` Disclosure Popover (`src/components/QuietInfoPopover.tsx`)**:
+   - Built a minimal Liquid Glass popover (`<LiquidGlassSurface variant="popover">`, `z-[50]`) triggered by a quiet inline `?` button with outside-click and `Escape` dismissal, `aria-expanded`, `aria-controls`, and `arena-mono-axis` rows.
+   - Mounted strictly on **Twilight** (solar clock schedule `05:00 Dawn`, `09:00 Light`, `17:00 Dusk`, `21:00 Dark` in `SettingsWorkspace.tsx`) and **Auto-Prune** (4-check SHA-256 safety gate in `ArenaHubWorkspace.tsx`), keeping all other headings completely free of disclosure clutter.
+2. **Quiet Global Keyboard Navigation (`src/lib/global-shortcuts.ts`, `src/hooks/use-global-shortcuts.ts`, `src/components/AppChrome.tsx`, `src/components/TopBar.tsx`)**:
+   - Extracted framework-free shortcut helpers (`GLOBAL_CHORD_TIMEOUT_MS = 900`, `GLOBAL_CHORD_ROUTES`, `isEditableTarget`, `resolveGlobalChordRoute`, `hasOpenModalDialog`) into `src/lib/global-shortcuts.ts` and mounted `useGlobalShortcuts` once globally inside `AppChrome.tsx`.
+   - Active quietly with zero UI hint clutter: `/` focuses TopBar search (removed duplicate listener in `TopBar.tsx`), `g+h` -> `/`, `g+e` -> `/?mode=explore`, `g+o` -> `/offline`, `g+b` -> `/bridge?tab=sync`, `g+s` -> `/settings`, and `n` -> opens `AddBlockModal` when signed in. Strictly ignored when focus is inside `<input>`, `<textarea>`, `<select>`, `[contenteditable]`, or when `[role="dialog"][aria-modal="true"]` is open.
+3. **Brutal Brevity & Data-First Archival Copy**:
+   - **Home Splash (`src/components/VaultOverlayProvider.tsx`)**: Removed the marketing subtitle under `loc.al`, compressed row captions to terse archival labels (`Archived locally · SHA-256`, live tabular sync metric, `Local disk mirror`), shortened switch label to `Show on visit` and CTA to `Enter Feed`.
+   - **Offline View (`src/components/OfflineVaultWorkspace.tsx`)**: Streamlined breadcrumb to `Offline`, reduced header metadata strip to `N channels · N blocks · N pruned` (`arena-mono-axis`), removed redundant `Pruned Files` prose and multi-sentence empty-state explanations, and applied `arena-mono-axis` to pruned timestamps.
+   - **Settings (`src/components/SettingsWorkspace.tsx`)**: Removed intro paragraphs under `Settings`, `Theme`, `Default Channel View`, `Grid Density`, `Home Splash`, and the guest `Profile` card; added quiet `?` popover for the Twilight solar schedule while preserving GPU-only `animate={{ x: showLandingSplash ? 16 : 0 }}`.
+   - **Sync Bridge & Discovery Cache (`src/components/ArenaHubWorkspace.tsx`, `src/components/DiscoveryCacheSettingsPanel.tsx`)**: Removed multi-sentence intro blocks above `Autopilot`, `Sync & Accounts`, `Followed Channels`, `Auto-Prune`, and `Discovery Cache`; replaced `Auto-Prune` prose with single-line tabular metric status (`{online}/{cap} online · Prune @ {high} · Reset to {low}`) and a quiet `?` popover for the 4-check SHA-256 safety gate.
+   - **Remaining Workspaces (`ProfileWorkspace.tsx`, `HomeWorkspace.tsx`, `DiscoveryFeedPanel.tsx`, `GroupsWorkspace.tsx`, `SetupWorkspace.tsx`)**: Trimmed verbose empty states and helper sentences to concise archival phrasing (`<= 8` words) with direct actions, standardized page padding rhythm (`px-[65px] py-[35px] max-[520px]:p-[15px]`) and hairline dividers (`border-arena-surface`), and verified Pass 26 `Mirrored` (`localAddedAt`) remains exclusively inside `BlockLightbox.tsx`.
+4. **Tests (`src/lib/pass28.test.ts`)**:
+   - Added 6 `node:test` suites verifying verbosity removal across 8 workspaces, `isEditableTarget` and `hasOpenModalDialog` guards, `g+<key>` chord routing, single-mount `AppChrome` wiring without duplicate `/` listeners, `arena-mono-axis` & `px-[65px] py-[35px]` archival rhythm, and strict `QuietInfoPopover` scoping to Twilight & Auto-Prune only.
+
+### Exact Verification Outputs (Pass 28)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **186 pass, 0 fail** across 25 files in `1.18s` (all 180 prior tests + 6 new test suites in `src/lib/pass28.test.ts`).
+- **ESLint (`npm run lint` / `eslint .`)**: `0 errors, 0 warnings` (exit code `0`).
+- **Production Build (`NODE_ENV=production npm run build`)**: `Compiled successfully in 35.6s`, `Generating static pages (24/24)` (exit code `0`).
+- **Unresolved Items**: None.
 
 

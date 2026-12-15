@@ -3,6 +3,13 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { slugifyTitle } from "@/lib/db-bootstrap";
 import {
+  isLikelySyncStampedTimestamp,
+  parseArenaTimestamp,
+  resolveCanonicalBlockTimestamps,
+  resolveCanonicalChannelTimestamps,
+  resolveCanonicalConnectionTime,
+} from "@/lib/arena-timestamps";
+import {
   computeBlockOwnershipAndCapabilities,
   DEFAULT_USER_PREFERENCES,
 } from "@/lib/auth-policy";
@@ -86,6 +93,7 @@ interface DemoChannelRecord {
   arenaSlug?: string | null;
   bridgeSyncMode?: BridgeSyncMode;
   lastSyncedAt?: string | null;
+  localAddedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -116,6 +124,7 @@ interface DemoBlockRecord {
   syncState?: SyncState;
   discoveryLastShownAt: string | null;
   discoverySeenCount: number;
+  localAddedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -127,6 +136,7 @@ interface DemoConnectionRecord {
   connectedById: string;
   position: number;
   isPinned: boolean;
+  localAddedAt?: string;
   connectedAt: string;
 }
 
@@ -1551,6 +1561,7 @@ function toBlockSummary(
     localVerifiedSha256: null,
     onlinePrunedAt: null,
     protectFromPrune: false,
+    localAddedAt: block.localAddedAt ?? block.createdAt,
     createdAt: block.createdAt,
     updatedAt: block.updatedAt,
     connectionCount,
@@ -1601,6 +1612,7 @@ function toChannelSummary(
     bridgeSyncMode: channel.bridgeSyncMode ?? "none",
     protectFromPrune: false,
     lastSyncedAt: channel.lastSyncedAt ?? null,
+    localAddedAt: channel.localAddedAt ?? channel.createdAt,
     createdAt: channel.createdAt,
     updatedAt: channel.updatedAt,
     blockCount: channelConns.length,
@@ -1742,6 +1754,7 @@ export async function getDemoChannelDetail(
       localVerifiedSha256: null,
       onlinePrunedAt: null,
       protectFromPrune: false,
+      localAddedAt: conn.localAddedAt ?? conn.connectedAt,
       connectedAt: conn.connectedAt,
       block: toBlockSummary(store, block),
     });
@@ -2802,7 +2815,8 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
   connectionsUpserted: number;
 }> {
   const store = await ensureDemoStoreLoaded();
-  const nowIso = new Date().toISOString();
+  const now = new Date();
+  const nowIso = now.toISOString();
 
   const { user: channelOwner } = upsertDemoRemoteUser(store, {
     arenaUserId: input.channel.ownerArenaUserId ?? null,
@@ -2830,6 +2844,18 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
       ? new Date(remoteUpdatedMs).toISOString()
       : nowIso;
 
+  const canonicalChannelTimes = resolveCanonicalChannelTimestamps({
+    remoteCreatedAt: input.channel.createdAt ?? null,
+    remoteUpdatedAt: input.channel.updatedAt ?? null,
+    existingCreatedAt: demoChannel
+      ? parseArenaTimestamp(demoChannel.createdAt)
+      : null,
+    existingUpdatedAt: demoChannel
+      ? parseArenaTimestamp(demoChannel.updatedAt)
+      : null,
+    fallbackNow: now,
+  });
+
   if (demoChannel) {
     demoChannel.ownerId = channelOwner.id;
     demoChannel.ownerUsername = channelOwner.username;
@@ -2845,7 +2871,9 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
       ? "pull_mirror"
       : input.syncMode ?? demoChannel.bridgeSyncMode ?? "pull_mirror";
     demoChannel.lastSyncedAt = syncedAtIso;
-    demoChannel.updatedAt = input.channel.updatedAt || nowIso;
+    demoChannel.localAddedAt = demoChannel.localAddedAt ?? nowIso;
+    demoChannel.createdAt = canonicalChannelTimes.createdAt.toISOString();
+    demoChannel.updatedAt = canonicalChannelTimes.updatedAt.toISOString();
   } else {
     if (store.channels.length >= DEMO_MAX_CHANNELS) {
       throw new Error(
@@ -2874,8 +2902,9 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
       arenaSlug: input.channel.slug,
       bridgeSyncMode: effectiveSyncMode,
       lastSyncedAt: syncedAtIso,
-      createdAt: input.channel.updatedAt || nowIso,
-      updatedAt: input.channel.updatedAt || nowIso,
+      localAddedAt: nowIso,
+      createdAt: canonicalChannelTimes.createdAt.toISOString(),
+      updatedAt: canonicalChannelTimes.updatedAt.toISOString(),
     };
     store.channels.unshift(demoChannel);
   }
@@ -2900,6 +2929,17 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
 
     const fileRef = remote.previewImageUrl || remote.thumbnailUrl || null;
     const thumbRef = remote.thumbnailUrl || remote.previewImageUrl || null;
+    const canonicalBlockTimes = resolveCanonicalBlockTimestamps({
+      remoteCreatedAt: remote.createdAt ?? null,
+      remoteUpdatedAt: remote.updatedAt ?? null,
+      existingCreatedAt: demoBlock
+        ? parseArenaTimestamp(demoBlock.createdAt)
+        : null,
+      existingUpdatedAt: demoBlock
+        ? parseArenaTimestamp(demoBlock.updatedAt)
+        : null,
+      fallbackNow: now,
+    });
 
     if (demoBlock) {
       if (demoBlock.authorId === store.user.id && blockAuthor.id !== store.user.id) {
@@ -2920,7 +2960,9 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
       demoBlock.thumbFilePath = demoBlock.thumbFilePath || thumbRef;
       demoBlock.arenaSourceUrl = remote.arenaUrl;
       demoBlock.syncState = "synced";
-      demoBlock.updatedAt = remote.updatedAt || nowIso;
+      demoBlock.localAddedAt = demoBlock.localAddedAt ?? nowIso;
+      demoBlock.createdAt = canonicalBlockTimes.createdAt.toISOString();
+      demoBlock.updatedAt = canonicalBlockTimes.updatedAt.toISOString();
     } else {
       if (store.blocks.length >= DEMO_MAX_BLOCKS) {
         break;
@@ -2951,8 +2993,9 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
         syncState: "synced",
         discoveryLastShownAt: null,
         discoverySeenCount: 0,
-        createdAt: remote.updatedAt || nowIso,
-        updatedAt: remote.updatedAt || nowIso,
+        localAddedAt: nowIso,
+        createdAt: canonicalBlockTimes.createdAt.toISOString(),
+        updatedAt: canonicalBlockTimes.updatedAt.toISOString(),
       };
       store.blocks.unshift(demoBlock);
     }
@@ -2961,6 +3004,19 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
     const existingConn = store.connections.find(
       (c) => c.channelId === demoChannel.id && c.blockId === demoBlock.id
     );
+    const parsedRemoteConnectedAt = parseArenaTimestamp(
+      remote.connectedAt ?? null
+    );
+    const canonicalConnAt = resolveCanonicalConnectionTime({
+      remoteConnectedAt: parsedRemoteConnectedAt,
+      remoteBlockCreatedAt: remote.createdAt ?? null,
+      remoteBlockUpdatedAt: remote.updatedAt ?? null,
+      existingConnectedAt: existingConn
+        ? parseArenaTimestamp(existingConn.connectedAt)
+        : null,
+      fallbackNow: now,
+    });
+
     if (!existingConn) {
       store.connections.push({
         id: randomUUID(),
@@ -2969,9 +3025,15 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
         connectedById: channelOwner.id,
         position: remote.position ?? idx,
         isPinned: Boolean(remote.pinned),
-        connectedAt: remote.updatedAt || nowIso,
+        localAddedAt: nowIso,
+        connectedAt: canonicalConnAt.toISOString(),
       });
       connectionsUpserted += 1;
+    } else {
+      existingConn.localAddedAt = existingConn.localAddedAt ?? existingConn.connectedAt;
+      if (parsedRemoteConnectedAt) {
+        existingConn.connectedAt = parsedRemoteConnectedAt.toISOString();
+      }
     }
   }
 
@@ -2982,6 +3044,41 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
     blocksUpserted,
     connectionsUpserted,
   };
+}
+
+/**
+ * Idempotently ensures demo store synced channels, blocks, and connections
+ * have `localAddedAt` initialized without mutating canonical Are.na chronology.
+ */
+export async function repairDemoSyncedTimestamps(): Promise<{
+  repaired: number;
+}> {
+  const store = await ensureDemoStoreLoaded();
+  let repaired = 0;
+
+  for (const ch of store.channels) {
+    if (!ch.localAddedAt) {
+      ch.localAddedAt = ch.lastSyncedAt || ch.createdAt;
+      repaired += 1;
+    }
+  }
+  for (const b of store.blocks) {
+    if (!b.localAddedAt) {
+      b.localAddedAt = b.createdAt;
+      repaired += 1;
+    }
+  }
+  for (const c of store.connections) {
+    if (!c.localAddedAt) {
+      c.localAddedAt = c.connectedAt;
+      repaired += 1;
+    }
+  }
+
+  if (repaired > 0) {
+    await persistDemoStore(store);
+  }
+  return { repaired };
 }
 
 /**
@@ -2997,6 +3094,7 @@ export async function getDemoChannelSyncMap(): Promise<
       arenaSlug: string | null;
       bridgeSyncMode: BridgeSyncMode;
       lastSyncedAt: string | null;
+      needsTimestampRepair: boolean;
     }
   >
 > {
@@ -3009,16 +3107,26 @@ export async function getDemoChannelSyncMap(): Promise<
       arenaSlug: string | null;
       bridgeSyncMode: BridgeSyncMode;
       lastSyncedAt: string | null;
+      needsTimestampRepair: boolean;
     }
   >();
   for (const ch of store.channels) {
     if (typeof ch.arenaChannelId === "number") {
+      const needsTimestampRepair = Boolean(
+        ch.lastSyncedAt &&
+          store.connections.some(
+            (c) =>
+              c.channelId === ch.id &&
+              isLikelySyncStampedTimestamp(c.connectedAt, ch.lastSyncedAt)
+          )
+      );
       map.set(ch.arenaChannelId, {
         id: ch.id,
         ownerId: ch.ownerId,
         arenaSlug: ch.arenaSlug ?? null,
         bridgeSyncMode: ch.bridgeSyncMode ?? "none",
         lastSyncedAt: ch.lastSyncedAt ?? null,
+        needsTimestampRepair,
       });
     }
   }
@@ -3327,6 +3435,11 @@ export async function connectDemoBridgedBlock(input: {
     const thumbRef =
       input.block.thumbnailUrl || input.block.previewImageUrl || null;
 
+    const canonicalBlockTimes = resolveCanonicalBlockTimestamps({
+      remoteCreatedAt: input.block.createdAt ?? null,
+      remoteUpdatedAt: input.block.updatedAt ?? null,
+    });
+
     demoBlock = {
       id: randomUUID(),
       authorId: blockAuthor.id,
@@ -3353,8 +3466,9 @@ export async function connectDemoBridgedBlock(input: {
       syncState: "synced",
       discoveryLastShownAt: null,
       discoverySeenCount: 0,
-      createdAt: input.block.updatedAt || nowIso,
-      updatedAt: input.block.updatedAt || nowIso,
+      localAddedAt: nowIso,
+      createdAt: canonicalBlockTimes.createdAt.toISOString(),
+      updatedAt: canonicalBlockTimes.updatedAt.toISOString(),
     };
     store.blocks.unshift(demoBlock);
     await persistDemoStore(store);

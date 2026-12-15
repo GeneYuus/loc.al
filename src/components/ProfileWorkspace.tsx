@@ -1,15 +1,15 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { useChromeChannelCreated } from "@/components/AppChrome";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { BlockCard } from "@/components/BlockCard";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
-import { NewChannelModal } from "@/components/NewChannelModal";
 import { PaginationBar } from "@/components/PaginationBar";
-import { TopBar } from "@/components/TopBar";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import { subscribeBlockCreatedEvent } from "@/lib/create-flow";
 import { toMediaUrl } from "@/lib/media-url";
@@ -19,6 +19,14 @@ import {
   paginateItems,
   parsePageParam,
 } from "@/lib/pagination";
+import {
+  channelRouteKey,
+  createRoutePrefetchHandlers,
+  fetchRouteSWR,
+  getCachedRoute,
+  invalidateRouteCache,
+  profileRouteKey,
+} from "@/lib/route-cache";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   BlockOrigin,
@@ -51,6 +59,17 @@ const VISIBILITY_BORDER: Record<ChannelVisibility, string> = {
   closed: "border-arena-closed-border",
   private: "border-arena-private-border",
 };
+
+const NewChannelModal = dynamic(
+  () => import("@/components/NewChannelModal").then((m) => m.NewChannelModal),
+  { ssr: false }
+);
+
+interface ProfileFetchResult {
+  profile?: ProfileResponse;
+  error?: string;
+  dbUnavailable?: boolean;
+}
 
 export interface ProfileWorkspaceProps {
   username: string;
@@ -94,8 +113,24 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
     [pathname, router, searchParams]
   );
 
-  const [data, setData] = useState<ProfileResponse | null>(null);
-  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const queryString = useMemo(() => {
+    const params = new URLSearchParams({
+      sort,
+      visibility,
+      origin,
+    });
+    return params.toString();
+  }, [sort, visibility, origin]);
+
+  const routeKey = profileRouteKey(username, queryString);
+  const initialCached = getCachedRoute<ProfileFetchResult>(routeKey);
+
+  const [data, setData] = useState<ProfileResponse | null>(
+    initialCached?.data.profile ?? null
+  );
+  const [loadedKey, setLoadedKey] = useState<string | null>(
+    initialCached?.data.profile ? `${routeKey}|0` : null
+  );
   const [reloadTick, setReloadTick] = useState(0);
   const [dbUnavailable, setDbUnavailable] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -105,12 +140,13 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
   const [mirrorActionNotice, setMirrorActionNotice] = useState<string | null>(null);
   const [mirrorActionError, setMirrorActionError] = useState<string | null>(null);
 
-  const requestKey = `${username}|${sort}|${visibility}|${origin}|${reloadTick}`;
+  const requestKey = `${routeKey}|${reloadTick}`;
   const loading = loadedKey !== requestKey;
 
   const reload = useCallback(() => {
+    invalidateRouteCache(`/api/users/${encodeURIComponent(username)}`);
     setReloadTick((t) => t + 1);
-  }, []);
+  }, [username]);
 
   const handleRemoveExternalMirror = useCallback(async (channel: ChannelSummary) => {
     setRemovingMirrorId(channel.id);
@@ -144,6 +180,11 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
       setMirrorActionNotice(
         `Removed local mirror “${payload.removedChannelTitle || channel.title}” (${payload.removedOrphanBlocks ?? 0} uncollected blocks cleared${freedLabel}; ${payload.preservedCollectedBlocks ?? 0} collected blocks preserved; Are.na untouched).`
       );
+      invalidateRouteCache("/api/channels");
+      invalidateRouteCache("/api/feed");
+      invalidateRouteCache("/api/users");
+      invalidateRouteCache("/api/blocks");
+      invalidateRouteCache("/api/sync");
       reload();
     } catch {
       setMirrorActionError("Network error while removing local mirror.");
@@ -160,50 +201,70 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
 
   useEffect(() => {
     let cancelled = false;
-    const currentKey = `${username}|${sort}|${visibility}|${origin}|${reloadTick}`;
+    const currentKey = `${routeKey}|${reloadTick}`;
 
-    const params = new URLSearchParams({
-      sort,
-      visibility,
-      origin,
-    });
-
-    fetch(`/api/users/${encodeURIComponent(username)}?${params.toString()}`, {
-      cache: "no-store",
-    })
-      .then(async (res) => {
-        const json = (await res.json()) as Partial<ProfileResponse> & {
-          error?: string;
-          dbUnavailable?: boolean;
-        };
-        if (cancelled) return;
-
-        if (res.status === 503 || json.dbUnavailable) {
-          setDbUnavailable(true);
-          setError(json.error ?? "PostgreSQL 17 is not connected.");
-          setData(null);
-          return;
-        }
-
-        if (!res.ok || !json.user) {
-          setDbUnavailable(false);
-          setError(json.error ?? "Profile not found.");
-          setData(null);
-          return;
-        }
-
+    const applyResult = (result: ProfileFetchResult) => {
+      if (cancelled) return;
+      if (result.dbUnavailable) {
+        setDbUnavailable(true);
+        setError(result.error ?? "PostgreSQL 17 is not connected.");
+        setData(null);
+      } else if (!result.profile) {
+        setDbUnavailable(false);
+        setError(result.error ?? "Profile not found.");
+        setData(null);
+      } else {
         setDbUnavailable(false);
         setError(null);
-        setData(json as ProfileResponse);
+        setData(result.profile);
+      }
+      setLoadedKey(currentKey);
+    };
+
+    const fetcher = async (): Promise<ProfileFetchResult> => {
+      const res = await fetch(routeKey, { cache: "no-store" });
+      const json = (await res.json()) as Partial<ProfileResponse> & {
+        error?: string;
+        dbUnavailable?: boolean;
+      };
+      if (res.status === 503 || json.dbUnavailable) {
+        return {
+          dbUnavailable: true,
+          error: json.error ?? "PostgreSQL 17 is not connected.",
+        };
+      }
+      if (!res.ok || !json.user) {
+        return { error: json.error ?? "Profile not found." };
+      }
+      return { profile: json as ProfileResponse };
+    };
+
+    const cached = getCachedRoute<ProfileFetchResult>(routeKey);
+    if (cached?.data.profile && reloadTick === 0) {
+      const timer = window.setTimeout(() => {
+        applyResult(cached.data);
+      }, 0);
+      void fetchRouteSWR(routeKey, fetcher, {
+        onUpdate: applyResult,
+      }).catch(() => undefined);
+
+      return () => {
+        cancelled = true;
+        window.clearTimeout(timer);
+      };
+    }
+
+    fetchRouteSWR(routeKey, fetcher, {
+      force: reloadTick > 0,
+      onUpdate: applyResult,
+    })
+      .then((result) => {
+        applyResult(result);
       })
       .catch(() => {
         if (!cancelled) {
           setError("Unable to load user profile.");
           setData(null);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
           setLoadedKey(currentKey);
         }
       });
@@ -211,11 +272,19 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
     return () => {
       cancelled = true;
     };
-  }, [username, sort, visibility, origin, reloadTick]);
+  }, [routeKey, reloadTick]);
 
-  const handleChannelCreated = (channel: ChannelSummary) => {
-    router.push(`/${channel.ownerUsername}/${channel.slug}`);
-  };
+  const handleChannelCreated = useCallback(
+    (channel: ChannelSummary) => {
+      invalidateRouteCache("/api/channels");
+      invalidateRouteCache("/api/feed");
+      invalidateRouteCache("/api/users");
+      router.push(`/${channel.ownerUsername}/${channel.slug}`);
+    },
+    [router]
+  );
+
+  useChromeChannelCreated(handleChannelCreated);
 
   const blockIds = useMemo(
     () => (data?.blocks ?? []).map((b) => b.id),
@@ -260,9 +329,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <TopBar onChannelCreated={handleChannelCreated} />
-
-      <main className="mx-auto max-w-[1440px] px-4 py-8 sm:px-6 sm:py-10">
+      <main className="mx-auto max-w-[1440px] px-[65px] py-[35px] max-[520px]:p-[15px]">
         {loading && !data ? (
           <p className="py-16 text-center text-sm text-arena-fg-muted">
             Loading profile...
@@ -295,7 +362,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
         ) : (
           <>
             {/* Profile Header */}
-            <section className="border-b border-arena-border pb-8">
+            <section className="border-b border-arena-surface pb-8">
               <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
                 <div className="min-w-0 space-y-2">
                   <p className="arena-mono-axis truncate text-xs text-arena-fg-muted">
@@ -524,6 +591,9 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                         >
                           <Link
                             href={`/${channel.ownerUsername}/${channel.slug}`}
+                            {...createRoutePrefetchHandlers(
+                              channelRouteKey(channel.slug)
+                            )}
                             className="flex min-w-0 flex-1 flex-col justify-between p-5"
                           >
                             <div className="min-w-0 space-y-1.5">
@@ -593,6 +663,8 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                                         <img
                                           src={thumbUrl}
                                           alt={preview.title || preview.type}
+                                          loading="lazy"
+                                          decoding="async"
                                           referrerPolicy="no-referrer"
                                           className="h-full w-full object-cover"
                                         />
@@ -711,10 +783,11 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                 ) : (
                   <>
                     <div className="arena-block-grid">
-                      {paginatedBlocks.items.map((block) => (
+                      {paginatedBlocks.items.map((block, idx) => (
                         <BlockCard
                           key={block.id}
                           block={block}
+                          priority={idx < 4}
                           onOpen={(b) =>
                             openBlockModal(b.id, blockIds, reload, b)
                           }
@@ -743,22 +816,26 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
             ) : (
               <section aria-label="Collected external blocks" className="pt-8">
                 {collectedBlocks.length === 0 ? (
-                  <div className="rounded-[3px] border border-arena-border bg-arena-surface px-6 py-12 text-center">
+                  <div className="rounded-[3px] border border-arena-border bg-arena-surface px-6 py-10 text-center">
                     <p className="text-sm text-arena-fg-secondary">
-                      No external blocks collected into these channels yet.
+                      No collected blocks yet.
                     </p>
-                    <p className="mt-1.5 text-xs text-arena-fg-muted">
-                      Blocks created by other Are.na users that you connect into
-                      your channels appear here separately from your own blocks.
-                    </p>
+                    <Link
+                      href="/?mode=explore"
+                      className="mt-3.5 inline-flex items-center gap-1.5 rounded-[3px] border border-arena-border bg-arena-bg px-3.5 py-2 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
+                    >
+                      <span>Explore Are.na</span>
+                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Link>
                   </div>
                 ) : (
                   <>
                     <div className="arena-block-grid">
-                      {paginatedCollected.items.map((block) => (
+                      {paginatedCollected.items.map((block, idx) => (
                         <BlockCard
                           key={block.id}
                           block={block}
+                          priority={idx < 4}
                           onOpen={(b) =>
                             openBlockModal(b.id, collectedBlockIds, reload, b)
                           }
@@ -791,11 +868,13 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
         )}
       </main>
 
-      <NewChannelModal
-        open={newChannelOpen}
-        onClose={() => setNewChannelOpen(false)}
-        onCreated={handleChannelCreated}
-      />
+      {newChannelOpen && (
+        <NewChannelModal
+          open={newChannelOpen}
+          onClose={() => setNewChannelOpen(false)}
+          onCreated={handleChannelCreated}
+        />
+      )}
     </div>
   );
 }

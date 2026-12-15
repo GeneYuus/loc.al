@@ -1,10 +1,10 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Check, CheckCircle2, Plus, RefreshCw, X } from "lucide-react";
-import { ArenaConnectModal } from "@/components/ArenaConnectModal";
 import { useAuth } from "@/components/AuthProvider";
 import { BlockLightbox } from "@/components/BlockLightbox";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
@@ -19,6 +19,10 @@ import {
   paginateItems,
   parsePageParam,
 } from "@/lib/pagination";
+import {
+  channelRouteKey,
+  createRoutePrefetchHandlers,
+} from "@/lib/route-cache";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   BlockSummary,
@@ -28,6 +32,12 @@ import type {
   DiscoveryLoadMoreResponse,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+
+const ArenaConnectModal = dynamic(
+  () =>
+    import("@/components/ArenaConnectModal").then((m) => m.ArenaConnectModal),
+  { ssr: false }
+);
 
 export type ExploreViewFilter = "all" | "channels" | "blocks";
 export type ExploreSortMode = "recent" | "random";
@@ -1074,16 +1084,11 @@ export function DiscoveryFeedPanel({
           <p className="text-sm text-arena-fg">
             {!includeMyBlocks
               ? viewFilter === "channels"
-                ? "No network channels from other Are.na users yet."
-                : "No network items from other Are.na users yet."
+                ? "No network channels yet."
+                : "No network items yet."
               : viewFilter === "channels"
                 ? "No channels in Explore yet."
                 : "Nothing in Explore yet."}
-          </p>
-          <p className="mt-1 text-xs text-arena-fg-muted">
-            {!includeMyBlocks
-              ? "Explore shows other Are.na users’ blocks and followed channels by default. Pull your Are.na feed or include your own blocks below."
-              : "Add channels and blocks locally or connect your Are.na token to browse live feeds."}
           </p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-3 text-xs">
             {!includeMyBlocks && (
@@ -1118,7 +1123,7 @@ export function DiscoveryFeedPanel({
       ) : (
         <>
           <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,150px),1fr))] gap-x-[15px] gap-y-[30px] min-[521px]:grid-cols-[repeat(auto-fill,minmax(min(100%,260px),1fr))] min-[521px]:gap-x-[15px] min-[521px]:gap-y-[45px]">
-            {paginatedExplore.items.map((entry) => {
+            {paginatedExplore.items.map((entry, entryIdx) => {
               if (entry.kind === "channel") {
                 const { channel } = entry;
                 const authorLabel =
@@ -1134,6 +1139,9 @@ export function DiscoveryFeedPanel({
                   >
                     <Link
                       href={`/${encodeURIComponent(channel.ownerUsername)}/${encodeURIComponent(channel.slug)}`}
+                      {...createRoutePrefetchHandlers(
+                        channelRouteKey(channel.slug)
+                      )}
                       className={cn(
                         "flex aspect-square w-full flex-col items-center justify-center rounded-[var(--arena-radius-1)] border bg-arena-bg p-4 text-center transition-colors hover:bg-arena-surface/40",
                         VISIBILITY_BORDER[channel.visibility]
@@ -1201,7 +1209,9 @@ export function DiscoveryFeedPanel({
                         <img
                           src={previewSrc}
                           alt={item.title || "Block preview"}
-                          loading="lazy"
+                          loading={entryIdx < 4 ? "eager" : "lazy"}
+                          decoding="async"
+                          fetchPriority={entryIdx < 4 ? "high" : undefined}
                           referrerPolicy="no-referrer"
                           className="max-h-full max-w-full object-contain transition-opacity duration-200 group-hover:opacity-90"
                         />
@@ -1372,14 +1382,16 @@ export function DiscoveryFeedPanel({
         />
       )}
 
-      <ArenaConnectModal
-        open={connectModalOpen}
-        onClose={() => setConnectModalOpen(false)}
-        onSynced={() => {
-          setReloadTick((t) => t + 1);
-          onVaultUpdated?.();
-        }}
-      />
+      {connectModalOpen && (
+        <ArenaConnectModal
+          open={connectModalOpen}
+          onClose={() => setConnectModalOpen(false)}
+          onSynced={() => {
+            setReloadTick((t) => t + 1);
+            onVaultUpdated?.();
+          }}
+        />
+      )}
     </div>
   );
 }

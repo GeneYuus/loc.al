@@ -136,6 +136,7 @@ export async function GET(request: NextRequest) {
         remoteChannels: extractRemoteChannelsFromSnapshot(
           row.block.arenaSnapshotJson
         ),
+        localAddedAt: row.block.localAddedAt.toISOString(),
         createdAt: row.block.createdAt.toISOString(),
         updatedAt: row.block.updatedAt.toISOString(),
         connectionCount: Number(row.blockConnectionCount ?? 0),

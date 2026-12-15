@@ -16,7 +16,6 @@ import {
   UserPlus,
 } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
-import { TopBar } from "@/components/TopBar";
 import { applyThemePreference } from "@/hooks/use-theme";
 import type {
   ArenaConnectionSummary,
@@ -415,7 +414,6 @@ export function SetupWorkspace() {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <TopBar />
 
       <main className="mx-auto max-w-2xl px-6 pt-12 pb-[max(5.5rem,calc(4.25rem+env(safe-area-inset-bottom)))] min-[521px]:pb-12">
         <div className="flex flex-wrap items-baseline justify-between gap-4 border-b border-arena-border pb-6">
@@ -498,10 +496,8 @@ export function SetupWorkspace() {
                 <h2 className="text-base font-medium text-arena-fg">
                   loc.al Account
                 </h2>
-                <p className="mt-1 text-sm text-arena-fg-secondary">
-                  Optional. Create a local account to own private channels, save
-                  your Are.na credentials encrypted at rest, and sync workspace
-                  preferences across devices.
+                <p className="mt-0.5 text-xs text-arena-fg-muted">
+                  Optional · private channels &amp; sync
                 </p>
               </div>
             </div>
@@ -727,13 +723,10 @@ export function SetupWorkspace() {
               />
               <div>
                 <h2 className="text-base font-medium text-arena-fg">
-                  Connect Are.na Account
+                  Connect Are.na
                 </h2>
-                <p className="mt-1 text-sm text-arena-fg-secondary">
-                  Optional. Connect your Are.na account to inspect private
-                  channels, mirror your boards into loc.al, and push local
-                  blocks back to Are.na. Tokens are encrypted with AES-256-GCM
-                  at rest and never leave the server.
+                <p className="mt-0.5 text-xs text-arena-fg-muted">
+                  Optional · AES-256-GCM encrypted
                 </p>
               </div>
             </div>
@@ -975,11 +968,10 @@ export function SetupWorkspace() {
               />
               <div>
                 <h2 className="text-base font-medium text-arena-fg">
-                  Workspace Preferences
+                  Preferences
                 </h2>
-                <p className="mt-1 text-sm text-arena-fg-secondary">
-                  Choose your default appearance, channel layout, and optional
-                  auto-prune thresholds for Are.na free-tier block caps.
+                <p className="mt-0.5 text-xs text-arena-fg-muted">
+                  Theme, layout &amp; auto-prune
                 </p>
               </div>
             </div>

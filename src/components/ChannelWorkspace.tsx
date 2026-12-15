@@ -1,18 +1,18 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { RefreshCw, Upload, X } from "lucide-react";
 import { AddBlockCard } from "@/components/AddBlockCard";
+import { useChromeChannelContext } from "@/components/AppChrome";
 import { useAuth } from "@/components/AuthProvider";
 import { BlockCard } from "@/components/BlockCard";
 import { ChannelHeader } from "@/components/ChannelHeader";
 import { ChannelTableView } from "@/components/ChannelTableView";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { PaginationBar } from "@/components/PaginationBar";
-import { PresentationMode } from "@/components/PresentationMode";
-import { TopBar } from "@/components/TopBar";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import { subscribeBlockCreatedEvent } from "@/lib/create-flow";
 import {
@@ -21,6 +21,13 @@ import {
   paginateItems,
   parsePageParam,
 } from "@/lib/pagination";
+import {
+  channelRouteKey,
+  fetchRouteSWR,
+  getCachedRoute,
+  invalidateRouteCache,
+  setCachedRoute,
+} from "@/lib/route-cache";
 import type {
   BlockSummary,
   ChannelDetail,
@@ -49,6 +56,18 @@ function parseSortMode(raw: string | null): ChannelSortMode {
   return "manual";
 }
 
+const PresentationMode = dynamic(
+  () =>
+    import("@/components/PresentationMode").then((m) => m.PresentationMode),
+  { ssr: false }
+);
+
+interface ChannelPayload {
+  channel?: ChannelDetail;
+  error?: string;
+  dbUnavailable?: boolean;
+}
+
 export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
   const router = useRouter();
   const pathname = usePathname();
@@ -65,12 +84,21 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     preferences.defaultChannelView
   );
 
-  const [channel, setChannel] = useState<ChannelDetail | null>(null);
-  const [loadedSlug, setLoadedSlug] = useState<string | null>(null);
+  const cacheKey = channelRouteKey(slug);
+  const initialCached = getCachedRoute<ChannelPayload>(cacheKey);
+
+  const [channel, setChannel] = useState<ChannelDetail | null>(
+    initialCached?.data.channel ?? null
+  );
+  const [loadedSlug, setLoadedSlug] = useState<string | null>(
+    initialCached?.data.channel ? slug : null
+  );
   const [reloadTick, setReloadTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [dbUnavailable, setDbUnavailable] = useState(false);
   const loading = loadedSlug !== slug && !error;
+
+  useChromeChannelContext(channel?.id ?? null);
 
   const handleViewModeChange = useCallback(
     (nextMode: ChannelViewMode) => {
@@ -123,46 +151,95 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
   >(null);
 
   const loadChannel = useCallback(() => {
+    invalidateRouteCache(channelRouteKey(slug));
     setReloadTick((t) => t + 1);
-  }, []);
+  }, [slug]);
 
   useEffect(() => {
     let cancelled = false;
+    const key = channelRouteKey(slug);
 
-    fetch(`/api/channels/${encodeURIComponent(slug)}`, { cache: "no-store" })
-      .then(async (response) => {
-        const data = (await response.json()) as {
-          channel?: ChannelDetail;
-          error?: string;
-          dbUnavailable?: boolean;
-        };
-        if (cancelled) return;
-
-        if (response.status === 503 || data.dbUnavailable) {
-          setDbUnavailable(true);
-          setError(data.error ?? "PostgreSQL 17 is not connected.");
-          setChannel(null);
-          return;
-        }
-
-        if (!response.ok || !data.channel) {
-          setDbUnavailable(false);
-          setError(data.error ?? "Channel not found.");
-          setChannel(null);
-          return;
-        }
-
+    const applyPayload = (data: ChannelPayload) => {
+      if (cancelled) return;
+      if (data.dbUnavailable) {
+        setDbUnavailable(true);
+        setError(data.error ?? "PostgreSQL 17 is not connected.");
+        setChannel(null);
+      } else if (!data.channel) {
+        setDbUnavailable(false);
+        setError(data.error ?? "Channel not found.");
+        setChannel(null);
+      } else {
         setDbUnavailable(false);
         setError(null);
         setChannel(data.channel);
+      }
+      setLoadedSlug(slug);
+    };
+
+    const cached = getCachedRoute<ChannelPayload>(key);
+    if (cached?.data.channel && reloadTick === 0) {
+      const timer = window.setTimeout(() => {
+        applyPayload(cached.data);
+      }, 0);
+      void fetchRouteSWR<ChannelPayload>(
+        key,
+        async () => {
+          const response = await fetch(key, { cache: "no-store" });
+          const data = (await response.json()) as ChannelPayload;
+          if (response.status === 503 || data.dbUnavailable) {
+            return {
+              dbUnavailable: true,
+              error: data.error ?? "PostgreSQL 17 is not connected.",
+            };
+          }
+          if (!response.ok || !data.channel) {
+            return {
+              error: data.error ?? "Channel not found.",
+            };
+          }
+          return data;
+        },
+        {
+          onUpdate: applyPayload,
+        }
+      ).catch(() => undefined);
+
+      return () => {
+        cancelled = true;
+        window.clearTimeout(timer);
+      };
+    }
+
+    fetchRouteSWR<ChannelPayload>(
+      key,
+      async () => {
+        const response = await fetch(key, { cache: "no-store" });
+        const data = (await response.json()) as ChannelPayload;
+        if (response.status === 503 || data.dbUnavailable) {
+          return {
+            dbUnavailable: true,
+            error: data.error ?? "PostgreSQL 17 is not connected.",
+          };
+        }
+        if (!response.ok || !data.channel) {
+          return {
+            error: data.error ?? "Channel not found.",
+          };
+        }
+        return data;
+      },
+      {
+        force: reloadTick > 0,
+        onUpdate: applyPayload,
+      }
+    )
+      .then((data) => {
+        applyPayload(data);
       })
       .catch(() => {
         if (!cancelled) {
           setError("Unable to load channel.");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
           setLoadedSlug(slug);
         }
       });
@@ -243,22 +320,35 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
   );
 
   const handleChannelUpdated = (updated: ChannelSummary) => {
-    setChannel((prev) => (prev ? { ...prev, ...updated } : prev));
+    invalidateRouteCache("/api/channels");
+    invalidateRouteCache("/api/feed");
+    invalidateRouteCache("/api/users");
+    setChannel((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, ...updated };
+      setCachedRoute(channelRouteKey(updated.slug), { channel: next });
+      return next;
+    });
     if (updated.slug !== slug) {
       router.replace(`/${updated.ownerUsername}/${updated.slug}`);
     }
   };
 
   const handleBlockAdded = (conn: ConnectionWithBlock) => {
-    setChannel((prev) =>
-      prev
-        ? {
-            ...prev,
-            blockCount: prev.blockCount + 1,
-            connections: [conn, ...prev.connections],
-          }
-        : prev
-    );
+    invalidateRouteCache("/api/channels");
+    invalidateRouteCache("/api/feed");
+    invalidateRouteCache("/api/blocks");
+    invalidateRouteCache("/api/users");
+    setChannel((prev) => {
+      if (!prev) return prev;
+      const next = {
+        ...prev,
+        blockCount: prev.blockCount + 1,
+        connections: [conn, ...prev.connections],
+      };
+      setCachedRoute(channelRouteKey(slug), { channel: next });
+      return next;
+    });
   };
 
   const isOwnChannel = channel?.isOwnChannel !== false;
@@ -278,17 +368,21 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
       return;
     }
     if (res.ok) {
-      setChannel((prev) =>
-        prev
-          ? {
-              ...prev,
-              blockCount: Math.max(0, prev.blockCount - 1),
-              connections: prev.connections.filter(
-                (c) => c.connectionId !== connectionId
-              ),
-            }
-          : prev
-      );
+      invalidateRouteCache("/api/channels");
+      invalidateRouteCache("/api/feed");
+      invalidateRouteCache("/api/users");
+      setChannel((prev) => {
+        if (!prev) return prev;
+        const next = {
+          ...prev,
+          blockCount: Math.max(0, prev.blockCount - 1),
+          connections: prev.connections.filter(
+            (c) => c.connectionId !== connectionId
+          ),
+        };
+        setCachedRoute(channelRouteKey(slug), { channel: next });
+        return next;
+      });
     }
   };
 
@@ -382,6 +476,9 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
         position: newPosition,
       }),
     });
+    setCachedRoute(channelRouteKey(slug), {
+      channel: { ...channel, connections: list },
+    });
   };
 
   // Full-channel drag-and-drop file upload handlers
@@ -460,8 +557,6 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
       onDragLeave={handleCanvasDragLeave}
       onDrop={(e) => void handleCanvasDrop(e)}
     >
-      <TopBar />
-
       {/* Drag-and-drop Upload Veil */}
       {isFileDragging && (
         <div className="pointer-events-none fixed inset-4 z-40 flex items-center justify-center rounded-[3px] border-2 border-dashed border-arena-fg bg-arena-bg/90">
@@ -516,7 +611,12 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
               onViewModeChange={handleViewModeChange}
               onSortModeChange={handleSortModeChange}
               onChannelUpdated={handleChannelUpdated}
-              onChannelDeleted={() => router.push("/")}
+              onChannelDeleted={() => {
+                invalidateRouteCache("/api/channels");
+                invalidateRouteCache("/api/feed");
+                invalidateRouteCache("/api/users");
+                router.push("/");
+              }}
             />
 
             {(uploadingFiles || uploadFeedback) && (
@@ -559,10 +659,11 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
                     />
                   )}
 
-                  {paginatedConnections.items.map((conn) => (
+                  {paginatedConnections.items.map((conn, idx) => (
                     <BlockCard
                       key={conn.connectionId}
                       block={conn.block}
+                      priority={idx < 4}
                       isPinned={conn.isPinned}
                       draggable={isOwnChannel && sortMode === "manual"}
                       isDragTarget={dragOverConnectionId === conn.connectionId}

@@ -129,6 +129,7 @@ export async function GET(request: NextRequest) {
         bridgeSyncMode: channels.bridgeSyncMode,
         protectFromPrune: channels.protectFromPrune,
         lastSyncedAt: channels.lastSyncedAt,
+        localAddedAt: channels.localAddedAt,
         createdAt: channels.createdAt,
         updatedAt: channels.updatedAt,
         blockCount: sql<number>`coalesce((select count(*)::int from connections c where c.channel_id = ${channels.id}), 0)`,
@@ -185,6 +186,7 @@ export async function GET(request: NextRequest) {
           linkedChannel: null,
           arenaBlockId: pr.block.arenaBlockId,
           arenaSourceUrl: pr.block.arenaSourceUrl,
+          localAddedAt: pr.block.localAddedAt.toISOString(),
           createdAt: pr.block.createdAt.toISOString(),
           updatedAt: pr.block.updatedAt.toISOString(),
         });
@@ -206,6 +208,7 @@ export async function GET(request: NextRequest) {
       bridgeSyncMode: row.bridgeSyncMode,
       protectFromPrune: row.protectFromPrune,
       lastSyncedAt: row.lastSyncedAt ? row.lastSyncedAt.toISOString() : null,
+      localAddedAt: row.localAddedAt.toISOString(),
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
       blockCount: Number(row.blockCount ?? 0),

@@ -53,6 +53,7 @@ async function processArenaBridgeJob(job: Job) {
 
       const result = await mirrorAndUpsertArenaBlock(data.arenaBlockId, {
         localChannelIds: data.localChannelIds,
+        bumpChannelUpdatedAt: true,
         includeRemoteConnections: true,
         actorUserId: data.actorUserId ?? null,
       });

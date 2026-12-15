@@ -24,11 +24,19 @@ import {
   mapArenaVisibility,
 } from "@/lib/arena-bridge-parser";
 import {
+  channelHasSyncStampedConnections,
   ensureExternalArenaPlaceholderUser,
   isRemoteIdentityLocalOwner,
+  repairSyncedTimestamps,
   type RemoteIdentityCandidate,
 } from "@/lib/arena-bridge-core";
 import { resolveArenaTokenForUser } from "@/lib/arena-credentials";
+import {
+  parseArenaTimestamp,
+  resolveCanonicalBlockTimestamps,
+  resolveCanonicalChannelTimestamps,
+  resolveCanonicalConnectionTime,
+} from "@/lib/arena-timestamps";
 import {
   createArenaV3Client,
   DEFAULT_INTERACTIVE_PER,
@@ -569,6 +577,7 @@ async function pullSingleRemoteBlock(params: {
   position: number;
   isPinned: boolean;
   arenaConnectionId: number | null;
+  connectedAt?: string | Date | null;
   forceFull?: boolean;
 }): Promise<{
   localBlockId: string;
@@ -645,6 +654,17 @@ async function pullSingleRemoteBlock(params: {
     existing.authorId === actorUserId &&
     authorId !== actorUserId;
 
+  const nowForFastPath = new Date();
+  const parsedRemoteConnAt = parseArenaTimestamp(
+    params.connectedAt ?? remoteBlock.connection?.connected_at ?? null
+  );
+  const canonicalFastConnAt = resolveCanonicalConnectionTime({
+    remoteConnectedAt: parsedRemoteConnAt,
+    remoteBlockCreatedAt: remoteBlock.created_at ?? existing?.createdAt ?? null,
+    remoteBlockUpdatedAt: remoteBlock.updated_at ?? existing?.updatedAt ?? null,
+    fallbackNow: nowForFastPath,
+  });
+
   if (
     existing &&
     existing.syncState === "synced" &&
@@ -657,6 +677,31 @@ async function pullSingleRemoteBlock(params: {
       needsOwnerRepair,
     })
   ) {
+    // Quietly repair block timestamps on synced fast-path without re-downloading media
+    const fastCanonicalBlockTimes = resolveCanonicalBlockTimestamps({
+      remoteCreatedAt: remoteBlock.created_at,
+      remoteUpdatedAt: remoteBlock.updated_at,
+      existingCreatedAt: existing.createdAt,
+      existingUpdatedAt: existing.updatedAt,
+      fallbackNow: nowForFastPath,
+    });
+    if (
+      Math.abs(
+        existing.createdAt.getTime() - fastCanonicalBlockTimes.createdAt.getTime()
+      ) > 1000 ||
+      Math.abs(
+        existing.updatedAt.getTime() - fastCanonicalBlockTimes.updatedAt.getTime()
+      ) > 1000
+    ) {
+      await db
+        .update(blocks)
+        .set({
+          createdAt: fastCanonicalBlockTimes.createdAt,
+          updatedAt: fastCanonicalBlockTimes.updatedAt,
+        })
+        .where(eq(blocks.id, existing.id));
+    }
+
     const [existingConn] = await db
       .select()
       .from(connections)
@@ -670,11 +715,18 @@ async function pullSingleRemoteBlock(params: {
 
     if (existingConn) {
       const preserveLocalOrder = existingConn.syncState === "pending_push";
+      const needsConnTimestampRepair = Boolean(
+        parsedRemoteConnAt &&
+          Math.abs(
+            existingConn.connectedAt.getTime() - parsedRemoteConnAt.getTime()
+          ) > 1000
+      );
       if (
         !preserveLocalOrder &&
         (existingConn.position !== params.position ||
           existingConn.isPinned !== params.isPinned ||
           existingConn.syncState !== "synced" ||
+          needsConnTimestampRepair ||
           (params.arenaConnectionId !== null &&
             existingConn.arenaConnectionId !== params.arenaConnectionId) ||
           (verifiedSha256 && existingConn.localVerifiedSha256 !== verifiedSha256))
@@ -685,6 +737,7 @@ async function pullSingleRemoteBlock(params: {
             position: params.position,
             isPinned: params.isPinned,
             syncState: "synced",
+            ...(parsedRemoteConnAt ? { connectedAt: parsedRemoteConnAt } : {}),
             ...(params.arenaConnectionId !== null
               ? { arenaConnectionId: params.arenaConnectionId }
               : {}),
@@ -704,6 +757,8 @@ async function pullSingleRemoteBlock(params: {
           arenaConnectionId: params.arenaConnectionId,
           syncState: "synced",
           localVerifiedSha256: verifiedSha256,
+          connectedAt: canonicalFastConnAt,
+          localAddedAt: nowForFastPath,
         })
         .onConflictDoNothing();
     }
@@ -832,13 +887,22 @@ async function pullSingleRemoteBlock(params: {
 
   const arenaSourceUrl = buildArenaBlockUrl(remoteBlock.id);
   const now = new Date();
+  const canonicalBlockTimes = resolveCanonicalBlockTimestamps({
+    remoteCreatedAt: remoteBlock.created_at,
+    remoteUpdatedAt: remoteBlock.updated_at,
+    existingCreatedAt: existing?.createdAt ?? null,
+    existingUpdatedAt: existing?.updatedAt ?? null,
+    fallbackNow: now,
+  });
+  const parsedRemoteCreatedAt = parseArenaTimestamp(remoteBlock.created_at);
   const baseSnapshot: Record<string, unknown> = {
     ...(existing?.arenaSnapshotJson ?? {}),
     id: remoteBlock.id,
     type: remoteBlock.type,
     state: remoteBlock.state,
     visibility: remoteBlock.visibility,
-    updated_at: remoteBlock.updated_at,
+    created_at: remoteBlock.created_at ?? null,
+    updated_at: remoteBlock.updated_at ?? null,
     source: remoteBlock.source ?? null,
     user: remoteBlock.user
       ? {
@@ -956,7 +1020,10 @@ async function pullSingleRemoteBlock(params: {
           arenaSourceUrl,
           arenaSnapshotJson: cleanSnapshot,
           syncState: "synced",
-          updatedAt: now,
+          ...(parsedRemoteCreatedAt
+            ? { createdAt: canonicalBlockTimes.createdAt }
+            : {}),
+          updatedAt: canonicalBlockTimes.updatedAt,
         })
         .where(eq(blocks.id, existing.id))
         .returning({ id: blocks.id });
@@ -996,10 +1063,9 @@ async function pullSingleRemoteBlock(params: {
         arenaSnapshotJson: initialSnapshot,
         syncState: "synced",
         localVerifiedSha256: verifiedSha256,
-        createdAt: remoteBlock.created_at
-          ? new Date(remoteBlock.created_at)
-          : now,
-        updatedAt: now,
+        localAddedAt: now,
+        createdAt: canonicalBlockTimes.createdAt,
+        updatedAt: canonicalBlockTimes.updatedAt,
       })
       .returning({ id: blocks.id });
     localBlockId = inserted.id;
@@ -1017,6 +1083,14 @@ async function pullSingleRemoteBlock(params: {
     )
     .limit(1);
 
+  const canonicalConnAt = resolveCanonicalConnectionTime({
+    remoteConnectedAt: parsedRemoteConnAt,
+    remoteBlockCreatedAt: remoteBlock.created_at,
+    remoteBlockUpdatedAt: remoteBlock.updated_at,
+    existingConnectedAt: existingConn?.connectedAt ?? null,
+    fallbackNow: now,
+  });
+
   if (existingConn) {
     const preserveLocalOrder = existingConn.syncState === "pending_push";
     await db
@@ -1028,6 +1102,7 @@ async function pullSingleRemoteBlock(params: {
               position: params.position,
               isPinned: params.isPinned,
               syncState: "synced",
+              ...(parsedRemoteConnAt ? { connectedAt: parsedRemoteConnAt } : {}),
             }),
         ...(params.arenaConnectionId !== null
           ? { arenaConnectionId: params.arenaConnectionId }
@@ -1047,6 +1122,8 @@ async function pullSingleRemoteBlock(params: {
         arenaConnectionId: params.arenaConnectionId,
         syncState: "synced",
         localVerifiedSha256: verifiedSha256,
+        connectedAt: canonicalConnAt,
+        localAddedAt: now,
       })
       .onConflictDoNothing();
   }
@@ -1282,6 +1359,12 @@ export async function runUserPullSync(params: {
         Boolean(existingChannel) &&
         existingChannel.ownerId === params.userId &&
         isExternalChannel;
+      const needsTimestampRepair =
+        Boolean(existingChannel) &&
+        (await channelHasSyncStampedConnections(
+          existingChannel.id,
+          existingChannel.lastSyncedAt
+        ));
 
       if (
         existingChannel &&
@@ -1290,6 +1373,7 @@ export async function runUserPullSync(params: {
           localLastSyncedAt: existingChannel.lastSyncedAt,
           forceFull: params.forceFull,
           needsOwnerRepair,
+          needsTimestampRepair,
         })
       ) {
         channelsSkippedUnchanged += 1;
@@ -1297,6 +1381,13 @@ export async function runUserPullSync(params: {
       }
 
       const now = new Date();
+      const canonicalChannelTimes = resolveCanonicalChannelTimestamps({
+        remoteCreatedAt: remoteChannel.created_at,
+        remoteUpdatedAt: remoteChannel.updated_at,
+        existingCreatedAt: existingChannel?.createdAt ?? null,
+        existingUpdatedAt: existingChannel?.updatedAt ?? null,
+        fallbackNow: now,
+      });
       let localChannel = existingChannel;
 
       if (localChannel) {
@@ -1310,7 +1401,8 @@ export async function runUserPullSync(params: {
             visibility: mapArenaVisibility(remoteChannel.visibility),
             arenaSlug: remoteChannel.slug,
             ...(isExternalChannel ? { bridgeSyncMode: "pull_mirror" as const } : {}),
-            updatedAt: now,
+            createdAt: canonicalChannelTimes.createdAt,
+            updatedAt: canonicalChannelTimes.updatedAt,
           })
           .where(eq(channels.id, localChannel.id))
           .returning();
@@ -1329,10 +1421,9 @@ export async function runUserPullSync(params: {
             arenaChannelId: remoteChannel.id,
             arenaSlug: remoteChannel.slug,
             bridgeSyncMode: "pull_mirror",
-            createdAt: remoteChannel.created_at
-              ? new Date(remoteChannel.created_at)
-              : now,
-            updatedAt: now,
+            localAddedAt: now,
+            createdAt: canonicalChannelTimes.createdAt,
+            updatedAt: canonicalChannelTimes.updatedAt,
           })
           .returning();
         localChannel = created;
@@ -1374,6 +1465,7 @@ export async function runUserPullSync(params: {
             position: item.connection?.position ?? fallbackPosition,
             isPinned: Boolean(item.connection?.pinned),
             arenaConnectionId: remoteConnId,
+            connectedAt: item.connection?.connected_at ?? null,
             forceFull: params.forceFull,
           });
 
@@ -1506,7 +1598,7 @@ export async function runUserPullSync(params: {
       // Non-fatal: network feed caching is opportunistic
     }
 
-    // Run idempotent ownership repair for any legacy synced rows belonging to other Are.na users
+    // Run idempotent ownership and timestamp repairs for legacy synced rows
     try {
       const { repairSyncedOwnershipForUser } = await import(
         "@/lib/ownership-repair"
@@ -1518,6 +1610,12 @@ export async function runUserPullSync(params: {
       });
     } catch {
       // Non-fatal repair pass
+    }
+
+    try {
+      await repairSyncedTimestamps();
+    } catch {
+      // Non-fatal timestamp repair pass
     }
 
     const readScopeCheck = canRunPushSyncForScope(cred?.scope);

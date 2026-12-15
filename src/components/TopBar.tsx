@@ -1,9 +1,10 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence } from "motion/react";
 import {
   Archive,
   ArrowRight,
@@ -26,16 +27,15 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { AddBlockModal } from "@/components/AddBlockModal";
-import { ArenaConnectModal } from "@/components/ArenaConnectModal";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
-import { NewChannelModal } from "@/components/NewChannelModal";
+import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
 import { useVaultOverlay } from "@/components/VaultOverlayProvider";
 import { useTheme } from "@/hooks/use-theme";
 import { toMediaUrl } from "@/lib/media-url";
 import { glassPopoverUpVariants, glassPopoverVariants } from "@/lib/motion";
+import { invalidateRouteCache } from "@/lib/route-cache";
 import {
   ARENA_THEME_METADATA,
   type ChannelVisibility,
@@ -80,15 +80,46 @@ function formatRelativeTime(iso: string | number): string {
   });
 }
 
+const AddBlockModal = dynamic(
+  () => import("@/components/AddBlockModal").then((m) => m.AddBlockModal),
+  { ssr: false }
+);
+
+const NewChannelModal = dynamic(
+  () => import("@/components/NewChannelModal").then((m) => m.NewChannelModal),
+  { ssr: false }
+);
+
+const ArenaConnectModal = dynamic(
+  () =>
+    import("@/components/ArenaConnectModal").then((m) => m.ArenaConnectModal),
+  { ssr: false }
+);
+
+const UNREAD_COUNT_TTL_MS = 60_000;
+const unreadCountCache = new Map<
+  string,
+  { count: number; fetchedAt: number }
+>();
+
+export interface TopBarShortcutsHandle {
+  focusSearch: () => boolean;
+  openAddBlock: () => void;
+}
+
 export interface TopBarProps {
+  shortcutsRef?: React.RefObject<TopBarShortcutsHandle | null>;
   searchQuery?: string;
   onSearchChange?: (query: string) => void;
+  defaultChannelId?: string | null;
   onChannelCreated?: (channel: ChannelSummary) => void;
 }
 
 export function TopBar({
+  shortcutsRef,
   searchQuery,
   onSearchChange,
+  defaultChannelId = null,
   onChannelCreated,
 }: TopBarProps) {
   const router = useRouter();
@@ -150,24 +181,41 @@ export function TopBar({
   const effectiveUnreadCount =
     authenticated && arenaConnection?.connected ? unreadCount : 0;
 
-  // Background unread count check for signed-in Are.na users
+  const unreadCacheUserKey = authUser?.id ?? null;
+
+  // Background unread count check for signed-in Are.na users (60s client TTL cache keyed by user ID)
   useEffect(() => {
-    if (!authenticated || !arenaConnection?.connected) {
+    if (!authenticated || !arenaConnection?.connected || !unreadCacheUserKey) {
       return;
     }
+
+    const cached = unreadCountCache.get(unreadCacheUserKey);
+    const now = Date.now();
+    if (cached && now - cached.fetchedAt < UNREAD_COUNT_TTL_MS) {
+      const timer = window.setTimeout(() => {
+        setUnreadCount(cached.count);
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+
     let cancelled = false;
     fetch("/api/arena/notifications?limit=6", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: NotificationsResponse | null) => {
         if (cancelled || !data) return;
-        setUnreadCount(data.arenaUnreadCount ?? 0);
+        const nextCount = data.arenaUnreadCount ?? 0;
+        unreadCountCache.set(unreadCacheUserKey, {
+          count: nextCount,
+          fetchedAt: Date.now(),
+        });
+        setUnreadCount(nextCount);
       })
       .catch(() => undefined);
 
     return () => {
       cancelled = true;
     };
-  }, [authenticated, arenaConnection?.connected]);
+  }, [authenticated, arenaConnection?.connected, unreadCacheUserKey]);
 
   // Debounced instant search preview
   useEffect(() => {
@@ -226,9 +274,16 @@ export function TopBar({
 
       const typedNotif = notifData as NotificationsResponse | null;
       if (typedNotif) {
+        const nextUnread = typedNotif.arenaUnreadCount ?? 0;
         setArenaNotifications(typedNotif.arenaNotifications ?? []);
         setSystemNotifications((typedNotif.systemNotifications ?? []).slice(0, 4));
-        setUnreadCount(typedNotif.arenaUnreadCount ?? 0);
+        setUnreadCount(nextUnread);
+        if (unreadCacheUserKey) {
+          unreadCountCache.set(unreadCacheUserKey, {
+            count: nextUnread,
+            fetchedAt: Date.now(),
+          });
+        }
       } else {
         setArenaNotifications([]);
         setSystemNotifications([]);
@@ -249,7 +304,7 @@ export function TopBar({
     } finally {
       setActivityLoaded(true);
     }
-  }, [authenticated]);
+  }, [authenticated, unreadCacheUserKey]);
 
   useEffect(() => {
     if (!activityOpen) return;
@@ -290,29 +345,6 @@ export function TopBar({
         setMobileCreateOpen(false);
         return;
       }
-
-      if (
-        event.key === "/" &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey
-      ) {
-        const active = document.activeElement as HTMLElement | null;
-        const tag = active?.tagName?.toLowerCase();
-        if (
-          tag === "input" ||
-          tag === "textarea" ||
-          tag === "select" ||
-          active?.isContentEditable
-        ) {
-          return;
-        }
-        if (searchInputRef.current && searchInputRef.current.offsetParent !== null) {
-          event.preventDefault();
-          searchInputRef.current.focus();
-          setSearchFocused(true);
-        }
-      }
     };
     document.addEventListener("mousedown", handlePointerDown);
     document.addEventListener("keydown", handleKeyDown);
@@ -321,6 +353,31 @@ export function TopBar({
       document.removeEventListener("keydown", handleKeyDown);
     };
   }, []);
+
+  useEffect(() => {
+    if (!shortcutsRef) return;
+    shortcutsRef.current = {
+      focusSearch: () => {
+        if (searchInputRef.current && searchInputRef.current.offsetParent !== null) {
+          searchInputRef.current.focus();
+          setSearchFocused(true);
+          return true;
+        }
+        return false;
+      },
+      openAddBlock: () => {
+        setDesktopCreateOpen(false);
+        setMobileCreateOpen(false);
+        setProfileOpen(false);
+        setActivityOpen(false);
+        setSearchFocused(false);
+        setAddBlockOpen(true);
+      },
+    };
+    return () => {
+      shortcutsRef.current = null;
+    };
+  }, [shortcutsRef]);
 
   const handleQueryInput = (nextValue: string) => {
     if (isControlled) {
@@ -339,6 +396,9 @@ export function TopBar({
   };
 
   const handleChannelCreated = (channel: ChannelSummary) => {
+    invalidateRouteCache("/api/channels");
+    invalidateRouteCache("/api/feed");
+    invalidateRouteCache("/api/users");
     if (onChannelCreated) {
       onChannelCreated(channel);
     } else {
@@ -379,6 +439,12 @@ export function TopBar({
       });
       if (res.ok) {
         setUnreadCount(0);
+        if (unreadCacheUserKey) {
+          unreadCountCache.set(unreadCacheUserKey, {
+            count: 0,
+            fetchedAt: Date.now(),
+          });
+        }
         setArenaNotifications((prev) =>
           prev.map((item) => ({ ...item, isRead: true }))
         );
@@ -402,11 +468,19 @@ export function TopBar({
           item.id === id ? { ...item, isRead: true } : item
         )
       );
-      setUnreadCount((prev) =>
-        typeof data?.unreadCount === "number"
-          ? data.unreadCount
-          : Math.max(0, prev - 1)
-      );
+      setUnreadCount((prev) => {
+        const nextCount =
+          typeof data?.unreadCount === "number"
+            ? data.unreadCount
+            : Math.max(0, prev - 1);
+        if (unreadCacheUserKey) {
+          unreadCountCache.set(unreadCacheUserKey, {
+            count: nextCount,
+            fetchedAt: Date.now(),
+          });
+        }
+        return nextCount;
+      });
     }
   };
 
@@ -666,7 +740,11 @@ export function TopBar({
   return (
     <>
       {/* Desktop Fixed 55px Are.na Top Bar (> 520px) */}
-      <header className="arena-liquid-glass-bar fixed inset-x-0 top-0 z-[30] hidden h-[55px] border-x-0 border-t-0 min-[521px]:block">
+      <LiquidGlassSurface
+        as="header"
+        variant="bar"
+        className="arena-liquid-glass-bar fixed inset-x-0 top-0 z-[30] hidden h-[55px] border-x-0 border-t-0 min-[521px]:block"
+      >
         <div className="flex h-full w-full items-center justify-between gap-4 px-5 sm:px-6">
           {/* Left: Are.na Mark + Quiet Inline Search */}
           <div className="flex min-w-0 flex-1 items-center gap-3.5">
@@ -711,8 +789,9 @@ export function TopBar({
                 {/* Live Search Preview Dropdown */}
                 <AnimatePresence>
                 {showSearchDropdown && (
-                  <motion.div
+                  <LiquidGlassSurface
                     key="topbar-search-dropdown"
+                    variant="popover"
                     role="region"
                     aria-label="Instant search results"
                     variants={glassPopoverVariants}
@@ -835,7 +914,7 @@ export function TopBar({
                         />
                       </button>
                     </div>
-                  </motion.div>
+                  </LiquidGlassSurface>
                 )}
                 </AnimatePresence>
               </form>
@@ -892,8 +971,9 @@ export function TopBar({
 
               <AnimatePresence>
               {desktopCreateOpen && (
-                <motion.div
+                <LiquidGlassSurface
                   key="desktop-create-menu"
+                  variant="popover"
                   role="menu"
                   aria-label="Create menu"
                   variants={glassPopoverVariants}
@@ -940,7 +1020,7 @@ export function TopBar({
                       </span>
                     </span>
                   </button>
-                </motion.div>
+                </LiquidGlassSurface>
               )}
               </AnimatePresence>
             </div>
@@ -978,8 +1058,9 @@ export function TopBar({
 
               <AnimatePresence>
               {activityOpen && (
-                <motion.div
+                <LiquidGlassSurface
                   key="topbar-activity-popover"
+                  variant="popover"
                   role="dialog"
                   aria-label="Notifications and recent activity"
                   variants={glassPopoverVariants}
@@ -1217,7 +1298,7 @@ export function TopBar({
                       </>
                     )}
                   </div>
-                </motion.div>
+                </LiquidGlassSurface>
               )}
               </AnimatePresence>
             </div>
@@ -1266,8 +1347,9 @@ export function TopBar({
 
               <AnimatePresence>
               {profileOpen && (
-                <motion.div
+                <LiquidGlassSurface
                   key="topbar-profile-menu"
+                  variant="popover"
                   role="menu"
                   aria-label="Profile options"
                   variants={glassPopoverVariants}
@@ -1277,13 +1359,13 @@ export function TopBar({
                   className="arena-liquid-glass-subtle absolute right-0 z-[50] mt-2 w-64 overflow-hidden rounded-xl py-1"
                 >
                   {renderProfileMenuItems(() => setProfileOpen(false))}
-                </motion.div>
+                </LiquidGlassSurface>
               )}
               </AnimatePresence>
             </div>
           </div>
         </div>
-      </header>
+      </LiquidGlassSurface>
 
       {/* 55px spacer for fixed desktop top bar */}
       <div aria-hidden="true" className="hidden h-[55px] min-[521px]:block" />
@@ -1302,8 +1384,9 @@ export function TopBar({
 
         <AnimatePresence>
         {mobileCreateOpen && (
-          <motion.div
+          <LiquidGlassSurface
             key="mobile-create-sheet"
+            variant="popover"
             role="menu"
             aria-label="Create block or channel"
             variants={glassPopoverUpVariants}
@@ -1350,14 +1433,15 @@ export function TopBar({
                 </span>
               </span>
             </button>
-          </motion.div>
+          </LiquidGlassSurface>
         )}
         </AnimatePresence>
 
         <AnimatePresence>
         {mobileMenuOpen && (
-          <motion.div
+          <LiquidGlassSurface
             key="mobile-profile-sheet"
+            variant="popover"
             role="menu"
             aria-label="Mobile profile and settings menu"
             variants={glassPopoverUpVariants}
@@ -1367,11 +1451,14 @@ export function TopBar({
             className="arena-liquid-glass absolute right-3 bottom-full z-[50] mb-2.5 w-64 max-w-[calc(100%-1.5rem)] overflow-hidden rounded-2xl py-1"
           >
             {renderProfileMenuItems(() => setMobileMenuOpen(false))}
-          </motion.div>
+          </LiquidGlassSurface>
         )}
         </AnimatePresence>
 
-        <div className="arena-liquid-glass-bar relative grid h-[55px] grid-cols-5 items-center border-x-0 border-b-0">
+        <LiquidGlassSurface
+          variant="bar"
+          className="arena-liquid-glass-bar relative grid h-[55px] grid-cols-5 items-center border-x-0 border-b-0"
+        >
           {/* Slot 1: Home */}
           <Link
             href="/"
@@ -1485,25 +1572,45 @@ export function TopBar({
               )}
             </span>
           </button>
-        </div>
+        </LiquidGlassSurface>
       </nav>
 
-      <AddBlockModal
-        open={addBlockOpen}
-        onClose={() => setAddBlockOpen(false)}
-      />
+      {addBlockOpen && (
+        <AddBlockModal
+          open={addBlockOpen}
+          defaultChannelId={defaultChannelId}
+          onClose={() => setAddBlockOpen(false)}
+          onCreated={() => {
+            invalidateRouteCache("/api/channels");
+            invalidateRouteCache("/api/feed");
+            invalidateRouteCache("/api/blocks");
+            invalidateRouteCache("/api/users");
+          }}
+        />
+      )}
 
-      <NewChannelModal
-        open={newChannelOpen}
-        onClose={() => setNewChannelOpen(false)}
-        onCreated={handleChannelCreated}
-      />
+      {newChannelOpen && (
+        <NewChannelModal
+          open={newChannelOpen}
+          onClose={() => setNewChannelOpen(false)}
+          onCreated={handleChannelCreated}
+        />
+      )}
 
-      <ArenaConnectModal
-        open={arenaModalOpen}
-        onClose={() => setArenaModalOpen(false)}
-        onSynced={() => router.refresh()}
-      />
+      {arenaModalOpen && (
+        <ArenaConnectModal
+          open={arenaModalOpen}
+          onClose={() => setArenaModalOpen(false)}
+          onSynced={() => {
+            invalidateRouteCache("/api/channels");
+            invalidateRouteCache("/api/feed");
+            invalidateRouteCache("/api/arena/feed");
+            invalidateRouteCache("/api/sync");
+            invalidateRouteCache("/api/blocks");
+            router.refresh();
+          }}
+        />
+      )}
     </>
   );
 }

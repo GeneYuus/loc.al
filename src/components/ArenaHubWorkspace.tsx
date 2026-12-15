@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { AnimatePresence, motion } from "motion/react";
@@ -30,11 +31,11 @@ import {
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { BridgeConnectPopover } from "@/components/BridgeConnectPopover";
-import { DiscoveryCacheSettingsPanel } from "@/components/DiscoveryCacheSettingsPanel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
+import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
 import { MarkdownProse } from "@/components/MarkdownProse";
 import { PaginationBar } from "@/components/PaginationBar";
-import { TopBar } from "@/components/TopBar";
+import { QuietInfoPopover } from "@/components/QuietInfoPopover";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import {
   AUTOPILOT_INTERVAL_OPTIONS,
@@ -46,6 +47,11 @@ import {
 import { isSafeHttpUrl } from "@/lib/media-url";
 import { backdropVariants, glassModalVariants } from "@/lib/motion";
 import { buildUrlWithParams, parsePageParam } from "@/lib/pagination";
+import {
+  fetchRouteSWR,
+  getCachedRoute,
+  invalidateRouteCache,
+} from "@/lib/route-cache";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   BlockSummary,
@@ -62,6 +68,17 @@ import type {
   SyncStatusResponse,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+
+const DiscoveryCacheSettingsPanel = dynamic(
+  () =>
+    import("@/components/DiscoveryCacheSettingsPanel").then(
+      (m) => m.DiscoveryCacheSettingsPanel
+    ),
+  { ssr: false }
+);
+
+const SYNC_STATUS_KEY = "/api/sync/status";
+const SYNC_QUOTA_KEY = "/api/sync/quota";
 
 type HubTab = "browse" | "sync" | "storage";
 
@@ -281,6 +298,8 @@ function RemoteBlockTile({
                 <img
                   src={imageUrl}
                   alt={displayTitle}
+                  loading="lazy"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   onError={() => setImgFailed(true)}
                   className="max-h-full max-w-full object-contain"
@@ -318,6 +337,8 @@ function RemoteBlockTile({
                   <img
                     src={imageUrl}
                     alt={displayTitle}
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     onError={() => setImgFailed(true)}
                     className="h-full w-full object-cover"
@@ -375,6 +396,8 @@ function RemoteBlockTile({
                 <img
                   src={imageUrl}
                   alt={displayTitle}
+                  loading="lazy"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   onError={() => setImgFailed(true)}
                   className="h-full w-full object-cover"
@@ -500,10 +523,15 @@ export function ArenaHubWorkspace() {
     [pathname, router, searchParams, urlQuery]
   );
 
-  // --- Shared Sync & Quota Status ---
-  const [status, setStatus] = useState<SyncStatusResponse | null>(null);
-  const [quota, setQuota] = useState<QuotaSummaryResponse | null>(null);
-  const [statusLoaded, setStatusLoaded] = useState(false);
+  // --- Shared Sync & Quota Status (SWR hydrated) ---
+  const cachedStatus =
+    getCachedRoute<SyncStatusResponse | null>(SYNC_STATUS_KEY)?.data ?? null;
+  const cachedQuota =
+    getCachedRoute<QuotaSummaryResponse | null>(SYNC_QUOTA_KEY)?.data ?? null;
+
+  const [status, setStatus] = useState<SyncStatusResponse | null>(cachedStatus);
+  const [quota, setQuota] = useState<QuotaSummaryResponse | null>(cachedQuota);
+  const [statusLoaded, setStatusLoaded] = useState(Boolean(cachedStatus));
   const [statusError, setStatusError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -531,10 +559,18 @@ export function ArenaHubWorkspace() {
   const [patError, setPatError] = useState<string | null>(null);
 
   // Quota & Auto-Prune state
-  const [autoPruneDraft, setAutoPruneDraft] = useState(false);
-  const [capDraft, setCapDraft] = useState("200");
-  const [highWaterDraft, setHighWaterDraft] = useState("185");
-  const [lowWaterDraft, setLowWaterDraft] = useState("160");
+  const [autoPruneDraft, setAutoPruneDraft] = useState(
+    cachedQuota?.autoPruneEnabled ?? false
+  );
+  const [capDraft, setCapDraft] = useState(
+    cachedQuota ? String(cachedQuota.onlineBlockCap) : "200"
+  );
+  const [highWaterDraft, setHighWaterDraft] = useState(
+    cachedQuota ? String(cachedQuota.pruneHighWater) : "185"
+  );
+  const [lowWaterDraft, setLowWaterDraft] = useState(
+    cachedQuota ? String(cachedQuota.pruneLowWater) : "160"
+  );
   const [savingQuotaPrefs, setSavingQuotaPrefs] = useState(false);
   const [quotaPrefsNotice, setQuotaPrefsNotice] = useState<string | null>(null);
   const [quotaPrefsError, setQuotaPrefsError] = useState<string | null>(null);
@@ -610,43 +646,77 @@ export function ArenaHubWorkspace() {
     setLowWaterDraft(String(q.pruneLowWater));
   }, []);
 
-  const fetchSyncStatus = useCallback(async () => {
-    try {
-      const [statusRes, quotaRes] = await Promise.all([
-        fetch("/api/sync/status", { cache: "no-store" }),
-        fetch("/api/sync/quota", { cache: "no-store" }),
-      ]);
-      if (statusRes.status === 401) {
-        setStatus(null);
-        setQuota(null);
+  const fetchSyncStatus = useCallback(
+    async (force = false) => {
+      if (force) {
+        invalidateRouteCache("/api/sync");
+      }
+      const applyStatus = (data: SyncStatusResponse | null) => {
+        setStatus(data);
+        if (typeof data?.writeEnabled === "boolean") {
+          setWriteEnabled(data.writeEnabled);
+        }
         setStatusError(null);
         setStatusLoaded(true);
-        return;
-      }
-      const data = (await statusRes.json()) as SyncStatusResponse & {
-        error?: string;
       };
-      if (!statusRes.ok) {
-        setStatusError(data.error ?? "Unable to load Are.na sync status.");
-        setStatusLoaded(true);
-        return;
-      }
-      setStatus(data);
-      if (typeof data.writeEnabled === "boolean") {
-        setWriteEnabled(data.writeEnabled);
-      }
-      if (quotaRes.ok) {
-        const quotaData = (await quotaRes.json()) as QuotaSummaryResponse;
+      const applyQuota = (quotaData: QuotaSummaryResponse | null) => {
+        if (!quotaData) return;
         setQuota(quotaData);
         hydrateQuotaDrafts(quotaData);
+      };
+
+      try {
+        const [statusData, quotaData] = await Promise.all([
+          fetchRouteSWR<SyncStatusResponse | null>(
+            SYNC_STATUS_KEY,
+            async () => {
+              const statusRes = await fetch(SYNC_STATUS_KEY, {
+                cache: "no-store",
+              });
+              if (statusRes.status === 401) {
+                return null;
+              }
+              const data = (await statusRes.json()) as SyncStatusResponse & {
+                error?: string;
+              };
+              if (!statusRes.ok) {
+                throw new Error(
+                  data.error ?? "Unable to load Are.na sync status."
+                );
+              }
+              return data;
+            },
+            { force, onUpdate: applyStatus }
+          ),
+          fetchRouteSWR<QuotaSummaryResponse | null>(
+            SYNC_QUOTA_KEY,
+            async () => {
+              const quotaRes = await fetch(SYNC_QUOTA_KEY, {
+                cache: "no-store",
+              });
+              if (!quotaRes.ok) return null;
+              return (await quotaRes.json()) as QuotaSummaryResponse;
+            },
+            { force, onUpdate: applyQuota }
+          ),
+        ]);
+        applyStatus(statusData);
+        if (statusData === null) {
+          setQuota(null);
+        } else {
+          applyQuota(quotaData);
+        }
+      } catch (err) {
+        setStatusError(
+          err instanceof Error
+            ? err.message
+            : "Network error while loading Are.na sync status."
+        );
+        setStatusLoaded(true);
       }
-      setStatusError(null);
-      setStatusLoaded(true);
-    } catch {
-      setStatusError("Network error while loading Are.na sync status.");
-      setStatusLoaded(true);
-    }
-  }, [hydrateQuotaDrafts]);
+    },
+    [hydrateQuotaDrafts]
+  );
 
   const fetchJobs = useCallback(async () => {
     try {
@@ -700,7 +770,7 @@ export function ArenaHubWorkspace() {
   useEffect(() => {
     if (!hasActiveRun) return;
     const timer = window.setInterval(() => {
-      void fetchSyncStatus();
+      void fetchSyncStatus(true);
     }, 3000);
     return () => window.clearInterval(timer);
   }, [hasActiveRun, fetchSyncStatus]);
@@ -978,7 +1048,7 @@ export function ArenaHubWorkspace() {
     if (hasActiveRun) {
       setActionError(null);
       setActionNotice("Sync already in progress — reusing active run.");
-      await fetchSyncStatus();
+      await fetchSyncStatus(true);
       return;
     }
     setTriggerBusy(direction);
@@ -1009,7 +1079,10 @@ export function ArenaHubWorkspace() {
                 ? "Are.na push sync queued."
                 : "Are.na sync queued.")
       );
-      await fetchSyncStatus();
+      invalidateRouteCache("/api/channels");
+      invalidateRouteCache("/api/feed");
+      invalidateRouteCache("/api/blocks");
+      await fetchSyncStatus(true);
     } catch {
       setActionError("Network error while triggering sync.");
     } finally {
@@ -1049,7 +1122,9 @@ export function ArenaHubWorkspace() {
         data.warning ||
           `Connected Are.na account @${data.arenaConnection.arenaUsername || "are.na"}.`
       );
-      await Promise.all([refreshAuth(), fetchSyncStatus()]);
+      invalidateRouteCache("/api/arena");
+      invalidateRouteCache("/api/channels");
+      await Promise.all([refreshAuth(), fetchSyncStatus(true)]);
     } catch {
       setPatError("Network error verifying token with Are.na.");
     } finally {
@@ -1073,7 +1148,8 @@ export function ArenaHubWorkspace() {
       }
       setManageTokenOpen(false);
       setActionNotice("Disconnected Are.na token.");
-      await Promise.all([refreshAuth(), fetchSyncStatus()]);
+      invalidateRouteCache("/api/arena");
+      await Promise.all([refreshAuth(), fetchSyncStatus(true)]);
     } catch {
       setPatError("Network error while disconnecting.");
     } finally {
@@ -1109,7 +1185,10 @@ export function ArenaHubWorkspace() {
           ? "All synced channel and block attributions are already accurate."
           : `Repaired attribution for ${chCount} channels, ${blCount} blocks, and ${userCount} remote authors.`
       );
-      await fetchSyncStatus();
+      invalidateRouteCache("/api/channels");
+      invalidateRouteCache("/api/users");
+      invalidateRouteCache("/api/feed");
+      await fetchSyncStatus(true);
     } catch {
       setActionError("Network error while repairing attribution.");
     } finally {
@@ -1139,7 +1218,8 @@ export function ArenaHubWorkspace() {
         setActionError(data.error ?? "Unable to update channel sync setting.");
         return;
       }
-      await fetchSyncStatus();
+      invalidateRouteCache("/api/channels");
+      await fetchSyncStatus(true);
     } catch {
       setActionError("Network error while updating channel sync setting.");
     } finally {
@@ -1173,7 +1253,8 @@ export function ArenaHubWorkspace() {
           ? "Paused mirroring for followed channel."
           : "Resumed pull mirroring for followed channel."
       );
-      await fetchSyncStatus();
+      invalidateRouteCache("/api/channels");
+      await fetchSyncStatus(true);
     } catch {
       setActionError("Network error updating followed mirror.");
     } finally {
@@ -1211,7 +1292,11 @@ export function ArenaHubWorkspace() {
       setActionNotice(
         `Removed local mirror “${data.removedChannelTitle || "channel"}” (${data.removedOrphanBlocks ?? 0} uncollected blocks cleared${freedLabel}; ${data.preservedCollectedBlocks ?? 0} blocks in your channels preserved; Are.na untouched).`
       );
-      await fetchSyncStatus();
+      invalidateRouteCache("/api/channels");
+      invalidateRouteCache("/api/feed");
+      invalidateRouteCache("/api/users");
+      invalidateRouteCache("/api/blocks");
+      await fetchSyncStatus(true);
     } catch {
       setActionError("Network error removing followed mirror.");
     } finally {
@@ -1244,7 +1329,9 @@ export function ArenaHubWorkspace() {
           ? "Kept local version and queued push to Are.na."
           : "Applied remote Are.na metadata."
       );
-      await fetchSyncStatus();
+      invalidateRouteCache("/api/blocks");
+      invalidateRouteCache("/api/channels");
+      await fetchSyncStatus(true);
     } catch {
       setActionError("Network error resolving conflict.");
     } finally {
@@ -1276,7 +1363,9 @@ export function ArenaHubWorkspace() {
         data.notice ??
           "Restored block onto Are.na and shielded it from auto-pruning."
       );
-      await fetchSyncStatus();
+      invalidateRouteCache("/api/channels");
+      invalidateRouteCache("/api/blocks");
+      await fetchSyncStatus(true);
     } catch {
       setActionError("Network error restoring archived block.");
     } finally {
@@ -1321,7 +1410,7 @@ export function ArenaHubWorkspace() {
       if (field === "prune" || field === "autoPruneEnabled") {
         setQuotaPrefsNotice(successMessage);
       }
-      await Promise.all([fetchSyncStatus(), refreshAuth()]);
+      await Promise.all([fetchSyncStatus(true), refreshAuth()]);
     } catch {
       const errMsg = "Network error updating autopilot schedule.";
       setAutopilotError(errMsg);
@@ -1390,7 +1479,7 @@ export function ArenaHubWorkspace() {
         return;
       }
       setQuotaPrefsNotice("Online pruning policy saved.");
-      await Promise.all([fetchSyncStatus(), refreshAuth()]);
+      await Promise.all([fetchSyncStatus(true), refreshAuth()]);
     } catch {
       setQuotaPrefsError("Network error saving quota policy.");
     } finally {
@@ -1445,7 +1534,9 @@ export function ArenaHubWorkspace() {
         data.notice ??
           `Pruned ${data.prunedCount} oldest online connections. All local blocks remain intact.`
       );
-      await fetchSyncStatus();
+      invalidateRouteCache("/api/channels");
+      invalidateRouteCache("/api/blocks");
+      await fetchSyncStatus(true);
     } catch {
       setDryRunError("Network error running prune.");
     } finally {
@@ -1499,8 +1590,6 @@ export function ArenaHubWorkspace() {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <TopBar />
-
       <main className="mx-auto max-w-[1440px] px-[65px] py-[35px] max-[900px]:px-6 max-[520px]:p-[15px] max-[520px]:pb-[max(5.5rem,calc(4.25rem+env(safe-area-inset-bottom)))]">
         {/* Compact Top Status Strip */}
         <header className="flex flex-col justify-between gap-4 border-b border-arena-border pb-5 md:flex-row md:items-end">
@@ -2064,13 +2153,10 @@ export function ArenaHubWorkspace() {
 
             {/* Quiet Empty Prompt when no search yet */}
             {!inspectResult && !inspectLoading && !inspectError && (
-              <section className="border-t border-arena-border pt-8 text-xs text-arena-fg-muted">
-                <p className="max-w-xl leading-relaxed text-arena-fg-secondary">
-                  Paste any public Are.na channel URL, channel slug, block ID, or{" "}
-                  <span className="arena-mono-axis">@username</span> above to
-                  inspect live blocks and mirror them permanently into{" "}
-                  <span className="arena-mono-axis">/data/media</span> with full
-                  original author attribution.
+              <section className="border-t border-arena-surface pt-8 text-xs text-arena-fg-muted">
+                <p className="text-arena-fg-secondary">
+                  Paste an Are.na URL, slug, block ID, or{" "}
+                  <span className="arena-mono-axis">@username</span>.
                 </p>
                 <div className="mt-4 flex flex-wrap items-center gap-3">
                   <span className="text-arena-fg-subtle">Try:</span>
@@ -2103,15 +2189,9 @@ export function ArenaHubWorkspace() {
             <section className="space-y-4 border-b border-arena-border pb-6">
               {!authenticated && !status && statusLoaded ? (
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-1">
-                    <h2 className="text-sm font-medium text-arena-fg">
-                      Sign in to manage Are.na sync
-                    </h2>
-                    <p className="text-xs text-arena-fg-muted">
-                      Your encrypted Are.na credentials, channel sync modes, and
-                      followed mirrors belong to your local account.
-                    </p>
-                  </div>
+                  <h2 className="text-sm font-medium text-arena-fg">
+                    Sign in to manage Are.na sync
+                  </h2>
                   <Link
                     href="/login?next=/bridge?tab=sync"
                     className="inline-flex items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-1.5 text-xs font-medium text-arena-bg"
@@ -2288,21 +2368,13 @@ export function ArenaHubWorkspace() {
                     null;
 
                   return (
-                    <section className="space-y-5 border-b border-arena-border pb-6">
+                    <section className="space-y-5 border-b border-arena-surface pb-6">
                       <div className="flex flex-wrap items-baseline justify-between gap-2">
-                        <div className="space-y-1">
-                          <h2 className="text-sm font-medium text-arena-fg">
-                            Autopilot Archive &amp; Sync
-                          </h2>
-                          <p className="text-xs text-arena-fg-muted">
-                            Continuously archives Are.na blocks locally with
-                            SHA-256 verification and prunes oldest online copies
-                            before you hit your cap. Newly connected blocks sync
-                            within seconds.
-                          </p>
-                        </div>
+                        <h2 className="text-sm font-medium text-arena-fg">
+                          Autopilot
+                        </h2>
                         <span className="arena-mono-axis text-xs tabular-nums text-arena-fg-muted">
-                          Sync: {formatAutopilotInterval(syncInterval)} · Prune:{" "}
+                          Sync {formatAutopilotInterval(syncInterval)} · Prune{" "}
                           {autoPruneActive
                             ? formatAutopilotInterval(pruneInterval)
                             : "Paused"}
@@ -2666,9 +2738,8 @@ export function ArenaHubWorkspace() {
                   </div>
 
                   {status.channels.length === 0 ? (
-                    <p className="border-t border-arena-border py-6 text-xs text-arena-fg-muted">
-                      No owned channels yet. Create a channel or run Sync Now to
-                      pull your Are.na channels.
+                    <p className="border-t border-arena-surface py-6 text-xs text-arena-fg-muted">
+                      No owned channels yet.
                     </p>
                   ) : (
                     <div className="overflow-x-auto border-y border-arena-border">
@@ -2779,22 +2850,17 @@ export function ArenaHubWorkspace() {
                 {/* Followed / Other Users' Synced Channels */}
                 <section className="space-y-3">
                   <div className="flex items-baseline justify-between gap-2">
-                    <div>
-                      <h2 className="text-sm font-medium text-arena-fg">
-                        Followed / Other Users&apos; Synced Channels
-                      </h2>
-                      <p className="mt-0.5 text-xs text-arena-fg-muted">
-                        Read-only mirrors excluded from your online block cap.
-                      </p>
-                    </div>
+                    <h2 className="text-sm font-medium text-arena-fg">
+                      Followed Channels
+                    </h2>
                     <span className="arena-mono-axis text-xs tabular-nums text-arena-fg-muted">
-                      {(status.followedChannels ?? []).length} followed
+                      {(status.followedChannels ?? []).length} followed · Read-only · 0 quota
                     </span>
                   </div>
 
                   {(status.followedChannels ?? []).length === 0 ? (
-                    <p className="border-t border-arena-border py-6 text-xs text-arena-fg-muted">
-                      No followed network channels mirrored yet.
+                    <p className="border-t border-arena-surface py-6 text-xs text-arena-fg-muted">
+                      No followed channels mirrored yet.
                     </p>
                   ) : (
                     <div className="overflow-x-auto border-y border-arena-border">
@@ -2950,9 +3016,8 @@ export function ArenaHubWorkspace() {
                   </div>
 
                   {status.archivedConnections.length === 0 ? (
-                    <p className="border-t border-arena-border py-5 text-xs text-arena-fg-muted">
-                      No archived items yet. Blocks removed or pruned online
-                      remain safely preserved here on disk.
+                    <p className="border-t border-arena-surface py-5 text-xs text-arena-fg-muted">
+                      No archived items yet.
                     </p>
                   ) : (
                     <div className="overflow-x-auto border-y border-arena-border">
@@ -3118,19 +3183,26 @@ export function ArenaHubWorkspace() {
           <div className="mt-6 space-y-10">
             {/* Online Auto-Pruning Policy (Authored Blocks Only) */}
             <section className="space-y-5">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <div className="space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
                   <h2 className="text-sm font-medium text-arena-fg">
-                    Online Auto-Pruning Policy
+                    Auto-Prune
                   </h2>
-                  <p className="text-xs text-arena-fg-muted">
-                    When your authored online Are.na blocks cross the high-water
-                    trigger, oldest verified connections are pruned online while
-                    local files remain intact on disk.
-                  </p>
+                  <QuietInfoPopover
+                    label="Auto-Prune SHA-256 safety gate"
+                    title="4-Check Safety Gate"
+                    items={[
+                      "1. Local file exists on disk",
+                      "2. Verified non-zero byte size",
+                      "3. Matching SHA-256 checksum",
+                      "4. Authored & unshielded only",
+                    ]}
+                  />
                 </div>
                 <span className="arena-mono-axis text-xs tabular-nums text-arena-fg">
-                  Your online blocks: {ownedOnlineCount} / {onlineBlockCap}
+                  {ownedOnlineCount}/{onlineBlockCap} online · Prune @{" "}
+                  {highWaterDraft || "185"} · Reset to{" "}
+                  {lowWaterDraft || "160"}
                 </span>
               </div>
 
@@ -3154,8 +3226,7 @@ export function ArenaHubWorkspace() {
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-arena-fg-muted">
                   <span className="arena-mono-axis tabular-nums">
-                    Other users&apos; synced blocks: {externalExcludedCount} —
-                    excluded from quota &amp; pruning
+                    {externalExcludedCount} external excluded
                   </span>
                   {quota && (
                     <span className="arena-mono-axis inline-flex items-center gap-1 tabular-nums">
@@ -3342,8 +3413,9 @@ export function ArenaHubWorkspace() {
             }
           }}
         >
-          <motion.div
+          <LiquidGlassSurface
             ref={dryRunDialogRef}
+            variant="modal"
             variants={glassModalVariants}
             initial="hidden"
             animate="visible"
@@ -3426,7 +3498,7 @@ export function ArenaHubWorkspace() {
                 </>
               ) : null}
             </div>
-          </motion.div>
+          </LiquidGlassSurface>
         </motion.div>
       )}
       </AnimatePresence>
