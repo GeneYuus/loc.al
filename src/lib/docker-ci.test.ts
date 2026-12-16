@@ -25,13 +25,29 @@ describe("Docker, GitHub Actions CI & Node 22 Boot Audit", () => {
     assert.match(workflow, /uses:\s*docker\/metadata-action@v6/);
     assert.match(workflow, /uses:\s*docker\/build-push-action@v7/);
 
-    // Setup Buildx must strictly precede Registry Login so BuildKit pulls anonymously from Docker Hub
+    // Clear default Docker Hub auth state must precede Buildx, and Buildx must precede GHCR Login
+    const logoutIdx = workflow.indexOf("docker logout || true");
+    const clearConfigIdx = workflow.indexOf("rm -f ~/.docker/config.json");
     const buildxIdx = workflow.indexOf("docker/setup-buildx-action@v4");
     const loginIdx = workflow.indexOf("docker/login-action@v4");
-    assert.ok(buildxIdx > -1 && loginIdx > -1);
+    assert.ok(logoutIdx > -1 && clearConfigIdx > -1 && buildxIdx > -1 && loginIdx > -1);
+    assert.ok(
+      logoutIdx < buildxIdx && clearConfigIdx < buildxIdx,
+      "Clear default Docker Hub auth state must run BEFORE docker/setup-buildx-action"
+    );
     assert.ok(
       buildxIdx < loginIdx,
       "docker/setup-buildx-action must run BEFORE docker/login-action"
+    );
+
+    // BuildKit and docker.io pulls must use Google's public mirror (mirror.gcr.io)
+    assert.match(
+      workflow,
+      /image=mirror\.gcr\.io\/moby\/buildkit:buildx-stable-1/
+    );
+    assert.match(
+      workflow,
+      /buildkitd-config-inline:\s*\|\s*\n\s+\[registry\."docker\.io"\]\s*\n\s+mirrors\s*=\s*\["mirror\.gcr\.io"\]/
     );
 
     // Explicit GHCR registry + GITHUB_TOKEN credentials + required permissions

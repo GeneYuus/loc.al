@@ -686,11 +686,11 @@
   - `docker/entrypoint.sh`: Registered `SIGTERM`/`SIGINT`/`SIGHUP`/`SIGQUIT` traps before the startup PostgreSQL migration retry loop, checked `SHUTTING_DOWN` on retry iterations with interruptible sleep, and initialized `WEB_EXIT=0` / `WORKER_EXIT=0` cleanly under `set -eu`.
   - `docker/install-jellyserve.ps1` & `docker/update-jellyserve.ps1`: Fixed Windows PowerShell 5.1 `ConvertFrom-Json` multi-line `string[]` parsing by joining `docker inspect` output with `` -join "`n" `` before piping to `ConvertFrom-Json`; added `--force-recreate` to `-PullImage` updates in `update-jellyserve.ps1`; verified 0 non-ASCII bytes and 0 BOMs.
   - `docker/docker-compose.snippet.yml`: Replaced the remaining UTF-8 em-dash on line 1 with plain ASCII `-` so every file in `docker/` is 100% pure ASCII.
-  - `.github/workflows/docker-publish.yml`: Verified clean (Buildx `@v4` above GHCR login `@v4`, explicit `registry: ${{ env.REGISTRY }}` = `ghcr.io`, `contents: read` + `packages: write`, Node 24 majors `@v4`/`@v6`/`@v7`).
+  - `.github/workflows/docker-publish.yml`: Added `Clear default Docker Hub auth state` (`docker logout || true` + `rm -f ~/.docker/config.json`) immediately before `Set up Docker Buildx`; configured `docker/setup-buildx-action@v4` with `driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1` and `buildkitd-config-inline` mirroring `docker.io` to `mirror.gcr.io`; kept GHCR `docker/login-action@v4` after Buildx with `registry: ${{ env.REGISTRY }}` (`ghcr.io`), `contents: read` + `packages: write`, GHA cache, and Node 24 action majors (`@v4`/`@v6`/`@v7`).
 
 ### Exact Verification Outputs
 - **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
-- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **234 pass, 0 fail** across 32 files in `8.65s` (all 230 prior tests + 4 new suites in `src/lib/docker-ci.test.ts`).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **234 pass, 0 fail** across 32 files in `9.56s` (including `src/lib/docker-ci.test.ts` validating auth-reset ordering and `mirror.gcr.io` Buildx mirroring).
 - **ESLint (`lint_applet` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
 - **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
 - **Unresolved Items**: None.
