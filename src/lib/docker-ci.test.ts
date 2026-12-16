@@ -1,0 +1,224 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+
+const REPO_ROOT = process.cwd();
+
+function readRepoFile(relPath: string): string {
+  return fs.readFileSync(path.join(REPO_ROOT, relPath), "utf8");
+}
+
+function readRepoBytes(relPath: string): Buffer {
+  return fs.readFileSync(path.join(REPO_ROOT, relPath));
+}
+
+describe("Docker, GitHub Actions CI & Node 22 Boot Audit", () => {
+  it("Issue 1: configures docker-publish.yml with Buildx before GHCR login, explicit registry, permissions, and Node 24 action majors", () => {
+    const workflow = readRepoFile(".github/workflows/docker-publish.yml");
+
+    // Node 24 action majors
+    assert.match(workflow, /uses:\s*actions\/checkout@v6/);
+    assert.match(workflow, /uses:\s*docker\/setup-buildx-action@v4/);
+    assert.match(workflow, /uses:\s*docker\/login-action@v4/);
+    assert.match(workflow, /uses:\s*docker\/metadata-action@v6/);
+    assert.match(workflow, /uses:\s*docker\/build-push-action@v7/);
+
+    // Setup Buildx must strictly precede Registry Login so BuildKit pulls anonymously from Docker Hub
+    const buildxIdx = workflow.indexOf("docker/setup-buildx-action@v4");
+    const loginIdx = workflow.indexOf("docker/login-action@v4");
+    assert.ok(buildxIdx > -1 && loginIdx > -1);
+    assert.ok(
+      buildxIdx < loginIdx,
+      "docker/setup-buildx-action must run BEFORE docker/login-action"
+    );
+
+    // Explicit GHCR registry + GITHUB_TOKEN credentials + required permissions
+    assert.match(workflow, /REGISTRY:\s*ghcr\.io/);
+    assert.match(
+      workflow,
+      /uses:\s*docker\/login-action@v4[\s\S]*?registry:\s*(?:ghcr\.io|\$\{\{\s*env\.REGISTRY\s*\}\})[\s\S]*?username:\s*\$\{\{\s*github\.actor\s*\}\}[\s\S]*?password:\s*\$\{\{\s*secrets\.GITHUB_TOKEN\s*\}\}/
+    );
+    assert.match(
+      workflow,
+      /permissions:\s*\n\s+contents:\s*read\s*\n\s+packages:\s*write/
+    );
+  });
+
+  it("Issue 2: bundles worker.mjs (ESM) and migrate.cjs (CJS) with zero next/* or server-only imports and loads both cleanly in Node 22 without triggering main()", () => {
+    const tmpDir = fs.mkdtempSync(path.join(REPO_ROOT, ".tmp-docker-ci-"));
+    const workerOut = path.join(tmpDir, "worker.mjs");
+    const workerMeta = path.join(tmpDir, "worker-meta.json");
+    const migrateOut = path.join(tmpDir, "migrate.cjs");
+    const migrateMeta = path.join(tmpDir, "migrate-meta.json");
+
+    try {
+      execFileSync(
+        "npx",
+        [
+          "--no-install",
+          "esbuild",
+          "src/worker/index.ts",
+          "--bundle",
+          "--platform=node",
+          "--target=node22",
+          "--format=esm",
+          "--packages=external",
+          "--tsconfig=tsconfig.json",
+          "--banner:js=import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
+          `--metafile=${workerMeta}`,
+          `--outfile=${workerOut}`,
+        ],
+        { cwd: REPO_ROOT, stdio: "pipe", encoding: "utf8" }
+      );
+
+      execFileSync(
+        "npx",
+        [
+          "--no-install",
+          "esbuild",
+          "src/db/migrate.ts",
+          "--bundle",
+          "--platform=node",
+          "--target=node22",
+          "--format=cjs",
+          "--packages=external",
+          "--tsconfig=tsconfig.json",
+          `--metafile=${migrateMeta}`,
+          `--outfile=${migrateOut}`,
+        ],
+        { cwd: REPO_ROOT, stdio: "pipe", encoding: "utf8" }
+      );
+
+      const inspectForbiddenExternals = (metaPath: string, label: string) => {
+        const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as {
+          outputs: Record<
+            string,
+            { imports: Array<{ path: string; external?: boolean }> }
+          >;
+        };
+        const externals = new Set<string>();
+        for (const out of Object.values(meta.outputs)) {
+          for (const imp of out.imports) {
+            if (imp.external) externals.add(imp.path);
+          }
+        }
+        const forbidden = [...externals].filter(
+          (spec) => spec === "next" || spec.startsWith("next/") || spec === "server-only"
+        );
+        assert.deepEqual(
+          forbidden,
+          [],
+          `${label} must have zero next/* or server-only externals, found: ${forbidden.join(", ")}`
+        );
+      };
+
+      inspectForbiddenExternals(workerMeta, "worker.mjs");
+      inspectForbiddenExternals(migrateMeta, "migrate.cjs");
+
+      // Load worker.mjs in native Node 22 ESM, passing path via argv[1] to prove -e eval guard works
+      const workerCheck = execFileSync(
+        "node",
+        [
+          "--input-type=module",
+          "-e",
+          "import { pathToFileURL } from 'node:url'; const w = await import(pathToFileURL(process.argv[1]).href); if (typeof w.createArenaBridgeWorker !== 'function') throw new Error('missing export'); console.log('WORKER_OK');",
+          workerOut,
+        ],
+        { cwd: REPO_ROOT, stdio: "pipe", encoding: "utf8" }
+      );
+      assert.equal(workerCheck.trim(), "WORKER_OK");
+
+      // Load migrate.cjs in Node 22 CJS, passing path via argv[1] to prove -e eval guard works
+      const migrateCheck = execFileSync(
+        "node",
+        [
+          "-e",
+          "const m = require(process.argv[1]); if (typeof m.runStartupMigration !== 'function') throw new Error('missing export'); console.log('MIGRATE_OK');",
+          migrateOut,
+        ],
+        { cwd: REPO_ROOT, stdio: "pipe", encoding: "utf8" }
+      );
+      assert.equal(migrateCheck.trim(), "MIGRATE_OK");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("Issue 2: hardens Dockerfile Node 22 smoke test, migrate pool cleanup, and entrypoint early signal traps", () => {
+    const dockerfile = readRepoFile("docker/Dockerfile");
+    assert.match(dockerfile, /^FROM node:22-bookworm-slim AS base$/m);
+    assert.match(
+      dockerfile,
+      /await import\('\/app\/dist-runtime\/worker\.mjs'\)/
+    );
+    assert.match(
+      dockerfile,
+      /require\('\/app\/dist-runtime\/migrate\.cjs'\)/
+    );
+
+    const migrateSrc = readRepoFile("src/db/migrate.ts");
+    assert.match(migrateSrc, /\.finally\(\(\) => pool\.end\(\)\.catch\(\(\) => \{\}\)\)/);
+
+    const entrypoint = readRepoFile("docker/entrypoint.sh");
+    const trapIdx = entrypoint.indexOf("trap 'shutdown SIGTERM' TERM");
+    const migrateIdx = entrypoint.indexOf("until node /app/dist-runtime/migrate.cjs; do");
+    assert.ok(trapIdx > -1 && migrateIdx > -1);
+    assert.ok(
+      trapIdx < migrateIdx,
+      "Signal traps must be registered BEFORE the startup migration loop"
+    );
+
+    // Verify POSIX /bin/sh syntax cleanly
+    execFileSync("sh", ["-n", path.join(REPO_ROOT, "docker/entrypoint.sh")], {
+      cwd: REPO_ROOT,
+      stdio: "pipe",
+    });
+  });
+
+  it("Issue 3: keeps all Docker & Windows PowerShell 5.1 scripts 100% pure ASCII with no BOM and PS 5.1-safe JSON parsing", () => {
+    const asciiFiles = [
+      "docker/install-jellyserve.ps1",
+      "docker/update-jellyserve.ps1",
+      "docker/docker-compose.snippet.yml",
+      "docker/Dockerfile",
+      "docker/entrypoint.sh",
+      ".github/workflows/docker-publish.yml",
+    ];
+
+    for (const relPath of asciiFiles) {
+      const bytes = readRepoBytes(relPath);
+      const hasBom =
+        bytes.length >= 3 &&
+        bytes[0] === 0xef &&
+        bytes[1] === 0xbb &&
+        bytes[2] === 0xbf;
+      assert.equal(hasBom, false, `${relPath} must not contain a UTF-8 BOM`);
+
+      const nonAsciiOffsets: number[] = [];
+      for (let i = 0; i < bytes.length; i++) {
+        if (bytes[i] > 0x7f) {
+          nonAsciiOffsets.push(i);
+        }
+      }
+      assert.deepEqual(
+        nonAsciiOffsets,
+        [],
+        `${relPath} contains non-ASCII bytes at offsets: ${nonAsciiOffsets.slice(0, 10).join(", ")}`
+      );
+    }
+
+    const installPs1 = readRepoFile("docker/install-jellyserve.ps1");
+    assert.match(installPs1, /\$rawInspect -join "`n"/);
+    assert.doesNotMatch(installPs1, /\$rawInspect\s*\|\s*ConvertFrom-Json/);
+
+    const updatePs1 = readRepoFile("docker/update-jellyserve.ps1");
+    assert.match(updatePs1, /\$raw -join "`n"/);
+    assert.doesNotMatch(updatePs1, /\$raw\s*\|\s*ConvertFrom-Json/);
+    assert.match(
+      updatePs1,
+      /up -d --pull always --force-recreate --no-deps loc-al/
+    );
+  });
+});

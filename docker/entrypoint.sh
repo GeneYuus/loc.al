@@ -37,19 +37,6 @@ case "${EFFECTIVE_API_KEY}" in
     ;;
 esac
 
-echo "[loc.al] Running idempotent PostgreSQL 17 startup migration..."
-MIGRATE_ATTEMPTS=0
-MAX_MIGRATE_ATTEMPTS=15
-until node /app/dist-runtime/migrate.cjs; do
-  MIGRATE_ATTEMPTS=$((MIGRATE_ATTEMPTS + 1))
-  if [ "${MIGRATE_ATTEMPTS}" -ge "${MAX_MIGRATE_ATTEMPTS}" ]; then
-    echo "[loc.al] Database migration failed after ${MAX_MIGRATE_ATTEMPTS} attempts." >&2
-    exit 1
-  fi
-  echo "[loc.al] Waiting for PostgreSQL (${MIGRATE_ATTEMPTS}/${MAX_MIGRATE_ATTEMPTS})..."
-  sleep 2
-done
-
 WEB_PID=""
 WORKER_PID=""
 SHUTTING_DOWN=0
@@ -83,6 +70,23 @@ trap 'shutdown SIGINT' INT
 trap 'shutdown SIGHUP' HUP
 trap 'shutdown SIGQUIT' QUIT
 
+echo "[loc.al] Running idempotent PostgreSQL 17 startup migration..."
+MIGRATE_ATTEMPTS=0
+MAX_MIGRATE_ATTEMPTS=15
+until node /app/dist-runtime/migrate.cjs; do
+  if [ "${SHUTTING_DOWN}" -eq 1 ]; then
+    exit 0
+  fi
+  MIGRATE_ATTEMPTS=$((MIGRATE_ATTEMPTS + 1))
+  if [ "${MIGRATE_ATTEMPTS}" -ge "${MAX_MIGRATE_ATTEMPTS}" ]; then
+    echo "[loc.al] Database migration failed after ${MAX_MIGRATE_ATTEMPTS} attempts." >&2
+    exit 1
+  fi
+  echo "[loc.al] Waiting for PostgreSQL (${MIGRATE_ATTEMPTS}/${MAX_MIGRATE_ATTEMPTS})..."
+  sleep 2 &
+  wait $! 2>/dev/null || true
+done
+
 echo "[loc.al] Starting BullMQ worker (arena-bridge)..."
 node /app/dist-runtime/worker.mjs &
 WORKER_PID=$!
@@ -94,23 +98,25 @@ WEB_PID=$!
 # Supervise both processes so Docker restarts the container if either exits unexpectedly
 while true; do
   if ! kill -0 "${WEB_PID}" 2>/dev/null; then
+    WEB_EXIT=0
     wait "${WEB_PID}" || WEB_EXIT=$?
-    echo "[loc.al] Web server exited unexpectedly (code ${WEB_EXIT:-0}); stopping worker..." >&2
+    echo "[loc.al] Web server exited unexpectedly (code ${WEB_EXIT}); stopping worker..." >&2
     if kill -0 "${WORKER_PID}" 2>/dev/null; then
       kill -TERM "${WORKER_PID}" 2>/dev/null || true
       wait "${WORKER_PID}" 2>/dev/null || true
     fi
-    exit "${WEB_EXIT:-1}"
+    exit "${WEB_EXIT}"
   fi
 
   if ! kill -0 "${WORKER_PID}" 2>/dev/null; then
+    WORKER_EXIT=0
     wait "${WORKER_PID}" || WORKER_EXIT=$?
-    echo "[loc.al] BullMQ worker exited unexpectedly (code ${WORKER_EXIT:-0}); stopping web server..." >&2
+    echo "[loc.al] BullMQ worker exited unexpectedly (code ${WORKER_EXIT}); stopping web server..." >&2
     if kill -0 "${WEB_PID}" 2>/dev/null; then
       kill -TERM "${WEB_PID}" 2>/dev/null || true
       wait "${WEB_PID}" 2>/dev/null || true
     fi
-    exit "${WORKER_EXIT:-1}"
+    exit "${WORKER_EXIT}"
   fi
 
   sleep 1 &

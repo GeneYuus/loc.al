@@ -1,3 +1,5 @@
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { Worker, type Job } from "bullmq";
 import { and, eq, inArray } from "drizzle-orm";
 import { db, pool } from "@/db";
@@ -414,13 +416,28 @@ async function main() {
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
 }
 
+const isEvalMode =
+  typeof process !== "undefined" &&
+  Array.isArray(process.execArgv) &&
+  process.execArgv.some(
+    (arg) =>
+      arg === "-e" ||
+      arg === "--eval" ||
+      arg === "-p" ||
+      arg === "--print"
+  );
+
 const isDirectExecution =
+  !isEvalMode &&
   typeof process !== "undefined" &&
   Array.isArray(process.argv) &&
   typeof process.argv[1] === "string" &&
-  /(?:^|[/\\])(?:worker[/\\]index|worker)\.(?:ts|cjs|mjs|js)$/.test(
-    process.argv[1]
-  );
+  process.argv[1].length > 0 &&
+  (typeof import.meta?.url === "string"
+    ? pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url
+    : /(?:^|[/\\])(?:worker[/\\]index|worker)\.(?:ts|cjs|mjs|js)$/.test(
+        process.argv[1]
+      ));
 
 if (isDirectExecution) {
   main().catch((err) => {

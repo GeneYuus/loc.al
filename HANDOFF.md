@@ -671,3 +671,26 @@
 - **ESLint (`lint_applet` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
 - **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
 - **Unresolved Items**: None.
+
+---
+
+## 19. Docker, GitHub Actions CI, Node 22 Boot & Windows PowerShell 5.1 Audit
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/docker-ci.test.ts`: 4 `node:test` verification suites locking down Issue 1 (Buildx strictly before GHCR login, explicit `ghcr.io` registry, `contents: read` / `packages: write` permissions, Node 24 action majors `@v4`/`@v6`/`@v7`), Issue 2 (esbuild metafile assertions guaranteeing zero `next/*` or `server-only` externals in both `worker.mjs` and `migrate.cjs`, live Node 22 ESM/CJS import smoke checks with eval-mode guard, Dockerfile Stage 4 smoke gate, migration pool `.finally()` cleanup, `entrypoint.sh` early signal traps & `sh -n` syntax validation), and Issue 3 (100% pure ASCII with zero BOM across all `docker/*` and workflow files, plus PowerShell 5.1 multi-line JSON join and `--force-recreate`).
+- **Modified**:
+  - `docker/Dockerfile`: Added a fast Stage 4 (`runner`) Node 22 runtime smoke test verifying both native ESM `import('/app/dist-runtime/worker.mjs')` and CommonJS `require('/app/dist-runtime/migrate.cjs')` succeed against the final merged `node_modules` before shipping an image.
+  - `src/worker/index.ts`: Hardened `isDirectExecution` to use canonical ESM `import.meta.url` comparison and `process.execArgv` eval-mode detection so build-time/test `node -e` imports never accidentally invoke `main()`.
+  - `src/db/migrate.ts`: Added `isEvalMode` guard and moved `pool.end().catch(() => {})` into `.finally()` so failed startup migrations exit immediately between entrypoint retries instead of lingering on idle pool timers.
+  - `docker/entrypoint.sh`: Registered `SIGTERM`/`SIGINT`/`SIGHUP`/`SIGQUIT` traps before the startup PostgreSQL migration retry loop, checked `SHUTTING_DOWN` on retry iterations with interruptible sleep, and initialized `WEB_EXIT=0` / `WORKER_EXIT=0` cleanly under `set -eu`.
+  - `docker/install-jellyserve.ps1` & `docker/update-jellyserve.ps1`: Fixed Windows PowerShell 5.1 `ConvertFrom-Json` multi-line `string[]` parsing by joining `docker inspect` output with `` -join "`n" `` before piping to `ConvertFrom-Json`; added `--force-recreate` to `-PullImage` updates in `update-jellyserve.ps1`; verified 0 non-ASCII bytes and 0 BOMs.
+  - `docker/docker-compose.snippet.yml`: Replaced the remaining UTF-8 em-dash on line 1 with plain ASCII `-` so every file in `docker/` is 100% pure ASCII.
+  - `.github/workflows/docker-publish.yml`: Verified clean (Buildx `@v4` above GHCR login `@v4`, explicit `registry: ${{ env.REGISTRY }}` = `ghcr.io`, `contents: read` + `packages: write`, Node 24 majors `@v4`/`@v6`/`@v7`).
+
+### Exact Verification Outputs
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **234 pass, 0 fail** across 32 files in `8.65s` (all 230 prior tests + 4 new suites in `src/lib/docker-ci.test.ts`).
+- **ESLint (`lint_applet` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
+- **Unresolved Items**: None.

@@ -432,12 +432,13 @@ if ($isAdmin) {
 Write-Step "Step 7/7 - Verifying bind mounts and Tugtainer protection labels"
 foreach ($svc in @("loc-al-db", "loc-al-redis", "loc-al")) {
     $rawInspect = & docker inspect $svc 2>$null
-    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($rawInspect)) {
+    $inspectJson = ($rawInspect -join "`n").Trim()
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($inspectJson)) {
         Write-WarnTip "Could not inspect container '$svc'."
         continue
     }
 
-    $container = ($rawInspect | ConvertFrom-Json)[0]
+    $container = ($inspectJson | ConvertFrom-Json)[0]
     $protectedLabel = $container.Config.Labels.'dev.quenary.tugtainer.protected'
     $mountSummary = ($container.Mounts | ForEach-Object { "$($_.Source) -> $($_.Destination)" }) -join "; "
 

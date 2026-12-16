@@ -37,7 +37,7 @@ if ($PullImage) {
     }
 
     Write-Info "Recreating only loc-al (loc-al-db, loc-al-redis, and Jellyserve stay up)"
-    & docker compose -f $ComposePath up -d --no-deps --pull always loc-al
+    & docker compose -f $ComposePath up -d --pull always --force-recreate --no-deps loc-al
     if ($LASTEXITCODE -ne 0) { throw "docker compose up failed ($LASTEXITCODE)." }
     Write-Pass "Container loc-al updated from registry image."
 } else {
@@ -120,8 +120,9 @@ if (-not $ready) {
 Write-Pass "Health check passed (HTTP 200)."
 
 $raw = & docker inspect loc-al 2>$null
-if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($raw)) {
-    $info = ($raw | ConvertFrom-Json)[0]
+$inspectJson = ($raw -join "`n").Trim()
+if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($inspectJson)) {
+    $info = ($inspectJson | ConvertFrom-Json)[0]
     $prot = $info.Config.Labels.'dev.quenary.tugtainer.protected'
     if ($prot -eq "true") {
         Write-Pass "loc-al | status=$($info.State.Status) | tugtainer.protected=true"

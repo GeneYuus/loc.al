@@ -93,6 +93,11 @@ RUN sed -i 's/\r$//' /app/entrypoint.sh && chmod 0755 /app/entrypoint.sh
 
 USER nextjs
 
+# Build-time Node 22 runtime smoke test: fail CI immediately if worker.mjs or
+# migrate.cjs ever breaks ESM/CJS resolution or pulls in next/server / server-only.
+RUN node --input-type=module -e "const w = await import('/app/dist-runtime/worker.mjs'); if (typeof w.createArenaBridgeWorker !== 'function') throw new Error('worker.mjs missing createArenaBridgeWorker');" \
+  && node -e "const m = require('/app/dist-runtime/migrate.cjs'); if (typeof m.runStartupMigration !== 'function') throw new Error('migrate.cjs missing runStartupMigration');"
+
 EXPOSE 3080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \

@@ -1,4 +1,4 @@
-# loc.al — Jellyserve Docker Compose Snippet
+# loc.al - Jellyserve Docker Compose Snippet
 # Paste the three services below into the `services:` block of:
 #   D:/Jellyserve/docker-compose.yml
 # Or run the idempotent installer:

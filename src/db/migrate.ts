@@ -464,7 +464,19 @@ export async function runStartupMigration(): Promise<User> {
   return migrationPromise;
 }
 
+const isEvalMode =
+  typeof process !== "undefined" &&
+  Array.isArray(process.execArgv) &&
+  process.execArgv.some(
+    (arg) =>
+      arg === "-e" ||
+      arg === "--eval" ||
+      arg === "-p" ||
+      arg === "--print"
+  );
+
 const isDirectExecution =
+  !isEvalMode &&
   typeof process !== "undefined" &&
   Array.isArray(process.argv) &&
   typeof process.argv[1] === "string" &&
@@ -476,10 +488,10 @@ if (isDirectExecution) {
       console.log(
         `[loc.al] PostgreSQL 17 migration complete. Local owner: @${owner.username} (${owner.id})`
       );
-      return pool.end();
     })
     .catch((error) => {
       console.error("[loc.al] Migration failed:", error);
       process.exitCode = 1;
-    });
+    })
+    .finally(() => pool.end().catch(() => {}));
 }
