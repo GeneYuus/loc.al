@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ArrowRight,
@@ -49,22 +48,24 @@ function getHostname(url: string | null): string | null {
 
 export interface BlockCardProps {
   block: BlockSummary;
+  connectionId?: string;
   priority?: boolean;
   isPinned?: boolean;
   draggable?: boolean;
   isDragTarget?: boolean;
   onOpen?: (block: BlockSummary) => void;
-  onTogglePin?: () => void;
-  onDisconnect?: () => void;
+  onTogglePin?: (connectionId: string) => void;
+  onDisconnect?: (connectionId: string) => void;
   onConnectionsChanged?: () => void;
-  onDragStart?: (e: React.DragEvent) => void;
-  onDragOver?: (e: React.DragEvent) => void;
-  onDragLeave?: () => void;
-  onDrop?: (e: React.DragEvent) => void;
+  onDragStart?: (e: React.DragEvent, connectionId: string) => void;
+  onDragOver?: (e: React.DragEvent, connectionId: string) => void;
+  onDragLeave?: (connectionId: string) => void;
+  onDrop?: (e: React.DragEvent, connectionId: string) => void;
 }
 
 function BlockCardInner({
   block,
+  connectionId,
   priority = false,
   isPinned = false,
   draggable = false,
@@ -114,13 +115,21 @@ function BlockCardInner({
     }
   };
 
+  const effectiveConnectionId = connectionId ?? block.id;
+
   return (
     <article
       draggable={draggable}
-      onDragStart={onDragStart}
-      onDragOver={onDragOver}
-      onDragLeave={onDragLeave}
-      onDrop={onDrop}
+      onDragStart={
+        onDragStart ? (e) => onDragStart(e, effectiveConnectionId) : undefined
+      }
+      onDragOver={
+        onDragOver ? (e) => onDragOver(e, effectiveConnectionId) : undefined
+      }
+      onDragLeave={
+        onDragLeave ? () => onDragLeave(effectiveConnectionId) : undefined
+      }
+      onDrop={onDrop ? (e) => onDrop(e, effectiveConnectionId) : undefined}
       className={cn(
         "group relative flex min-w-0 flex-col",
         draggable && "cursor-grab active:cursor-grabbing"
@@ -314,16 +323,10 @@ function BlockCardInner({
                 {block.linkedChannel?.title || displayTitle}
               </p>
               {block.linkedChannel && (
-                <Link
-                  href={`/${encodeURIComponent(
-                    block.linkedChannel.ownerUsername
-                  )}/${encodeURIComponent(block.linkedChannel.slug)}`}
-                  onClick={(e) => e.stopPropagation()}
-                  className="inline-flex items-center gap-1 text-xs underline underline-offset-2 opacity-85 hover:opacity-100"
-                >
+                <span className="inline-flex items-center gap-1 text-xs underline underline-offset-2 opacity-85 group-hover:opacity-100">
                   <span>Open channel</span>
                   <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                </Link>
+                </span>
               )}
             </div>
 
@@ -374,11 +377,11 @@ function BlockCardInner({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onTogglePin();
+                  onTogglePin(effectiveConnectionId);
                 }}
                 title={isPinned ? "Unpin block" : "Pin block"}
                 aria-label={isPinned ? "Unpin block" : "Pin block"}
-                className="inline-flex cursor-pointer items-center justify-center rounded-[3px] border border-arena-border-strong bg-arena-bg/95 p-1.5 text-arena-fg transition-colors hover:bg-arena-surface"
+                className="hidden [@media(hover:hover)_and_(pointer:fine)]:inline-flex cursor-pointer items-center justify-center rounded-[3px] border border-arena-border-strong bg-arena-bg/95 p-1.5 text-arena-fg transition-colors hover:bg-arena-surface"
               >
                 <ArenaIcon name={isPinned ? "Unpin" : "Pin"} size={12} />
               </button>
@@ -389,11 +392,11 @@ function BlockCardInner({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onDisconnect();
+                  onDisconnect(effectiveConnectionId);
                 }}
                 title="Disconnect from channel"
                 aria-label="Disconnect block from channel"
-                className="inline-flex cursor-pointer items-center justify-center rounded-[3px] border border-arena-border-strong bg-arena-bg/95 p-1.5 text-arena-fg transition-colors hover:border-arena-private-border hover:bg-arena-private-bg hover:text-arena-private-fg"
+                className="hidden [@media(hover:hover)_and_(pointer:fine)]:inline-flex cursor-pointer items-center justify-center rounded-[3px] border border-arena-border-strong bg-arena-bg/95 p-1.5 text-arena-fg transition-colors hover:border-arena-private-border hover:bg-arena-private-bg hover:text-arena-private-fg"
               >
                 <X className="h-3 w-3" aria-hidden="true" />
               </button>
@@ -404,7 +407,7 @@ function BlockCardInner({
 
       {/* Anchored Connect Popover */}
       {connectOpen && (
-        <div className="absolute top-11 left-2.5 z-50">
+        <div className="absolute top-11 left-2.5 z-[25]">
           <ConnectPopover
             blockId={
               block.type === "Channel" && block.linkedChannel
@@ -444,7 +447,7 @@ function BlockCardInner({
           )}
           {block.syncState === "conflict" && (
             <span
-              title="Edited both locally and on Are.na; review in /bridge?tab=sync"
+              title="Edited both locally and on Are.na; review in /settings#autopilot"
               className="whitespace-nowrap text-arena-private-fg"
             >
               Sync conflict

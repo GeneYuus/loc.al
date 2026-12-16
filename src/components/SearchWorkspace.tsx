@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { MessageSquare, RefreshCw, Search, X } from "lucide-react";
@@ -16,8 +16,10 @@ import {
   paginateItems,
   parsePageParam,
 } from "@/lib/pagination";
+import { safeReadJson } from "@/lib/route-cache";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
+  BlockSummary,
   SearchOriginFilter,
   SearchResponse,
   SearchTypeFilter,
@@ -146,34 +148,37 @@ export function SearchWorkspace() {
 
     fetch(`/api/search?${params.toString()}`, { cache: "no-store" })
       .then(async (res) => {
-        const json = (await res.json()) as SearchResponse & {
-          error?: string;
-          dbUnavailable?: boolean;
-        };
+        const json = await safeReadJson<
+          SearchResponse & {
+            error?: string;
+            dbUnavailable?: boolean;
+          }
+        >(res);
         if (cancelled) return;
 
-        if (res.status === 503 || json.dbUnavailable) {
+        if (res.status === 503 || json?.dbUnavailable) {
           setDbUnavailable(true);
           setError(
-            json.error ??
+            json?.error ??
               "PostgreSQL 17 is not connected. Start PostgreSQL to run full-text search."
           );
           setData(null);
           return;
         }
 
-        if (!res.ok) {
+        if (!res.ok || !json.counts) {
           setDbUnavailable(false);
           setError(json.error ?? "Search request failed.");
           setData(null);
           return;
         }
 
+        const typedSearch = json as SearchResponse;
         setDbUnavailable(false);
         setError(null);
-        setData(json);
-        if (json.blocks?.length) {
-          seedBlockPreviews(json.blocks);
+        setData(typedSearch);
+        if (typedSearch.blocks?.length) {
+          seedBlockPreviews(typedSearch.blocks);
         }
       })
       .catch(() => {
@@ -201,6 +206,23 @@ export function SearchWorkspace() {
   const triggerReload = useCallback(() => {
     setReloadTick((t) => t + 1);
   }, []);
+
+  const paginatedSearchBlocks = useMemo(
+    () => paginateItems(data?.blocks ?? [], urlPage, DEFAULT_GRID_PAGE_SIZE),
+    [data?.blocks, urlPage]
+  );
+
+  const searchPageBlockIds = useMemo(
+    () => paginatedSearchBlocks.items.map((b) => b.id),
+    [paginatedSearchBlocks.items]
+  );
+
+  const handleOpenSearchBlock = useCallback(
+    (b: BlockSummary) => {
+      openBlockModal(b.id, searchPageBlockIds, triggerReload, b);
+    },
+    [openBlockModal, searchPageBlockIds, triggerReload]
+  );
 
   useChromeSearchBinding(inputValue, setInputValue);
 
@@ -392,7 +414,7 @@ export function SearchWorkspace() {
                   {data.channels.map((ch) => (
                     <Link
                       key={ch.id}
-                      href={`/${ch.ownerUsername}/${ch.slug}`}
+                      href={`/${encodeURIComponent(ch.ownerUsername)}/${encodeURIComponent(ch.slug)}`}
                       className="group flex flex-col justify-between rounded-[3px] border border-arena-border bg-arena-surface p-5 transition-colors hover:border-arena-border-strong"
                     >
                       <div>
@@ -441,52 +463,42 @@ export function SearchWorkspace() {
             )}
 
             {/* Blocks Group */}
-            {data.blocks.length > 0 && (() => {
-              const paginatedBlocks = paginateItems(
-                data.blocks,
-                urlPage,
-                DEFAULT_GRID_PAGE_SIZE
-              );
-              const pageBlockIds = paginatedBlocks.items.map((b) => b.id);
-              return (
-                <section aria-label="Matching blocks">
-                  <div className="mb-4 flex items-baseline justify-between border-b border-arena-border pb-2">
-                    <h2 className="text-sm font-medium text-arena-fg">
-                      Blocks
-                    </h2>
-                    <span className="arena-mono-axis text-xs text-arena-fg-muted">
-                      {data.blocks.length}
-                    </span>
-                  </div>
+            {data.blocks.length > 0 && (
+              <section aria-label="Matching blocks">
+                <div className="mb-4 flex items-baseline justify-between border-b border-arena-border pb-2">
+                  <h2 className="text-sm font-medium text-arena-fg">
+                    Blocks
+                  </h2>
+                  <span className="arena-mono-axis text-xs text-arena-fg-muted">
+                    {data.blocks.length}
+                  </span>
+                </div>
 
-                  <div className="arena-block-grid">
-                    {paginatedBlocks.items.map((block) => (
-                      <BlockCard
-                        key={block.id}
-                        block={block}
-                        onOpen={(b) =>
-                          openBlockModal(b.id, pageBlockIds, triggerReload, b)
-                        }
-                        onConnectionsChanged={triggerReload}
-                      />
-                    ))}
-                  </div>
-
-                  {paginatedBlocks.totalPages > 1 && (
-                    <PaginationBar
-                      page={paginatedBlocks.page}
-                      totalPages={paginatedBlocks.totalPages}
-                      totalItems={paginatedBlocks.totalItems}
-                      itemLabel="blocks"
-                      onPageChange={(nextPage) =>
-                        updateUrl({ page: nextPage })
-                      }
-                      getPageHref={(page) => buildSearchHref({ page })}
+                <div className="arena-block-grid">
+                  {paginatedSearchBlocks.items.map((block) => (
+                    <BlockCard
+                      key={block.id}
+                      block={block}
+                      onOpen={handleOpenSearchBlock}
+                      onConnectionsChanged={triggerReload}
                     />
-                  )}
-                </section>
-              );
-            })()}
+                  ))}
+                </div>
+
+                {paginatedSearchBlocks.totalPages > 1 && (
+                  <PaginationBar
+                    page={paginatedSearchBlocks.page}
+                    totalPages={paginatedSearchBlocks.totalPages}
+                    totalItems={paginatedSearchBlocks.totalItems}
+                    itemLabel="blocks"
+                    onPageChange={(nextPage) =>
+                      updateUrl({ page: nextPage })
+                    }
+                    getPageHref={(page) => buildSearchHref({ page })}
+                  />
+                )}
+              </section>
+            )}
 
             {/* Comments Group */}
             {data.comments.length > 0 && (

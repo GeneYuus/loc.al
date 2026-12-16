@@ -4,7 +4,7 @@ export const GLOBAL_CHORD_ROUTES: Readonly<Record<string, string>> = {
   h: "/",
   e: "/?mode=explore",
   o: "/offline",
-  b: "/bridge?tab=sync",
+  b: "/bridge",
   s: "/settings",
 };
 

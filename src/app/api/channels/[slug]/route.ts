@@ -2,14 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { blocks, channels, connections, users } from "@/db/schema";
+import { blocks, channels, comments, connections, users } from "@/db/schema";
 import {
   apiErrorResponse,
   ensureDbAndOwner,
   isValidUuid,
+  parseJsonBody,
   slugifyTitle,
 } from "@/lib/api-helpers";
-import { extractRemoteChannelsFromSnapshot } from "@/lib/arena-bridge-parser";
 import {
   canMutateOwnedResource,
   canViewChannel,
@@ -25,7 +25,9 @@ import {
   getDemoChannelDetail,
   updateDemoChannel,
 } from "@/lib/demo-store";
+import { invalidateMediaAuthCache } from "@/lib/media-access";
 import { scheduleDebouncedUserPush } from "@/lib/queue";
+import { BLOCK_SUMMARY_COLUMNS } from "@/lib/serializers";
 import type {
   ChannelDetail,
   ChannelSummary,
@@ -70,6 +72,16 @@ export async function GET(
 ) {
   try {
     const { slug } = await context.params;
+    const { searchParams } = new URL(request.url);
+    const rawPage = searchParams.get("page");
+    const rawPer = searchParams.get("per");
+    const isPaginated = rawPage !== null || rawPer !== null;
+    const page = isPaginated
+      ? Math.max(1, Number.parseInt(rawPage ?? "1", 10) || 1)
+      : 1;
+    const per = isPaginated
+      ? Math.min(200, Math.max(1, Number.parseInt(rawPer ?? "48", 10) || 48))
+      : null;
 
     if (isDemoModeEnabled()) {
       const detail = await getDemoChannelDetail(slug);
@@ -79,13 +91,28 @@ export async function GET(
           { status: 404 }
         );
       }
+      if (isPaginated && per !== null) {
+        const totalConnections = detail.connections.length;
+        const start = (page - 1) * per;
+        return NextResponse.json({
+          channel: {
+            ...detail,
+            connections: detail.connections.slice(start, start + per),
+          },
+          totalConnections,
+          page,
+          per,
+        });
+      }
       return NextResponse.json({ channel: detail });
     }
 
     await ensureDbAndOwner();
-    const session = await getOptionalSession(request);
+    const [session, found] = await Promise.all([
+      getOptionalSession(request),
+      findChannelBySlugOrId(slug),
+    ]);
     const viewerId = session?.user.id ?? null;
-    const found = await findChannelBySlugOrId(slug);
 
     if (!found || !canViewChannel(found.channel, viewerId)) {
       return NextResponse.json(
@@ -94,7 +121,7 @@ export async function GET(
       );
     }
 
-    const connRows = await db
+    const baseConnQuery = db
       .select({
         connectionId: connections.id,
         channelId: connections.channelId,
@@ -106,11 +133,9 @@ export async function GET(
         protectFromPrune: connections.protectFromPrune,
         localAddedAt: connections.localAddedAt,
         connectedAt: connections.connectedAt,
-        block: blocks,
+        block: BLOCK_SUMMARY_COLUMNS,
         authorUsername: users.username,
         authorFullName: users.fullName,
-        connectionCount: sql<number>`coalesce((select count(*)::int from connections c2 where c2.block_id = ${blocks.id}), 0)`,
-        commentCount: sql<number>`coalesce((select count(*)::int from comments cm where cm.block_id = ${blocks.id}), 0)`,
       })
       .from(connections)
       .innerJoin(blocks, eq(connections.blockId, blocks.id))
@@ -122,7 +147,23 @@ export async function GET(
         desc(connections.connectedAt)
       );
 
-    // Hydrate nested Channel blocks in one query
+    const [connRows, totalCountRow] = await Promise.all([
+      isPaginated && per !== null
+        ? baseConnQuery.limit(per).offset((page - 1) * per)
+        : baseConnQuery,
+      isPaginated
+        ? db
+            .select({ count: sql<number>`count(*)::int` })
+            .from(connections)
+            .where(eq(connections.channelId, found.channel.id))
+        : Promise.resolve(null),
+    ]);
+
+    const totalConnections = totalCountRow
+      ? Number(totalCountRow[0]?.count ?? connRows.length)
+      : connRows.length;
+
+    const blockIds = Array.from(new Set(connRows.map((r) => r.block.id)));
     const linkedChannelIds = Array.from(
       new Set(
         connRows
@@ -131,36 +172,81 @@ export async function GET(
       )
     );
 
-    const linkedMap = new Map<string, LinkedChannelSummary>();
-    if (linkedChannelIds.length > 0) {
-      const linkedRows = await db
-        .select({
-          id: channels.id,
-          slug: channels.slug,
-          title: channels.title,
-          visibility: channels.visibility,
-          ownerUsername: users.username,
-          blockCount: sql<number>`coalesce((select count(*)::int from connections c3 where c3.channel_id = ${channels.id}), 0)`,
-        })
-        .from(channels)
-        .innerJoin(users, eq(channels.ownerId, users.id))
-        .where(
-          and(
-            inArray(channels.id, linkedChannelIds),
-            visibleChannelSql(viewerId)
-          )
-        );
+    const [connCountRows, commentCountRows, linkedRows, linkedCountRows] =
+      await Promise.all([
+        blockIds.length > 0
+          ? db
+              .select({
+                blockId: connections.blockId,
+                count: sql<number>`count(*)::int`,
+              })
+              .from(connections)
+              .where(inArray(connections.blockId, blockIds))
+              .groupBy(connections.blockId)
+          : Promise.resolve([]),
+        blockIds.length > 0
+          ? db
+              .select({
+                blockId: comments.blockId,
+                count: sql<number>`count(*)::int`,
+              })
+              .from(comments)
+              .where(inArray(comments.blockId, blockIds))
+              .groupBy(comments.blockId)
+          : Promise.resolve([]),
+        linkedChannelIds.length > 0
+          ? db
+              .select({
+                id: channels.id,
+                slug: channels.slug,
+                title: channels.title,
+                visibility: channels.visibility,
+                ownerUsername: users.username,
+              })
+              .from(channels)
+              .innerJoin(users, eq(channels.ownerId, users.id))
+              .where(
+                and(
+                  inArray(channels.id, linkedChannelIds),
+                  visibleChannelSql(viewerId)
+                )
+              )
+          : Promise.resolve([]),
+        linkedChannelIds.length > 0
+          ? db
+              .select({
+                channelId: connections.channelId,
+                count: sql<number>`count(*)::int`,
+              })
+              .from(connections)
+              .where(inArray(connections.channelId, linkedChannelIds))
+              .groupBy(connections.channelId)
+          : Promise.resolve([]),
+      ]);
 
-      for (const lr of linkedRows) {
-        linkedMap.set(lr.id, {
-          id: lr.id,
-          slug: lr.slug,
-          title: lr.title,
-          visibility: lr.visibility,
-          ownerUsername: lr.ownerUsername,
-          blockCount: Number(lr.blockCount ?? 0),
-        });
-      }
+    const connCountMap = new Map<string, number>();
+    for (const r of connCountRows) {
+      connCountMap.set(r.blockId, Number(r.count ?? 0));
+    }
+    const commentCountMap = new Map<string, number>();
+    for (const r of commentCountRows) {
+      commentCountMap.set(r.blockId, Number(r.count ?? 0));
+    }
+    const linkedCountMap = new Map<string, number>();
+    for (const r of linkedCountRows) {
+      linkedCountMap.set(r.channelId, Number(r.count ?? 0));
+    }
+
+    const linkedMap = new Map<string, LinkedChannelSummary>();
+    for (const lr of linkedRows) {
+      linkedMap.set(lr.id, {
+        id: lr.id,
+        slug: lr.slug,
+        title: lr.title,
+        visibility: lr.visibility,
+        ownerUsername: lr.ownerUsername,
+        blockCount: linkedCountMap.get(lr.id) ?? 0,
+      });
     }
 
     const hydratedConnections: ConnectionWithBlock[] = connRows.map((row) => {
@@ -209,9 +295,6 @@ export async function GET(
             : null,
           arenaBlockId: row.block.arenaBlockId,
           arenaSourceUrl: row.block.arenaSourceUrl,
-          remoteChannels: extractRemoteChannelsFromSnapshot(
-            row.block.arenaSnapshotJson
-          ),
           syncState: row.block.syncState,
           localVerifiedSha256: row.block.localVerifiedSha256,
           onlinePrunedAt: row.block.onlinePrunedAt
@@ -221,8 +304,8 @@ export async function GET(
           localAddedAt: row.block.localAddedAt.toISOString(),
           createdAt: row.block.createdAt.toISOString(),
           updatedAt: row.block.updatedAt.toISOString(),
-          connectionCount: Number(row.connectionCount ?? 0),
-          commentCount: Number(row.commentCount ?? 0),
+          connectionCount: connCountMap.get(row.block.id) ?? 0,
+          commentCount: commentCountMap.get(row.block.id) ?? 0,
           ownership: caps.ownership,
           canEdit: caps.canEdit,
           canDelete: caps.canDelete,
@@ -252,9 +335,18 @@ export async function GET(
       localAddedAt: found.channel.localAddedAt.toISOString(),
       createdAt: found.channel.createdAt.toISOString(),
       updatedAt: found.channel.updatedAt.toISOString(),
-      blockCount: hydratedConnections.length,
+      blockCount: totalConnections,
       connections: hydratedConnections,
     };
+
+    if (isPaginated && per !== null) {
+      return NextResponse.json({
+        channel: detail,
+        totalConnections,
+        page,
+        per,
+      });
+    }
 
     return NextResponse.json({ channel: detail });
   } catch (error) {
@@ -286,8 +378,9 @@ export async function PATCH(
           { status: 403 }
         );
       }
-      const json = await request.json();
-      const parsed = updateChannelSchema.safeParse(json);
+      const bodyResult = await parseJsonBody(request);
+      if (!bodyResult.ok) return bodyResult.response;
+      const parsed = updateChannelSchema.safeParse(bodyResult.data);
       if (!parsed.success) {
         return NextResponse.json(
           { error: parsed.error.issues[0]?.message ?? "Invalid update payload." },
@@ -330,8 +423,9 @@ export async function PATCH(
       );
     }
 
-    const json = await request.json();
-    const parsed = updateChannelSchema.safeParse(json);
+    const bodyResult = await parseJsonBody(request);
+    if (!bodyResult.ok) return bodyResult.response;
+    const parsed = updateChannelSchema.safeParse(bodyResult.data);
     if (!parsed.success) {
       return NextResponse.json(
         { error: parsed.error.issues[0]?.message ?? "Invalid update payload." },
@@ -367,6 +461,13 @@ export async function PATCH(
       .set(updates)
       .where(eq(channels.id, found.channel.id))
       .returning();
+
+    if (
+      parsed.data.visibility !== undefined &&
+      parsed.data.visibility !== found.channel.visibility
+    ) {
+      invalidateMediaAuthCache();
+    }
 
     if (updated.bridgeSyncMode === "bidirectional") {
       void scheduleDebouncedUserPush(updated.ownerId);
@@ -461,6 +562,7 @@ export async function DELETE(
     }
 
     await db.delete(channels).where(eq(channels.id, found.channel.id));
+    invalidateMediaAuthCache();
 
     return NextResponse.json({ deleted: true, slug: found.channel.slug });
   } catch (error) {

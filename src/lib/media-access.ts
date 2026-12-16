@@ -88,3 +88,71 @@ export function buildMediaResponseHeaders(params: {
 
   return headers;
 }
+
+export interface MediaAuthCacheEntry {
+  isPublic: boolean;
+  ownerIds: string[];
+  expiresAt: number;
+}
+
+export const MEDIA_AUTH_CACHE_TTL_MS = 60_000;
+export const MEDIA_AUTH_CACHE_MAX_ENTRIES = 1000;
+
+const mediaAuthCache = new Map<string, MediaAuthCacheEntry>();
+
+function normalizeMediaCacheKey(key: string): string {
+  return key.replace(/^\/+/, "");
+}
+
+export function getCachedMediaAuth(
+  key: string,
+  now = Date.now()
+): MediaAuthCacheEntry | null {
+  const normalized = normalizeMediaCacheKey(key);
+  const entry = mediaAuthCache.get(normalized);
+  if (!entry) return null;
+  if (entry.expiresAt <= now) {
+    mediaAuthCache.delete(normalized);
+    return null;
+  }
+  // Promote on LRU hit
+  mediaAuthCache.delete(normalized);
+  mediaAuthCache.set(normalized, entry);
+  return entry;
+}
+
+export function setCachedMediaAuth(
+  key: string,
+  value: { isPublic: boolean; ownerIds: string[] },
+  now = Date.now()
+): MediaAuthCacheEntry {
+  const normalized = normalizeMediaCacheKey(key);
+  const entry: MediaAuthCacheEntry = {
+    isPublic: value.isPublic,
+    ownerIds: value.ownerIds,
+    expiresAt: now + MEDIA_AUTH_CACHE_TTL_MS,
+  };
+  if (mediaAuthCache.has(normalized)) {
+    mediaAuthCache.delete(normalized);
+  }
+  mediaAuthCache.set(normalized, entry);
+  while (mediaAuthCache.size > MEDIA_AUTH_CACHE_MAX_ENTRIES) {
+    const oldestKey = mediaAuthCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    mediaAuthCache.delete(oldestKey);
+  }
+  return entry;
+}
+
+/**
+ * Invalidates a specific media key or the entire in-memory public-media
+ * authorization LRU cache (e.g., when channel visibility or connections change).
+ */
+export function invalidateMediaAuthCache(key?: string): void {
+  if (typeof key === "string" && key.length > 0) {
+    mediaAuthCache.delete(normalizeMediaCacheKey(key));
+    return;
+  }
+  mediaAuthCache.clear();
+}
+

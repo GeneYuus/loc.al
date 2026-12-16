@@ -1,10 +1,13 @@
 import { Suspense } from "react";
 import { ChannelWorkspace } from "@/components/ChannelWorkspace";
+import { safeDecodeParam } from "@/lib/url-utils";
 
 export default async function ChannelPage(props: {
   params: Promise<{ username: string; slug: string }>;
 }) {
   const { username, slug } = await props.params;
+  const decodedUsername = safeDecodeParam(username);
+  const decodedSlug = safeDecodeParam(slug);
   return (
     <Suspense
       fallback={
@@ -13,7 +16,11 @@ export default async function ChannelPage(props: {
         </div>
       }
     >
-      <ChannelWorkspace username={username} slug={slug} />
+      <ChannelWorkspace
+        key={decodedSlug}
+        username={decodedUsername}
+        slug={decodedSlug}
+      />
     </Suspense>
   );
 }

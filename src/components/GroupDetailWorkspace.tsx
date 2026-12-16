@@ -25,6 +25,7 @@ import {
   buildUrlWithParams,
   parsePageParam,
 } from "@/lib/pagination";
+import { safeReadJson } from "@/lib/route-cache";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   ArenaGroupDetailResponse,
@@ -135,17 +136,19 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
       cache: "no-store",
     })
       .then(async (res) => {
-        const json = (await res.json()) as ArenaGroupDetailResponse & {
-          error?: string;
-        };
+        const json = await safeReadJson<
+          ArenaGroupDetailResponse & {
+            error?: string;
+          }
+        >(res);
         if (cancelled) return;
-        if (!res.ok) {
+        if (!res.ok || !json.group) {
           setError(json.error ?? "Unable to load Are.na group.");
           setData(null);
           return;
         }
         setError(null);
-        setData(json);
+        setData(json as ArenaGroupDetailResponse);
         setInvite(json.invite ?? null);
       })
       .catch(() => {
@@ -180,17 +183,19 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
           syncMode: "pull_mirror",
         }),
       });
-      const json = (await res.json()) as {
+      const json = await safeReadJson<{
         job?: BridgeJobStatus;
         error?: string;
-      };
+      }>(res);
       if (!res.ok) {
-        setError(json.error ?? "Failed to queue channel mirror.");
+        setError(json?.error ?? "Failed to queue channel mirror.");
         return;
       }
       setBanner(
         `Queued pull mirror for “${channel.title}”. Assets are being archived into /data/media.`
       );
+    } catch {
+      setError("Network error while queuing channel mirror.");
     } finally {
       setMirroringChannelSlug(null);
     }
@@ -219,16 +224,18 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
         `/api/arena/groups/${encodeURIComponent(slug)}/invite`,
         { method: "POST" }
       );
-      const json = (await res.json()) as {
+      const json = await safeReadJson<{
         invite?: ArenaGroupInviteSummary;
         error?: string;
-      };
-      if (!res.ok || !json.invite) {
-        setError(json.error ?? "Unable to generate a new invite code.");
+      }>(res);
+      if (!res.ok || !json?.invite) {
+        setError(json?.error ?? "Unable to generate a new invite code.");
         return;
       }
       setInvite(json.invite);
       setBanner("Generated a fresh Are.na group invite code.");
+    } catch {
+      setError("Network error while generating invite code.");
     } finally {
       setInviteBusy(false);
     }
@@ -246,15 +253,17 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
         `/api/arena/groups/${encodeURIComponent(slug)}/invite`,
         { method: "DELETE" }
       );
-      const json = (await res.json().catch(() => null)) as {
+      const json = await safeReadJson<{
         error?: string;
-      } | null;
+      }>(res);
       if (!res.ok) {
         setError(json?.error ?? "Unable to revoke invite code.");
         return;
       }
       setInvite(null);
       setBanner("Revoked the active group invite code.");
+    } catch {
+      setError("Network error while revoking invite code.");
     } finally {
       setInviteBusy(false);
     }

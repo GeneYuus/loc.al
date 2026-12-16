@@ -235,7 +235,7 @@ export function ArenaConnectModal({
                 </button>
 
                 <Link
-                  href="/bridge?tab=sync"
+                  href="/settings#autopilot"
                   onClick={onClose}
                   className="ml-auto inline-flex items-center gap-1 text-xs text-arena-fg-muted hover:text-arena-fg hover:underline"
                 >

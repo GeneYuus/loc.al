@@ -114,20 +114,24 @@ export const discoverySourceEnum = pgEnum("discovery_source", [
   "local_folder",
 ]);
 
-export const users = pgTable("users", {
-  id: uuid("id").defaultRandom().primaryKey(),
-  username: text("username").notNull().unique(),
-  fullName: text("full_name"),
-  avatarPath: text("avatar_path"),
-  isLocalOwner: boolean("is_local_owner").notNull().default(false),
-  arenaUserId: bigint("arena_user_id", { mode: "number" }).unique(),
-  passwordHash: text("password_hash"),
-  role: userRoleEnum("role").notNull().default("member"),
-  lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
-  createdAt: timestamp("created_at", { withTimezone: true })
-    .notNull()
-    .defaultNow(),
-});
+export const users = pgTable(
+  "users",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    username: text("username").notNull().unique(),
+    fullName: text("full_name"),
+    avatarPath: text("avatar_path"),
+    isLocalOwner: boolean("is_local_owner").notNull().default(false),
+    arenaUserId: bigint("arena_user_id", { mode: "number" }).unique(),
+    passwordHash: text("password_hash"),
+    role: userRoleEnum("role").notNull().default("member"),
+    lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [index("users_lower_username_idx").on(sql`lower(${table.username})`)]
+);
 
 export const userSessions = pgTable(
   "user_sessions",
@@ -236,6 +240,7 @@ export const channels = pgTable(
     index("channels_owner_id_idx").on(table.ownerId),
     index("channels_owner_updated_idx").on(table.ownerId, table.updatedAt),
     index("channels_visibility_idx").on(table.visibility),
+    index("channels_arena_slug_idx").on(table.arenaSlug),
   ]
 );
 
@@ -295,6 +300,7 @@ export const blocks = pgTable(
     index("blocks_type_idx").on(table.type),
     index("blocks_linked_channel_id_idx").on(table.linkedChannelId),
     index("blocks_sync_state_idx").on(table.syncState),
+    index("blocks_created_at_idx").on(table.createdAt),
     index("blocks_updated_at_idx").on(table.updatedAt),
     index("blocks_local_file_path_idx").on(table.localFilePath),
     index("blocks_thumb_file_path_idx").on(table.thumbFilePath),
@@ -342,6 +348,11 @@ export const connections = pgTable(
     ),
     index("connections_block_id_idx").on(table.blockId),
     index("connections_sync_state_idx").on(table.syncState),
+    index("connections_connected_at_idx").on(table.connectedAt),
+    index("connections_channel_sync_state_idx").on(
+      table.channelId,
+      table.syncState
+    ),
   ]
 );
 
@@ -380,7 +391,10 @@ export const arenaHttpCache = pgTable(
       .notNull()
       .defaultNow(),
   },
-  (table) => [index("arena_http_cache_expires_at_idx").on(table.expiresAt)]
+  (table) => [
+    index("arena_http_cache_expires_at_idx").on(table.expiresAt),
+    index("arena_http_cache_key_prefix_idx").on(table.cacheKey.op("text_pattern_ops")),
+  ]
 );
 
 export const syncRuns = pgTable(
@@ -483,6 +497,7 @@ export const discoveryItems = pgTable(
       table.publishedAt
     ),
     index("discovery_items_lru_idx").on(table.lastShownAt, table.fetchedAt),
+    index("discovery_items_arena_block_id_idx").on(table.arenaBlockId),
   ]
 );
 

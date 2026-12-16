@@ -3,17 +3,34 @@ import { and, eq, inArray, isNotNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { blocks, channels, connections, users } from "@/db/schema";
-import { apiErrorResponse, ensureDbAndOwner, isValidUuid } from "@/lib/api-helpers";
+import {
+  apiErrorResponse,
+  ensureDbAndOwner,
+  isValidUuid,
+  parseJsonBody,
+} from "@/lib/api-helpers";
 import { getOptionalSession, isAllowedCookieOrigin } from "@/lib/auth";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import {
   removeDemoFollowedChannelMirror,
   updateDemoFollowedChannelMirror,
 } from "@/lib/demo-store";
+import { invalidateMediaAuthCache } from "@/lib/media-access";
 import { reclaimUnreferencedMediaFiles } from "@/lib/storage";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const IN_ARRAY_CHUNK_SIZE = 1000;
+
+function chunkArray<T>(items: T[], size = IN_ARRAY_CHUNK_SIZE): T[][] {
+  if (items.length === 0) return [];
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
 
 const patchFollowedMirrorSchema = z.object({
   paused: z.boolean(),
@@ -38,8 +55,9 @@ export async function PATCH(
     }
 
     const { id } = await context.params;
-    const rawBody = (await request.json().catch(() => null)) as unknown;
-    const parsed = patchFollowedMirrorSchema.safeParse(rawBody);
+    const body = await parseJsonBody(request);
+    if (!body.ok) return body.response;
+    const parsed = patchFollowedMirrorSchema.safeParse(body.data);
     if (!parsed.success) {
       return NextResponse.json(
         { error: "Expected `{ paused: boolean }` payload." },
@@ -229,124 +247,156 @@ export async function DELETE(
       );
     }
 
-    // Gather all block IDs connected to this mirrored channel before dropping it
-    const memberConnRows = await db
-      .select({ blockId: connections.blockId })
-      .from(connections)
-      .where(eq(connections.channelId, target.id));
-
-    const candidateBlockIds = Array.from(
-      new Set(memberConnRows.map((row) => row.blockId))
-    );
-
-    // Delete the mirrored channel (cascades its own connections rows)
-    await db.delete(channels).where(eq(channels.id, target.id));
-
-    let removedOrphanBlocks = 0;
-    let preservedCollectedBlocks = 0;
-    let removedMediaFiles = 0;
-    let freedBytes = 0;
-
-    if (candidateBlockIds.length > 0) {
-      // Find which candidate blocks still belong to at least one other channel
-      const stillConnectedRows = await db
+    // Execute all database deletions and remaining-reference lookups atomically in a transaction
+    // with <=1000-element chunked inArray() queries so large channels never overflow PG parameter limits.
+    const txResult = await db.transaction(async (tx) => {
+      const memberConnRows = await tx
         .select({ blockId: connections.blockId })
         .from(connections)
-        .where(inArray(connections.blockId, candidateBlockIds));
+        .where(eq(connections.channelId, target.id));
 
-      const stillConnectedSet = new Set(
-        stillConnectedRows.map((row) => row.blockId)
+      const candidateBlockIds = Array.from(
+        new Set(memberConnRows.map((row) => row.blockId))
       );
 
-      const unreferencedIds = candidateBlockIds.filter(
-        (blockId) => !stillConnectedSet.has(blockId)
-      );
-      preservedCollectedBlocks = candidateBlockIds.length - unreferencedIds.length;
+      // Delete the mirrored channel (cascades its own connections rows)
+      await tx.delete(channels).where(eq(channels.id, target.id));
 
-      if (unreferencedIds.length > 0) {
-        // Delete ONLY local external mirrored blocks not authored by the current user
-        // (ZERO remote Are.na API calls — remote content belongs to the external user)
-        const deleted = await db
-          .delete(blocks)
-          .where(
-            and(
-              inArray(blocks.id, unreferencedIds),
-              ne(blocks.authorId, session.user.id),
-              eq(blocks.origin, "arena_bridged")
-            )
-          )
-          .returning({
-            id: blocks.id,
-            localFilePath: blocks.localFilePath,
-            thumbFilePath: blocks.thumbFilePath,
-          });
-        removedOrphanBlocks = deleted.length;
-        preservedCollectedBlocks += unreferencedIds.length - deleted.length;
+      let removedOrphanBlocks = 0;
+      let preservedCollectedBlocks = 0;
+      let candidatePaths: string[] = [];
+      const stillReferencedPaths = new Set<string>();
 
-        const candidatePaths = Array.from(
-          new Set(
-            deleted
-              .flatMap((row) => [row.localFilePath, row.thumbFilePath])
-              .filter((p): p is string => Boolean(p && p.trim()))
-          )
+      if (candidateBlockIds.length > 0) {
+        const stillConnectedSet = new Set<string>();
+        for (const chunk of chunkArray(candidateBlockIds)) {
+          if (chunk.length === 0) continue;
+          const stillConnectedRows = await tx
+            .select({ blockId: connections.blockId })
+            .from(connections)
+            .where(inArray(connections.blockId, chunk));
+          for (const row of stillConnectedRows) {
+            stillConnectedSet.add(row.blockId);
+          }
+        }
+
+        const unreferencedIds = candidateBlockIds.filter(
+          (blockId) => !stillConnectedSet.has(blockId)
         );
+        preservedCollectedBlocks =
+          candidateBlockIds.length - unreferencedIds.length;
 
-        if (candidatePaths.length > 0) {
-          const [remainingBlockRefs, remainingAvatarRefs] = await Promise.all([
-            db
-              .select({
+        if (unreferencedIds.length > 0) {
+          // Delete ONLY local external mirrored blocks not authored by the current user
+          // (ZERO remote Are.na API calls — remote content belongs to the external user)
+          const deletedRows: Array<{
+            id: string;
+            localFilePath: string | null;
+            thumbFilePath: string | null;
+          }> = [];
+
+          for (const chunk of chunkArray(unreferencedIds)) {
+            if (chunk.length === 0) continue;
+            const deletedChunk = await tx
+              .delete(blocks)
+              .where(
+                and(
+                  inArray(blocks.id, chunk),
+                  ne(blocks.authorId, session.user.id),
+                  eq(blocks.origin, "arena_bridged")
+                )
+              )
+              .returning({
+                id: blocks.id,
                 localFilePath: blocks.localFilePath,
                 thumbFilePath: blocks.thumbFilePath,
-              })
-              .from(blocks)
-              .where(
-                or(
-                  inArray(blocks.localFilePath, candidatePaths),
-                  inArray(blocks.thumbFilePath, candidatePaths)
-                )
-              ),
-            db
-              .select({ avatarPath: users.avatarPath })
-              .from(users)
-              .where(inArray(users.avatarPath, candidatePaths)),
-          ]);
-
-          const stillReferencedPaths = new Set<string>();
-          for (const ref of remainingBlockRefs) {
-            if (ref.localFilePath) {
-              stillReferencedPaths.add(
-                ref.localFilePath.replace(/\\/g, "/").replace(/^\/+/, "")
-              );
-            }
-            if (ref.thumbFilePath) {
-              stillReferencedPaths.add(
-                ref.thumbFilePath.replace(/\\/g, "/").replace(/^\/+/, "")
-              );
-            }
-          }
-          for (const ref of remainingAvatarRefs) {
-            if (ref.avatarPath) {
-              stillReferencedPaths.add(
-                ref.avatarPath.replace(/\\/g, "/").replace(/^\/+/, "")
-              );
-            }
+              });
+            deletedRows.push(...deletedChunk);
           }
 
-          const reclaimed = await reclaimUnreferencedMediaFiles({
-            candidatePaths,
-            stillReferencedPaths,
-          });
-          removedMediaFiles = reclaimed.removedFiles;
-          freedBytes = reclaimed.freedBytes;
+          removedOrphanBlocks = deletedRows.length;
+          preservedCollectedBlocks +=
+            unreferencedIds.length - deletedRows.length;
+
+          candidatePaths = Array.from(
+            new Set(
+              deletedRows
+                .flatMap((row) => [row.localFilePath, row.thumbFilePath])
+                .filter((p): p is string => Boolean(p && p.trim()))
+            )
+          );
+
+          for (const pathChunk of chunkArray(candidatePaths)) {
+            if (pathChunk.length === 0) continue;
+            const [remainingBlockRefs, remainingAvatarRefs] = await Promise.all([
+              tx
+                .select({
+                  localFilePath: blocks.localFilePath,
+                  thumbFilePath: blocks.thumbFilePath,
+                })
+                .from(blocks)
+                .where(
+                  or(
+                    inArray(blocks.localFilePath, pathChunk),
+                    inArray(blocks.thumbFilePath, pathChunk)
+                  )
+                ),
+              tx
+                .select({ avatarPath: users.avatarPath })
+                .from(users)
+                .where(inArray(users.avatarPath, pathChunk)),
+            ]);
+
+            for (const ref of remainingBlockRefs) {
+              if (ref.localFilePath) {
+                stillReferencedPaths.add(
+                  ref.localFilePath.replace(/\\/g, "/").replace(/^\/+/, "")
+                );
+              }
+              if (ref.thumbFilePath) {
+                stillReferencedPaths.add(
+                  ref.thumbFilePath.replace(/\\/g, "/").replace(/^\/+/, "")
+                );
+              }
+            }
+            for (const ref of remainingAvatarRefs) {
+              if (ref.avatarPath) {
+                stillReferencedPaths.add(
+                  ref.avatarPath.replace(/\\/g, "/").replace(/^\/+/, "")
+                );
+              }
+            }
+          }
         }
       }
+
+      return {
+        removedOrphanBlocks,
+        preservedCollectedBlocks,
+        candidatePaths,
+        stillReferencedPaths,
+      };
+    });
+
+    invalidateMediaAuthCache();
+
+    // Unlink unreferenced media files from disk ONLY after the transaction commits
+    let removedMediaFiles = 0;
+    let freedBytes = 0;
+    if (txResult.candidatePaths.length > 0) {
+      const reclaimed = await reclaimUnreferencedMediaFiles({
+        candidatePaths: txResult.candidatePaths,
+        stillReferencedPaths: txResult.stillReferencedPaths,
+      });
+      removedMediaFiles = reclaimed.removedFiles;
+      freedBytes = reclaimed.freedBytes;
     }
 
     return NextResponse.json({
       removed: true,
       removedChannelTitle: target.title,
-      removedOrphanBlocks,
-      preservedCollectedBlocks,
+      removedOrphanBlocks: txResult.removedOrphanBlocks,
+      preservedCollectedBlocks: txResult.preservedCollectedBlocks,
       removedMediaFiles,
       freedBytes,
     });

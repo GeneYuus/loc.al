@@ -1,20 +1,23 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
-  ChevronDown,
   Download,
   LayoutGrid,
   Pencil,
   Play,
+  SlidersHorizontal,
   Table2,
-  Trash2,
 } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { ConnectPopover } from "@/components/ConnectPopover";
+import {
+  EditToggleModal,
+  type EditToggleModalSection,
+} from "@/components/EditToggleModal";
 import { MarkdownProse } from "@/components/MarkdownProse";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
@@ -63,8 +66,7 @@ export function ChannelHeader({
   onChannelUpdated,
   onChannelDeleted,
 }: ChannelHeaderProps) {
-  const [editing, setEditing] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [modalOpen, setModalOpen] = useState(false);
   const [title, setTitle] = useState(channel.title);
   const [descriptionMd, setDescriptionMd] = useState(
     channel.descriptionMd ?? ""
@@ -80,42 +82,27 @@ export function ChannelHeader({
   );
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [confirmRemoveMirror, setConfirmRemoveMirror] = useState(false);
   const [removingMirror, setRemovingMirror] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [exportOpen, setExportOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
-  const exportMenuRef = useRef<HTMLDivElement>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
   const { authenticated } = useAuth();
+
   const isOwnChannel = channel.isOwnChannel !== false;
   const canRemoveLocalMirror =
     !isOwnChannel && Boolean(channel.arenaChannelId) && authenticated;
 
-  useEffect(() => {
-    if (!exportOpen) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      if (
-        exportMenuRef.current &&
-        !exportMenuRef.current.contains(event.target as Node)
-      ) {
-        setExportOpen(false);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setExportOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [exportOpen]);
+  const openModal = () => {
+    setTitle(channel.title);
+    setDescriptionMd(channel.descriptionMd ?? "");
+    setVisibility(channel.visibility);
+    setBridgeSyncMode(channel.bridgeSyncMode);
+    setProtectFromPrune(Boolean(channel.protectFromPrune));
+    setError(null);
+    setModalOpen(true);
+  };
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSave = async () => {
     if (!title.trim()) {
       setError("Title cannot be empty.");
       return;
@@ -147,7 +134,7 @@ export function ChannelHeader({
         return;
       }
       onChannelUpdated(payload.channel);
-      setEditing(false);
+      setModalOpen(false);
     } catch {
       setError("Network error while updating channel.");
     } finally {
@@ -168,6 +155,7 @@ export function ChannelHeader({
         setError(payload.error ?? "Failed to delete channel.");
         return;
       }
+      setModalOpen(false);
       onChannelDeleted();
     } catch {
       setError("Network error while deleting channel.");
@@ -191,6 +179,7 @@ export function ChannelHeader({
         setError(payload.error ?? "Failed to remove local mirror.");
         return;
       }
+      setModalOpen(false);
       onChannelDeleted();
     } catch {
       setError("Network error while removing local mirror.");
@@ -203,6 +192,198 @@ export function ChannelHeader({
     undefined,
     { month: "short", day: "numeric", year: "numeric" }
   );
+
+  const exportSection: EditToggleModalSection = {
+    id: "export",
+    label: "Export",
+    description: "Download a portable local snapshot of this channel.",
+    content: (
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <a
+          href={`/api/export/${encodeURIComponent(channel.slug)}?format=json`}
+          download
+          className="flex min-h-[44px] flex-col justify-center rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2 text-xs transition-colors hover:border-arena-border-strong hover:bg-arena-surface"
+        >
+          <span className="inline-flex items-center gap-1.5 font-medium text-arena-fg">
+            <Download className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
+            <span>JSON</span>
+          </span>
+          <span className="mt-0.5 text-[11px] text-arena-fg-muted">
+            Metadata &amp; comments
+          </span>
+        </a>
+        <a
+          href={`/api/export/${encodeURIComponent(channel.slug)}?format=html`}
+          download
+          className="flex min-h-[44px] flex-col justify-center rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2 text-xs transition-colors hover:border-arena-border-strong hover:bg-arena-surface"
+        >
+          <span className="inline-flex items-center gap-1.5 font-medium text-arena-fg">
+            <Download className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
+            <span>HTML</span>
+          </span>
+          <span className="mt-0.5 text-[11px] text-arena-fg-muted">
+            Printable document
+          </span>
+        </a>
+        <a
+          href={`/api/export/${encodeURIComponent(channel.slug)}?format=zip`}
+          download
+          className="flex min-h-[44px] flex-col justify-center rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2 text-xs transition-colors hover:border-arena-border-strong hover:bg-arena-surface"
+        >
+          <span className="inline-flex items-center gap-1.5 font-medium text-arena-fg">
+            <Download className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
+            <span>ZIP</span>
+          </span>
+          <span className="mt-0.5 text-[11px] text-arena-fg-muted">
+            Archive + media files
+          </span>
+        </a>
+      </div>
+    ),
+  };
+
+  const ownerSections: EditToggleModalSection[] = [
+    {
+      id: "details",
+      label: "Details",
+      content: (
+        <div className="space-y-3.5">
+          <div className="space-y-1.5">
+            <label
+              htmlFor="edit-channel-title"
+              className="block text-xs font-medium text-arena-fg-secondary"
+            >
+              Channel Title
+            </label>
+            <input
+              ref={titleInputRef}
+              id="edit-channel-title"
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              className="w-full min-h-[38px] max-[520px]:min-h-[44px] rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2 text-sm text-arena-fg focus:border-arena-focus focus:outline-none"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <span className="block text-xs font-medium text-arena-fg-secondary">
+              Visibility
+            </span>
+            <div className="grid grid-cols-3 gap-2">
+              {(["open", "closed", "private"] as const).map((vis) => {
+                const active = visibility === vis;
+                const visClass =
+                  vis === "open"
+                    ? "arena-channel-open"
+                    : vis === "closed"
+                      ? "arena-channel-closed"
+                      : "arena-channel-private";
+                return (
+                  <button
+                    key={vis}
+                    type="button"
+                    onClick={() => setVisibility(vis)}
+                    className={cn(
+                      "inline-flex min-h-[36px] max-[520px]:min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-[var(--arena-radius-1)] border px-2.5 py-2 text-xs font-medium capitalize transition-colors",
+                      active
+                        ? visClass
+                        : "border-arena-border bg-arena-bg text-arena-fg-muted hover:text-arena-fg"
+                    )}
+                  >
+                    <ArenaIcon name={VISIBILITY_ICON[vis]} size={12} />
+                    <span>{vis}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="edit-channel-desc"
+              className="block text-xs font-medium text-arena-fg-secondary"
+            >
+              Description (Markdown)
+            </label>
+            <textarea
+              id="edit-channel-desc"
+              rows={3}
+              value={descriptionMd}
+              onChange={(e) => setDescriptionMd(e.target.value)}
+              className="w-full rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2 text-sm text-arena-fg focus:border-arena-focus focus:outline-none"
+            />
+          </div>
+        </div>
+      ),
+    },
+    {
+      id: "sync",
+      label: "Are.na Sync & Storage",
+      content: (
+        <div className="space-y-3">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="block text-xs font-medium text-arena-fg-secondary">
+                Are.na Sync Mode
+              </span>
+              <Link
+                href="/settings#autopilot"
+                onClick={() => setModalOpen(false)}
+                className="text-[11px] font-medium text-arena-fg-muted transition-colors hover:text-arena-fg hover:underline"
+              >
+                Sync Settings →
+              </Link>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { value: "none", label: "Local Only" },
+                  { value: "pull_mirror", label: "Pull Mirror" },
+                  { value: "bidirectional", label: "Bidirectional" },
+                ] as const
+              ).map((mode) => {
+                const active = bridgeSyncMode === mode.value;
+                return (
+                  <button
+                    key={mode.value}
+                    type="button"
+                    onClick={() => setBridgeSyncMode(mode.value)}
+                    className={cn(
+                      "min-h-[36px] max-[520px]:min-h-[44px] cursor-pointer rounded-[var(--arena-radius-1)] border px-2 py-2 text-xs font-medium transition-colors",
+                      active
+                        ? "border-arena-fg bg-arena-fg text-arena-bg"
+                        : "border-arena-border bg-arena-bg text-arena-fg-muted hover:text-arena-fg"
+                    )}
+                  >
+                    {mode.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <label className="flex w-full cursor-pointer items-start justify-between gap-3 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2.5">
+            <div>
+              <span className="block text-xs font-medium text-arena-fg">
+                Shield from Auto-Prune
+              </span>
+              <span className="mt-0.5 block text-[11px] text-arena-fg-muted">
+                Exclude all blocks in this channel from online Are.na block-space
+                pruning.
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={protectFromPrune}
+              onChange={(e) => setProtectFromPrune(e.target.checked)}
+              className="mt-0.5 h-4 w-4 accent-black"
+            />
+          </label>
+        </div>
+      ),
+    },
+    exportSection,
+  ];
 
   return (
     <section className="border-b border-arena-border pb-8">
@@ -261,10 +442,7 @@ export function ChannelHeader({
             {isOwnChannel && channel.bridgeSyncMode !== "none" ? (
               <>
                 <span aria-hidden="true">·</span>
-                <Link
-                  href="/bridge?tab=sync"
-                  className="font-medium text-arena-fg-secondary transition-colors hover:text-arena-fg hover:underline"
-                >
+                <span className="font-medium text-arena-fg-secondary">
                   ↗ Are.na{" "}
                   {channel.bridgeSyncMode === "bidirectional"
                     ? "Bidirectional"
@@ -272,7 +450,7 @@ export function ChannelHeader({
                   {channel.lastSyncedAt
                     ? ` · synced ${new Date(channel.lastSyncedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`
                     : ""}
-                </Link>
+                </span>
               </>
             ) : isOwnChannel && channel.arenaChannelId ? (
               <>
@@ -292,14 +470,14 @@ export function ChannelHeader({
             )}
           </div>
 
-          {channel.descriptionMd && !editing && (
+          {channel.descriptionMd && (
             <div className="max-w-2xl pt-1">
               <MarkdownProse content={channel.descriptionMd} />
             </div>
           )}
         </div>
 
-        {/* Channel Controls: Connect Channel, Sort, View Switcher, Export, Settings */}
+        {/* Resting Channel Controls: Connect Channel, Sort (Grid/Present), View Switcher, Single Edit / Manage Toggle */}
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           {/* Connect Channel -> (Channel-inside-Channel Nesting) */}
           <div className="relative">
@@ -314,7 +492,7 @@ export function ChannelHeader({
             </button>
 
             {connectOpen && (
-              <div className="absolute top-10 right-0 z-50">
+              <div className="absolute top-10 right-0 z-[25]">
                 <ConnectPopover
                   linkedChannelId={channel.id}
                   blockTitle={channel.title}
@@ -325,22 +503,24 @@ export function ChannelHeader({
             )}
           </div>
 
-          {/* Sort Mode Selector */}
-          <label className="inline-flex items-center">
-            <span className="sr-only">Sort blocks</span>
-            <select
-              value={sortMode}
-              onChange={(e) =>
-                onSortModeChange(e.target.value as ChannelSortMode)
-              }
-              aria-label="Sort blocks in channel"
-              className="cursor-pointer rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg focus:border-arena-focus focus:outline-none"
-            >
-              <option value="manual">Position</option>
-              <option value="newest">Newest</option>
-              <option value="oldest">Oldest</option>
-            </select>
-          </label>
+          {/* Sort Mode Selector (hidden in Table view where columns own sorting) */}
+          {viewMode !== "table" && (
+            <label className="inline-flex items-center">
+              <span className="sr-only">Sort blocks</span>
+              <select
+                value={sortMode}
+                onChange={(e) =>
+                  onSortModeChange(e.target.value as ChannelSortMode)
+                }
+                aria-label="Sort blocks in channel"
+                className="cursor-pointer rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg focus:border-arena-focus focus:outline-none"
+              >
+                <option value="manual">Position</option>
+                <option value="newest">Newest</option>
+                <option value="oldest">Oldest</option>
+              </select>
+            </label>
+          )}
 
           {/* View Switcher */}
           <div
@@ -376,340 +556,102 @@ export function ChannelHeader({
             })}
           </div>
 
-          {/* Export Dropdown */}
-          <div ref={exportMenuRef} className="relative">
+          {/* Single Quiet Edit / Manage Trigger */}
+          {isOwnChannel ? (
             <button
               type="button"
-              onClick={() => setExportOpen((prev) => !prev)}
-              aria-haspopup="menu"
-              aria-expanded={exportOpen}
-              className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
-            >
-              <Download className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Export</span>
-              <ChevronDown className="h-3 w-3" aria-hidden="true" />
-            </button>
-
-            {exportOpen && (
-              <div
-                role="menu"
-                aria-label="Export channel"
-                className="absolute right-0 z-30 mt-1.5 w-48 rounded-[3px] border border-arena-border-strong bg-arena-bg py-1 shadow-lg"
-              >
-                <a
-                  role="menuitem"
-                  href={`/api/export/${encodeURIComponent(channel.slug)}?format=json`}
-                  download
-                  onClick={() => setExportOpen(false)}
-                  className="block px-3 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
-                >
-                  <span className="block font-medium">JSON Archive</span>
-                  <span className="block text-[11px] text-arena-fg-muted">
-                    Metadata, blocks &amp; comments
-                  </span>
-                </a>
-                <a
-                  role="menuitem"
-                  href={`/api/export/${encodeURIComponent(channel.slug)}?format=html`}
-                  download
-                  onClick={() => setExportOpen(false)}
-                  className="block px-3 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
-                >
-                  <span className="block font-medium">Printable HTML</span>
-                  <span className="block text-[11px] text-arena-fg-muted">
-                    Self-contained document
-                  </span>
-                </a>
-                <a
-                  role="menuitem"
-                  href={`/api/export/${encodeURIComponent(channel.slug)}?format=zip`}
-                  download
-                  onClick={() => setExportOpen(false)}
-                  className="block px-3 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
-                >
-                  <span className="block font-medium">ZIP Archive</span>
-                  <span className="block text-[11px] text-arena-fg-muted">
-                    JSON, HTML &amp; /data/media files
-                  </span>
-                </a>
-              </div>
-            )}
-          </div>
-
-          {/* Settings / Edit Drawer Toggle (Owner Only) */}
-          {isOwnChannel && (
-            <button
-              type="button"
-              onClick={() => {
-                setTitle(channel.title);
-                setDescriptionMd(channel.descriptionMd ?? "");
-                setVisibility(channel.visibility);
-                setBridgeSyncMode(channel.bridgeSyncMode);
-                setProtectFromPrune(Boolean(channel.protectFromPrune));
-                setEditing((prev) => !prev);
-                setConfirmDelete(false);
-              }}
+              onClick={openModal}
+              aria-haspopup="dialog"
+              aria-expanded={modalOpen}
               className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
             >
               <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{editing ? "Close" : "Settings"}</span>
+              <span>Edit</span>
             </button>
-          )}
-
-          {/* Local-Only Mirror Removal (External Mirrored Channels Only — Never Deletes on Are.na) */}
-          {canRemoveLocalMirror && (
+          ) : (
             <button
               type="button"
-              onClick={() => {
-                setConfirmRemoveMirror((prev) => !prev);
-                setError(null);
-              }}
-              className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-private-border hover:text-arena-private-fg"
+              onClick={openModal}
+              aria-haspopup="dialog"
+              aria-expanded={modalOpen}
+              className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
             >
-              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{confirmRemoveMirror ? "Cancel" : "Remove local mirror"}</span>
+              <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Manage</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Inline Local Mirror Removal Confirmation (External Channels) */}
-      {canRemoveLocalMirror && confirmRemoveMirror && (
-        <div
-          role="region"
-          aria-label="Remove local mirror confirmation"
-          className="mt-5 flex flex-col justify-between gap-4 rounded-[3px] border border-arena-private-border bg-arena-private-bg/50 p-4 sm:flex-row sm:items-center"
-        >
-          <div className="space-y-1 text-xs">
-            <p className="font-medium text-arena-fg">
-              Remove local mirror of @{channel.ownerUsername} / {channel.title}?
-            </p>
-            <p className="text-arena-fg-secondary">
-              Deletes this mirrored channel and unreferenced disk media from your
-              local server only. Never deletes anything on Are.na, and preserves
-              any blocks you collected into your own channels.
-            </p>
-            {error && (
-              <p role="alert" className="pt-1 font-medium text-arena-private-fg">
-                {error}
-              </p>
-            )}
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              disabled={removingMirror}
-              onClick={() => setConfirmRemoveMirror(false)}
-              className="cursor-pointer whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg-secondary hover:text-arena-fg"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={removingMirror}
-              onClick={() => void handleRemoveLocalMirror()}
-              className="cursor-pointer whitespace-nowrap rounded-[3px] border border-arena-private-fg bg-arena-private-fg px-3.5 py-1.5 text-xs font-medium text-arena-bg disabled:opacity-60"
-            >
-              {removingMirror ? "Removing…" : "Remove local mirror"}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Inline Settings / Edit Drawer */}
-      {isOwnChannel && editing && (
-        <form
-          onSubmit={handleSave}
-          className="mt-6 space-y-4 rounded-[3px] border border-arena-border bg-arena-surface p-5"
-        >
-          <div className="grid gap-4 md:grid-cols-2">
-            <div className="space-y-1.5">
-              <label
-                htmlFor="edit-channel-title"
-                className="block text-xs font-medium text-arena-fg-secondary"
-              >
-                Channel Title
-              </label>
-              <input
-                id="edit-channel-title"
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                className="w-full rounded-[3px] border border-arena-border bg-arena-bg px-3 py-2 text-sm text-arena-fg focus:border-arena-focus focus:outline-none"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <span className="block text-xs font-medium text-arena-fg-secondary">
-                Visibility
-              </span>
-              <div className="grid grid-cols-3 gap-2">
-                {(["open", "closed", "private"] as const).map((vis) => {
-                  const active = visibility === vis;
-                  const visClass =
-                    vis === "open"
-                      ? "arena-channel-open"
-                      : vis === "closed"
-                        ? "arena-channel-closed"
-                        : "arena-channel-private";
-                  return (
-                    <button
-                      key={vis}
-                      type="button"
-                      onClick={() => setVisibility(vis)}
-                      className={cn(
-                        "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[3px] border px-2.5 py-2 text-xs font-medium capitalize transition-colors",
-                        active
-                          ? visClass
-                          : "border-arena-border bg-arena-bg text-arena-fg-muted hover:text-arena-fg"
-                      )}
-                    >
-                      <ArenaIcon name={VISIBILITY_ICON[vis]} size={12} />
-                      <span>{vis}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <label
-              htmlFor="edit-channel-desc"
-              className="block text-xs font-medium text-arena-fg-secondary"
-            >
-              Description (Markdown)
-            </label>
-            <textarea
-              id="edit-channel-desc"
-              rows={3}
-              value={descriptionMd}
-              onChange={(e) => setDescriptionMd(e.target.value)}
-              className="w-full rounded-[3px] border border-arena-border bg-arena-bg px-3 py-2 text-sm text-arena-fg focus:border-arena-focus focus:outline-none"
-            />
-          </div>
-
-          <div className="grid gap-4 border-t border-arena-border pt-4 md:grid-cols-2">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="block text-xs font-medium text-arena-fg-secondary">
-                  Are.na Sync Mode
-                </span>
-                <Link
-                  href="/bridge?tab=sync"
-                  className="text-[11px] text-arena-fg-muted hover:text-arena-fg hover:underline"
-                >
-                  Are.na Hub
-                </Link>
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                {(
-                  [
-                    { value: "none", label: "Local Only" },
-                    { value: "pull_mirror", label: "Pull Mirror" },
-                    { value: "bidirectional", label: "Bidirectional" },
-                  ] as const
-                ).map((mode) => {
-                  const active = bridgeSyncMode === mode.value;
-                  return (
-                    <button
-                      key={mode.value}
-                      type="button"
-                      onClick={() => setBridgeSyncMode(mode.value)}
-                      className={cn(
-                        "cursor-pointer rounded-[3px] border px-2 py-2 text-xs font-medium transition-colors",
-                        active
-                          ? "border-arena-fg bg-arena-fg text-arena-bg"
-                          : "border-arena-border bg-arena-bg text-arena-fg-muted hover:text-arena-fg"
-                      )}
-                    >
-                      {mode.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="flex items-end">
-              <label className="flex w-full cursor-pointer items-start justify-between gap-3 rounded-[3px] border border-arena-border bg-arena-bg px-3 py-2.5">
-                <div>
-                  <span className="block text-xs font-medium text-arena-fg">
-                    Shield from Auto-Prune
-                  </span>
-                  <span className="mt-0.5 block text-[11px] text-arena-fg-muted">
-                    Exclude all blocks in this channel from online Are.na
-                    block-space pruning.
-                  </span>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={protectFromPrune}
-                  onChange={(e) => setProtectFromPrune(e.target.checked)}
-                  className="mt-0.5 h-3.5 w-3.5 accent-black"
-                />
-              </label>
-            </div>
-          </div>
-
-          {error && (
-            <p role="alert" className="text-xs text-arena-private-fg">
-              {error}
-            </p>
-          )}
-
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-arena-border pt-4">
-            <div>
-              {!confirmDelete ? (
-                <button
-                  type="button"
-                  onClick={() => setConfirmDelete(true)}
-                  className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-arena-private-border bg-arena-private-bg px-3 py-1.5 text-xs font-medium text-arena-private-fg transition-opacity hover:opacity-90"
-                >
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Delete channel</span>
-                </button>
-              ) : (
-                <div className="flex items-center gap-2">
-                  <span className="text-xs text-arena-private-fg">
-                    Blocks stay intact. Confirm delete?
-                  </span>
-                  <button
-                    type="button"
-                    disabled={deleting}
-                    onClick={handleDelete}
-                    className="cursor-pointer whitespace-nowrap rounded-[3px] border border-arena-private-fg bg-arena-private-fg px-3 py-1 text-xs font-medium text-arena-bg"
-                  >
-                    {deleting ? "Deleting..." : "Confirm"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDelete(false)}
-                    className="cursor-pointer whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1 text-xs text-arena-fg-muted"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2">
+      {/* Portaled Channel Edit / Manage Modal */}
+      {isOwnChannel ? (
+        <EditToggleModal
+          open={modalOpen}
+          onClose={() => setModalOpen(false)}
+          title="Edit Channel"
+          subtitle={`@${channel.ownerUsername} / ${channel.title}`}
+          icon={<Pencil className="h-3.5 w-3.5" />}
+          layer="workspace"
+          size="lg"
+          error={error}
+          initialFocusRef={titleInputRef}
+          sections={ownerSections}
+          dangerZone={{
+            title: "Delete channel",
+            description:
+              "Deletes this channel permanently. Blocks stay intact in your archive and any other connected channels.",
+            actionLabel: "Delete channel",
+            confirmLabel: "Confirm delete",
+            busyLabel: "Deleting…",
+            busy: deleting,
+            onConfirm: handleDelete,
+          }}
+          footer={
+            <div className="flex flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setEditing(false)}
-                className="cursor-pointer whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3.5 py-1.5 text-xs font-medium text-arena-fg-secondary"
+                onClick={() => setModalOpen(false)}
+                className="inline-flex min-h-[34px] max-[520px]:min-h-[44px] max-[520px]:flex-1 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
               >
                 Cancel
               </button>
               <button
-                type="submit"
+                type="button"
                 disabled={saving}
-                className="cursor-pointer whitespace-nowrap rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-1.5 text-xs font-medium text-arena-bg disabled:opacity-60"
+                onClick={() => void handleSave()}
+                className="inline-flex min-h-[34px] max-[520px]:min-h-[44px] max-[520px]:flex-1 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:opacity-60"
               >
-                {saving ? "Saving..." : "Save changes"}
+                {saving ? "Saving…" : "Save changes"}
               </button>
             </div>
-          </div>
-        </form>
+          }
+        />
+      ) : (
+        <EditToggleModal
+          open={modalOpen}
+          onClose={() => setModalOpen(false)}
+          title="Manage Channel"
+          subtitle={`@${channel.ownerUsername} / ${channel.title}`}
+          icon={<SlidersHorizontal className="h-3.5 w-3.5" />}
+          layer="workspace"
+          size="md"
+          error={error}
+          sections={[exportSection]}
+          dangerZone={
+            canRemoveLocalMirror
+              ? {
+                  title: "Remove local mirror",
+                  description:
+                    "Deletes this mirrored channel and unreferenced disk media from your local server only. Never deletes anything on Are.na, and preserves any blocks you collected into your own channels.",
+                  actionLabel: "Remove local mirror",
+                  confirmLabel: "Confirm removal",
+                  busyLabel: "Removing…",
+                  busy: removingMirror,
+                  onConfirm: handleRemoveLocalMirror,
+                }
+              : undefined
+          }
+        />
       )}
     </section>
   );

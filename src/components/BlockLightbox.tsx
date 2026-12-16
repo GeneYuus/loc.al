@@ -19,7 +19,6 @@ import {
   ExternalLink,
   FileText,
   Link2,
-  MoreHorizontal,
   Pencil,
   Plus,
   RotateCcw,
@@ -31,6 +30,10 @@ import {
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { ConnectPopover } from "@/components/ConnectPopover";
+import {
+  EditToggleModal,
+  type EditToggleModalSection,
+} from "@/components/EditToggleModal";
 import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
 import { MarkdownProse } from "@/components/MarkdownProse";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
@@ -47,6 +50,7 @@ import {
   lightboxSlideVariants,
 } from "@/lib/motion";
 import { buildCanonicalBlockId } from "@/lib/pagination";
+import { invalidateRouteCache, safeReadJson } from "@/lib/route-cache";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   BlockDetail,
@@ -290,20 +294,19 @@ export function BlockLightbox({
   const [sourceUrl, setSourceUrl] = useState(
     initialResolved.detail?.sourceUrl ?? ""
   );
-  const [editingMeta, setEditingMeta] = useState(false);
+  const [editModalOpen, setEditModalOpen] = useState(false);
   const [savingMeta, setSavingMeta] = useState(false);
+  const [deletingBlock, setDeletingBlock] = useState(false);
   const [metaSavedNotice, setMetaSavedNotice] = useState(false);
+  const editTitleInputRef = useRef<HTMLInputElement>(null);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const [connectOpen, setConnectOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<"connections" | "comments">(
     "connections"
   );
-  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const moreMenuRef = useRef<HTMLDivElement>(null);
   const [commentBody, setCommentBody] = useState("");
   const [postingComment, setPostingComment] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
 
   // Ephemeral discovery connect state
   const [discChannels, setDiscChannels] = useState<ChannelSummary[]>([]);
@@ -314,7 +317,6 @@ export function BlockLightbox({
   const [discConnectErr, setDiscConnectErr] = useState<string | null>(null);
 
   const bridgeWriteEnabled = arenaConnection?.scope === "write";
-  const [pushOpen, setPushOpen] = useState(false);
   const [pushTargetChannel, setPushTargetChannel] = useState("");
   const [pushSubmitting, setPushSubmitting] = useState(false);
   const [pushError, setPushError] = useState<string | null>(null);
@@ -337,49 +339,72 @@ export function BlockLightbox({
   );
   const [isResizing, setIsResizing] = useState(false);
   const draggingPointerIdRef = useRef<number | null>(null);
-
-  const computeDraggedWidth = useCallback((clientX: number) => {
-    const rightEdge =
-      layoutRef.current?.getBoundingClientRect().right ?? window.innerWidth;
-    return clampSidebarWidth(rightEdge - clientX);
-  }, []);
+  const layoutRightEdgeRef = useRef<number>(0);
+  const dragRafIdRef = useRef<number | null>(null);
+  const pendingDragWidthRef = useRef<number>(DEFAULT_SIDEBAR_WIDTH);
 
   const handleDividerPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (!isWide || e.button !== 0) return;
       e.preventDefault();
       draggingPointerIdRef.current = e.pointerId;
+      layoutRightEdgeRef.current =
+        layoutRef.current?.getBoundingClientRect().right ?? window.innerWidth;
+      const nextWidth = clampSidebarWidth(
+        layoutRightEdgeRef.current - e.clientX
+      );
+      pendingDragWidthRef.current = nextWidth;
+      layoutRef.current?.style.setProperty("--sidebar-width", `${nextWidth}px`);
       e.currentTarget.setPointerCapture(e.pointerId);
       setIsResizing(true);
       document.body.style.userSelect = "none";
       document.body.style.cursor = "ew-resize";
-      writeSidebarWidth(computeDraggedWidth(e.clientX), false);
     },
-    [computeDraggedWidth, isWide]
+    [isWide]
   );
 
   const handleDividerPointerMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (draggingPointerIdRef.current !== e.pointerId) return;
       e.preventDefault();
-      writeSidebarWidth(computeDraggedWidth(e.clientX), false);
+      pendingDragWidthRef.current = clampSidebarWidth(
+        layoutRightEdgeRef.current - e.clientX
+      );
+      if (dragRafIdRef.current === null) {
+        dragRafIdRef.current = window.requestAnimationFrame(() => {
+          dragRafIdRef.current = null;
+          layoutRef.current?.style.setProperty(
+            "--sidebar-width",
+            `${pendingDragWidthRef.current}px`
+          );
+        });
+      }
     },
-    [computeDraggedWidth]
+    []
   );
 
   const handleDividerPointerUp = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (draggingPointerIdRef.current !== e.pointerId) return;
       draggingPointerIdRef.current = null;
+      if (dragRafIdRef.current !== null) {
+        window.cancelAnimationFrame(dragRafIdRef.current);
+        dragRafIdRef.current = null;
+      }
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
+      const finalWidth = clampSidebarWidth(
+        layoutRightEdgeRef.current - e.clientX
+      );
+      pendingDragWidthRef.current = finalWidth;
+      layoutRef.current?.style.setProperty("--sidebar-width", `${finalWidth}px`);
       setIsResizing(false);
       document.body.style.userSelect = "";
       document.body.style.cursor = "";
-      writeSidebarWidth(computeDraggedWidth(e.clientX), true);
+      writeSidebarWidth(finalWidth, true);
     },
-    [computeDraggedWidth]
+    []
   );
 
   const handleDividerKeyDown = useCallback(
@@ -407,6 +432,10 @@ export function BlockLightbox({
 
   useEffect(() => {
     return () => {
+      if (dragRafIdRef.current !== null) {
+        window.cancelAnimationFrame(dragRafIdRef.current);
+        dragRafIdRef.current = null;
+      }
       if (draggingPointerIdRef.current !== null) {
         draggingPointerIdRef.current = null;
         document.body.style.userSelect = "";
@@ -448,32 +477,14 @@ export function BlockLightbox({
     setAltText(nextResolved.detail?.altText ?? "");
     setSourceUrl(nextResolved.detail?.sourceUrl ?? "");
     setConnectOpen(false);
-    setMoreMenuOpen(false);
+    setEditModalOpen(false);
     setActiveTab("connections");
-    setConfirmDelete(false);
-    setEditingMeta(false);
-    setPushOpen(false);
     setCopiedLink(false);
     setDiscConnectMsg(null);
     setDiscConnectErr(null);
     setDiscSelectedIds([]);
     setDiscQuery("");
   }
-
-  // Close overflow menu on outside click
-  useEffect(() => {
-    if (!moreMenuOpen) return;
-    const handleOutsideClick = (event: MouseEvent) => {
-      if (
-        moreMenuRef.current &&
-        !moreMenuRef.current.contains(event.target as Node)
-      ) {
-        setMoreMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleOutsideClick);
-    return () => document.removeEventListener("mousedown", handleOutsideClick);
-  }, [moreMenuOpen]);
 
   useEffect(() => {
     if (!isEphemeralDiscovery || !connectOpen) return;
@@ -491,34 +502,85 @@ export function BlockLightbox({
     };
   }, [isEphemeralDiscovery, connectOpen]);
 
+  const pushJobId = pushJob?.jobId ?? null;
+  const isPushActive =
+    pushJob?.state === "waiting" ||
+    pushJob?.state === "active" ||
+    pushJob?.state === "delayed";
+
   useEffect(() => {
-    if (
-      !pushJob ||
-      (pushJob.state !== "waiting" &&
-        pushJob.state !== "active" &&
-        pushJob.state !== "delayed")
-    ) {
+    if (!pushJobId || !isPushActive) {
       return;
     }
 
-    const timer = window.setInterval(() => {
-      fetch(`/api/bridge/sync?jobId=${encodeURIComponent(pushJob.jobId)}`, {
-        cache: "no-store",
-      })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data: { job?: BridgeJobStatus } | null) => {
-          if (!data?.job) return;
+    let cancelled = false;
+    let timerId: number | null = null;
+    let activeController: AbortController | null = null;
+
+    const scheduleNext = () => {
+      if (cancelled || document.hidden) return;
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        void pollOnce();
+      }, 2000);
+    };
+
+    const pollOnce = async () => {
+      if (cancelled || document.hidden) return;
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+      try {
+        const res = await fetch(
+          `/api/bridge/sync?jobId=${encodeURIComponent(pushJobId)}`,
+          { cache: "no-store", signal: controller.signal }
+        );
+        if (cancelled) return;
+        const data = res.ok
+          ? await safeReadJson<{ job?: BridgeJobStatus }>(res)
+          : null;
+        if (cancelled) return;
+        if (data?.job) {
           setPushJob(data.job);
           if (data.job.state === "completed") {
             loadBlock();
             onBlockChanged?.();
+            return;
           }
-        })
-        .catch(() => undefined);
-    }, 2000);
+          if (data.job.state === "failed") {
+            return;
+          }
+        }
+      } catch {
+        // Ignore abort / transient poll errors
+      }
+      scheduleNext();
+    };
 
-    return () => window.clearInterval(timer);
-  }, [pushJob, loadBlock, onBlockChanged]);
+    const handleVisibilityChange = () => {
+      if (cancelled) return;
+      if (document.hidden) {
+        if (timerId !== null) {
+          window.clearTimeout(timerId);
+          timerId = null;
+        }
+      } else if (timerId === null) {
+        void pollOnce();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    scheduleNext();
+
+    return () => {
+      cancelled = true;
+      activeController?.abort();
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [pushJobId, isPushActive, loadBlock, onBlockChanged]);
 
   useEffect(() => {
     if (isEphemeralDiscovery || !blockId) return;
@@ -568,15 +630,14 @@ export function BlockLightbox({
   useEffect(() => {
     if (mode !== "modal") return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (editModalOpen) return;
       const target = e.target as HTMLElement | null;
       const isTyping =
         target?.tagName === "INPUT" ||
         target?.tagName === "TEXTAREA" ||
         target?.isContentEditable;
       if (e.key === "Escape") {
-        if (moreMenuOpen) {
-          setMoreMenuOpen(false);
-        } else if (connectOpen) {
+        if (connectOpen) {
           setConnectOpen(false);
         } else {
           onClose?.();
@@ -591,7 +652,7 @@ export function BlockLightbox({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     mode,
-    moreMenuOpen,
+    editModalOpen,
     connectOpen,
     onClose,
     onNext,
@@ -600,8 +661,8 @@ export function BlockLightbox({
     handleStepNext,
   ]);
 
-  const handleSaveMeta = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveMeta = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (!block) return;
     if (!authenticated) {
       promptSignIn("edit block metadata");
@@ -630,15 +691,19 @@ export function BlockLightbox({
         promptSignIn("edit block metadata");
         return;
       }
-      const data = (await res.json()) as { block?: BlockDetail; error?: string };
+      const data = await safeReadJson<{ block?: BlockDetail; error?: string }>(res);
       if (!res.ok || !data.block) {
         setError(data.error ?? "Failed to save changes.");
         return;
       }
       setBlock(data.block);
-      setEditingMeta(false);
+      setEditModalOpen(false);
       setMetaSavedNotice(true);
       window.setTimeout(() => setMetaSavedNotice(false), 1800);
+      invalidateRouteCache("/api/channels");
+      invalidateRouteCache("/api/feed");
+      invalidateRouteCache("/api/blocks");
+      invalidateRouteCache("/api/users");
       onBlockChanged?.();
     } catch {
       setError("Network error while saving block.");
@@ -670,9 +735,15 @@ export function BlockLightbox({
       }
       if (res.ok) {
         setCommentBody("");
+        invalidateRouteCache("/api/channels");
+        invalidateRouteCache("/api/feed");
+        invalidateRouteCache("/api/blocks");
+        invalidateRouteCache("/api/users");
         await loadBlock();
         onBlockChanged?.();
       }
+    } catch {
+      setError("Network error while posting comment.");
     } finally {
       setPostingComment(false);
     }
@@ -683,17 +754,25 @@ export function BlockLightbox({
       promptSignIn("delete a comment");
       return;
     }
-    const res = await fetch(
-      `/api/comments?id=${encodeURIComponent(commentId)}`,
-      { method: "DELETE" }
-    );
-    if (res.status === 401) {
-      promptSignIn("delete a comment");
-      return;
-    }
-    if (res.ok) {
-      await loadBlock();
-      onBlockChanged?.();
+    try {
+      const res = await fetch(
+        `/api/comments?id=${encodeURIComponent(commentId)}`,
+        { method: "DELETE" }
+      );
+      if (res.status === 401) {
+        promptSignIn("delete a comment");
+        return;
+      }
+      if (res.ok) {
+        invalidateRouteCache("/api/channels");
+        invalidateRouteCache("/api/feed");
+        invalidateRouteCache("/api/blocks");
+        invalidateRouteCache("/api/users");
+        await loadBlock();
+        onBlockChanged?.();
+      }
+    } catch {
+      setError("Network error while deleting comment.");
     }
   };
 
@@ -703,19 +782,27 @@ export function BlockLightbox({
       promptSignIn("disconnect this block from a channel");
       return;
     }
-    const res = await fetch(
-      `/api/connections?channelId=${encodeURIComponent(
-        channelId
-      )}&blockId=${encodeURIComponent(block.id)}`,
-      { method: "DELETE" }
-    );
-    if (res.status === 401) {
-      promptSignIn("disconnect this block from a channel");
-      return;
-    }
-    if (res.ok) {
-      await loadBlock();
-      onBlockChanged?.();
+    try {
+      const res = await fetch(
+        `/api/connections?channelId=${encodeURIComponent(
+          channelId
+        )}&blockId=${encodeURIComponent(block.id)}`,
+        { method: "DELETE" }
+      );
+      if (res.status === 401) {
+        promptSignIn("disconnect this block from a channel");
+        return;
+      }
+      if (res.ok) {
+        invalidateRouteCache("/api/channels");
+        invalidateRouteCache("/api/feed");
+        invalidateRouteCache("/api/blocks");
+        invalidateRouteCache("/api/users");
+        await loadBlock();
+        onBlockChanged?.();
+      }
+    } catch {
+      setError("Network error while disconnecting block.");
     }
   };
 
@@ -725,16 +812,32 @@ export function BlockLightbox({
       promptSignIn("delete this block");
       return;
     }
-    const res = await fetch(`/api/blocks/${encodeURIComponent(block.id)}`, {
-      method: "DELETE",
-    });
-    if (res.status === 401) {
-      promptSignIn("delete this block");
-      return;
-    }
-    if (res.ok) {
-      onBlockDeleted?.(block.id);
-      onClose?.();
+    setDeletingBlock(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/blocks/${encodeURIComponent(block.id)}`, {
+        method: "DELETE",
+      });
+      if (res.status === 401) {
+        promptSignIn("delete this block");
+        return;
+      }
+      if (res.ok) {
+        setEditModalOpen(false);
+        invalidateRouteCache("/api/channels");
+        invalidateRouteCache("/api/feed");
+        invalidateRouteCache("/api/blocks");
+        invalidateRouteCache("/api/users");
+        onBlockDeleted?.(block.id);
+        onClose?.();
+      } else {
+        const payload = await safeReadJson<{ error?: string }>(res);
+        setError(payload.error ?? "Failed to delete block.");
+      }
+    } catch {
+      setError("Network error while deleting block.");
+    } finally {
+      setDeletingBlock(false);
     }
   };
 
@@ -1036,6 +1139,11 @@ export function BlockLightbox({
       bridgeWriteEnabled &&
       (block.canPushToArena ?? block.type !== "Channel")
   );
+  const canOpenEditModal = Boolean(
+    !isEphemeralDiscovery &&
+      block &&
+      (canEditBlock || canShieldBlock || canPushBlock || canDeleteBlock)
+  );
   const isExternalArenaBlock = Boolean(
     !isEphemeralDiscovery && block?.ownership === "external_arena"
   );
@@ -1067,6 +1175,7 @@ export function BlockLightbox({
   const innerLayout = (
     <div
       ref={layoutRef}
+      style={{ "--sidebar-width": `${sidebarWidth}px` } as React.CSSProperties}
       className={cn(
         "relative w-full max-w-full min-w-0 overflow-x-hidden bg-arena-bg max-[520px]:block min-[521px]:flex min-[521px]:flex-row",
         mode === "modal"
@@ -1288,7 +1397,7 @@ export function BlockLightbox({
             {/* NESTED CHANNEL */}
             {displayType === "Channel" && block?.linkedChannel && (
               <Link
-                href={`/${block.linkedChannel.ownerUsername}/${block.linkedChannel.slug}`}
+                href={`/${encodeURIComponent(block.linkedChannel.ownerUsername)}/${encodeURIComponent(block.linkedChannel.slug)}`}
                 onClick={() => onClose?.()}
                 className={cn(
                   "mx-4 flex aspect-square w-full max-w-xs flex-col justify-between rounded-[var(--arena-radius-1)] border p-8 transition-opacity hover:opacity-85",
@@ -1365,7 +1474,10 @@ export function BlockLightbox({
       <aside
         style={
           isWide
-            ? { width: `min(${sidebarWidth}px, calc(100% - 160px))` }
+            ? {
+                width:
+                  "min(var(--sidebar-width, 380px), calc(100% - 160px))",
+              }
             : undefined
         }
         className="flex w-full max-w-full min-w-0 box-border shrink-0 flex-col overflow-x-hidden bg-arena-bg min-[521px]:h-full min-[521px]:overflow-y-auto"
@@ -1413,11 +1525,9 @@ export function BlockLightbox({
           <div className="flex w-full max-w-full min-w-0 flex-1 flex-col">
             {/* Section 1: Title, Description & Structured Metadata Table */}
             <div className="w-full max-w-full min-w-0 box-border space-y-2.5 px-4 pt-4 pb-3 min-[521px]:px-5 min-[521px]:pt-2.5">
-              {!editingMeta || isEphemeralDiscovery ? (
-                <>
-                  <h2 className="arena-wrap-anywhere min-w-0 text-[1.15rem] leading-[1.35] font-bold text-arena-fg">
-                    {displayTitle || `Untitled ${displayType}`}
-                  </h2>
+              <h2 className="arena-wrap-anywhere min-w-0 text-[1.15rem] leading-[1.35] font-bold text-arena-fg">
+                {displayTitle || `Untitled ${displayType}`}
+              </h2>
 
                   {displayDescription ? (
                     <div className="arena-wrap-anywhere min-w-0 text-[0.9rem] leading-[1.45] text-arena-fg-secondary">
@@ -1635,269 +1745,48 @@ export function BlockLightbox({
                       on Are.na · Read-only source
                     </p>
                   )}
-
-                  {block?.syncState === "archived_local_only" && canEditBlock && (
-                    <div className="flex flex-wrap items-center gap-3 pt-1 text-xs">
-                      {block.connections[0] && (
-                        <button
-                          type="button"
-                          disabled={restoreBusy}
-                          onClick={() =>
-                            void handleRestoreArchived(
-                              block.connections[0].connectionId
-                            )
-                          }
-                          className="inline-flex cursor-pointer items-center gap-1 text-arena-fg underline underline-offset-2 hover:opacity-75 disabled:opacity-50"
-                        >
-                          <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                          <span>{restoreBusy ? "Restoring..." : "Restore to Are.na"}</span>
-                        </button>
-                      )}
-                      {restoreMessage && (
-                        <span className="text-arena-open-fg">{restoreMessage}</span>
-                      )}
-                      {restoreError && (
-                        <span className="text-arena-private-fg">{restoreError}</span>
-                      )}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <form onSubmit={handleSaveMeta} className="space-y-3">
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="lightbox-title"
-                      className="block text-xs text-arena-fg-muted"
-                    >
-                      Title
-                    </label>
-                    <input
-                      id="lightbox-title"
-                      type="text"
-                      value={title}
-                      onChange={(e) => setTitle(e.target.value)}
-                      className="w-full min-w-0 box-border rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-sm text-arena-fg focus:border-arena-focus focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="lightbox-desc"
-                      className="block text-xs text-arena-fg-muted"
-                    >
-                      Description
-                    </label>
-                    <textarea
-                      id="lightbox-desc"
-                      rows={3}
-                      value={descriptionMd}
-                      onChange={(e) => setDescriptionMd(e.target.value)}
-                      className="w-full min-w-0 box-border rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg focus:border-arena-focus focus:outline-none"
-                    />
-                  </div>
-
-                  {block?.type === "Text" && (
-                    <div className="space-y-1">
-                      <label
-                        htmlFor="lightbox-content"
-                        className="block text-xs text-arena-fg-muted"
-                      >
-                        Body (Markdown)
-                      </label>
-                      <textarea
-                        id="lightbox-content"
-                        rows={5}
-                        value={contentMd}
-                        onChange={(e) => setContentMd(e.target.value)}
-                        className="arena-mono-axis w-full min-w-0 box-border rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg focus:border-arena-focus focus:outline-none"
-                      />
-                    </div>
-                  )}
-
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="lightbox-alt"
-                      className="block text-xs text-arena-fg-muted"
-                    >
-                      Alt text
-                    </label>
-                    <input
-                      id="lightbox-alt"
-                      type="text"
-                      value={altText}
-                      onChange={(e) => setAltText(e.target.value)}
-                      className="w-full min-w-0 box-border rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg focus:border-arena-focus focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="lightbox-source-url"
-                      className="block text-xs text-arena-fg-muted"
-                    >
-                      Source URL
-                    </label>
-                    <input
-                      id="lightbox-source-url"
-                      type="url"
-                      value={sourceUrl}
-                      onChange={(e) => setSourceUrl(e.target.value)}
-                      placeholder="https://..."
-                      className="w-full min-w-0 box-border rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg focus:border-arena-focus focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="flex items-center justify-end gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => setEditingMeta(false)}
-                      className="cursor-pointer px-2.5 py-1 text-xs text-arena-fg-muted hover:text-arena-fg"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={savingMeta}
-                      className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3 py-1 text-xs font-medium text-arena-bg disabled:opacity-50"
-                    >
-                      {savingMeta ? "Saving..." : "Save"}
-                    </button>
-                  </div>
-                </form>
-              )}
             </div>
 
-            {/* Section 2: Bordered Are.na Action Box ([ Connect → ] + [ ··· ]) */}
+            {/* Section 2: Bordered Are.na Action Box ([ Connect → ] + [ Edit ]) */}
             <div className="relative w-full max-w-full min-w-0 box-border px-4 py-2.5 min-[521px]:px-5">
-              <div className="flex w-full min-w-0 box-border items-center gap-3 rounded-[var(--arena-radius-1)] border border-arena-border px-3 py-2.5">
+              <div className="flex w-full min-w-0 box-border items-center justify-between gap-2.5 rounded-[var(--arena-radius-1)] border border-arena-border px-3 py-2.5">
                 <button
                   type="button"
                   onClick={() => {
-                    setMoreMenuOpen(false);
                     setConnectOpen((prev) => !prev);
                   }}
                   className="inline-flex h-[34px] cursor-pointer items-center gap-2 rounded-[var(--arena-radius-1)] border border-transparent bg-arena-surface px-4 text-[0.875rem] font-bold text-arena-fg transition-colors hover:border-arena-border-strong max-[520px]:h-[40px]"
                 >
-                  <span>{isEphemeralDiscovery ? "Connect" : "Connect"}</span>
+                  <span>Connect</span>
                   <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 </button>
 
-                {!isEphemeralDiscovery && block && (
-                  <div ref={moreMenuRef} className="relative">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setConnectOpen(false);
-                        setMoreMenuOpen((prev) => !prev);
-                      }}
-                      aria-label="Block actions"
-                      aria-expanded={moreMenuOpen}
-                      aria-haspopup="menu"
-                      className="inline-flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] text-arena-fg-muted transition-colors hover:bg-arena-surface hover:text-arena-fg max-[520px]:h-[40px] max-[520px]:w-[40px]"
-                    >
-                      <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
-                    </button>
-
-                    {moreMenuOpen && (
-                      <LiquidGlassSurface
-                        variant="popover"
-                        role="menu"
-                        aria-label="Block actions"
-                        className="arena-liquid-glass-subtle absolute top-full left-0 z-[50] mt-1.5 w-48 min-w-[176px] overflow-hidden rounded-xl py-1"
-                      >
-                        {canEditBlock && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setMoreMenuOpen(false);
-                              if (!authenticated) {
-                                promptSignIn("edit block metadata");
-                                return;
-                              }
-                              setEditingMeta(true);
-                            }}
-                            className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-2 text-left text-xs text-arena-fg transition-colors hover:bg-arena-surface"
-                          >
-                            <Pencil className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
-                            <span>Edit details</span>
-                          </button>
-                        )}
-
-                        <Link
-                          role="menuitem"
-                          href={`/block/${block.id}`}
-                          onClick={() => {
-                            setMoreMenuOpen(false);
-                            onClose?.();
-                          }}
-                          className="flex w-full items-center gap-2.5 px-3 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
-                        >
-                          <Link2 className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
-                          <span>Permalink</span>
-                        </Link>
-
-                        {canShieldBlock && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            disabled={shieldBusy}
-                            onClick={() => {
-                              setMoreMenuOpen(false);
-                              void handleToggleShield(!block.protectFromPrune);
-                            }}
-                            className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-2 text-left text-xs text-arena-fg transition-colors hover:bg-arena-surface disabled:opacity-50"
-                          >
-                            <Shield className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
-                            <span>
-                              {block.protectFromPrune
-                                ? "Remove prune shield"
-                                : "Shield from auto-prune"}
-                            </span>
-                          </button>
-                        )}
-
-                        {canPushBlock && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setMoreMenuOpen(false);
-                              setPushOpen((prev) => !prev);
-                              setPushError(null);
-                            }}
-                            className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-2 text-left text-xs text-arena-fg transition-colors hover:bg-arena-surface"
-                          >
-                            <Upload className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
-                            <span>Push to Are.na</span>
-                          </button>
-                        )}
-
-                        {canDeleteBlock && (
-                          <>
-                            <div className="my-1 border-t border-arena-border" />
-
-                            <button
-                              type="button"
-                              role="menuitem"
-                              onClick={() => {
-                                setMoreMenuOpen(false);
-                                if (!authenticated) {
-                                  promptSignIn("delete this block");
-                                  return;
-                                }
-                                setConfirmDelete(true);
-                              }}
-                              className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-2 text-left text-xs text-arena-private-fg transition-colors hover:bg-arena-surface"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>Delete block</span>
-                            </button>
-                          </>
-                        )}
-                      </LiquidGlassSurface>
-                    )}
-                  </div>
+                {canOpenEditModal && block && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConnectOpen(false);
+                      if (!authenticated) {
+                        promptSignIn("edit block settings");
+                        return;
+                      }
+                      setTitle(block.title ?? "");
+                      setDescriptionMd(block.descriptionMd ?? "");
+                      setContentMd(block.contentMd ?? "");
+                      setAltText(block.altText ?? "");
+                      setSourceUrl(block.sourceUrl ?? "");
+                      setError(null);
+                      setPushError(null);
+                      setRestoreError(null);
+                      setEditModalOpen(true);
+                    }}
+                    aria-haspopup="dialog"
+                    aria-expanded={editModalOpen}
+                    className="inline-flex h-[34px] cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg max-[520px]:h-[40px]"
+                  >
+                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Edit</span>
+                  </button>
                 )}
               </div>
 
@@ -1906,69 +1795,6 @@ export function BlockLightbox({
               )}
               {discConnectErr && (
                 <p className="mt-2 text-xs text-arena-private-fg">{discConnectErr}</p>
-              )}
-
-              {/* Inline Delete Confirmation (triggered from ··· menu) */}
-              {!isEphemeralDiscovery && block && confirmDelete && (
-                <div className="mt-2.5 flex items-center justify-between gap-2 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-3 py-2 text-xs">
-                  <span className="text-arena-private-fg">Delete permanently?</span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDelete(false)}
-                      className="cursor-pointer text-arena-fg-muted hover:text-arena-fg"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleDeleteBlock()}
-                      className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-private-fg bg-arena-private-fg px-2.5 py-0.5 text-xs font-medium text-arena-bg"
-                    >
-                      Delete
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Inline Push-to-Are.na drawer (triggered from ··· menu) */}
-              {!isEphemeralDiscovery && block && pushOpen && (
-                <div className="mt-2.5 rounded-[var(--arena-radius-1)] border border-arena-border p-3">
-                  <form onSubmit={handlePushToArena} className="space-y-2">
-                    <input
-                      type="text"
-                      value={pushTargetChannel}
-                      onChange={(e) => setPushTargetChannel(e.target.value)}
-                      placeholder="Are.na channel URL, slug, or ID..."
-                      aria-label="Target Are.na channel"
-                      className="w-full min-w-0 box-border rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
-                    />
-                    <div className="flex items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setPushOpen(false)}
-                        className="cursor-pointer text-xs text-arena-fg-muted hover:text-arena-fg"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={pushSubmitting || !pushTargetChannel.trim()}
-                        className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3 py-1 text-xs font-medium text-arena-bg disabled:opacity-50"
-                      >
-                        {pushSubmitting ? "Queuing..." : "Push"}
-                      </button>
-                    </div>
-                  </form>
-                  {pushError && (
-                    <p className="mt-2 text-xs text-arena-private-fg">{pushError}</p>
-                  )}
-                  {pushJob && (
-                    <p className="mt-2 text-xs text-arena-fg-muted">
-                      Push job #{pushJob.jobId}: {pushJob.state}
-                    </p>
-                  )}
-                </div>
               )}
 
               {/* Local Block ConnectPopover anchored cleanly inside rail width */}
@@ -2157,7 +1983,7 @@ export function BlockLightbox({
                               )}
                             >
                               <Link
-                                href={`/${conn.ownerUsername}/${conn.slug}`}
+                                href={`/${encodeURIComponent(conn.ownerUsername)}/${encodeURIComponent(conn.slug)}`}
                                 onClick={() => onClose?.()}
                                 className="flex min-w-0 flex-1 items-center justify-between gap-3 hover:underline"
                               >
@@ -2290,51 +2116,313 @@ export function BlockLightbox({
     </div>
   );
 
+  const editModalSections: EditToggleModalSection[] = [];
+  if (block && canEditBlock) {
+    editModalSections.push({
+      id: "details",
+      label: "Details",
+      content: (
+        <div className="space-y-3">
+          <div className="space-y-1">
+            <label
+              htmlFor="lightbox-title"
+              className="block text-xs font-medium text-arena-fg-secondary"
+            >
+              Title
+            </label>
+            <input
+              ref={editTitleInputRef}
+              id="lightbox-title"
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              className="w-full min-h-[38px] max-[520px]:min-h-[44px] rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2 text-sm text-arena-fg focus:border-arena-focus focus:outline-none"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label
+              htmlFor="lightbox-desc"
+              className="block text-xs font-medium text-arena-fg-secondary"
+            >
+              Description
+            </label>
+            <textarea
+              id="lightbox-desc"
+              rows={3}
+              value={descriptionMd}
+              onChange={(e) => setDescriptionMd(e.target.value)}
+              className="w-full rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2 text-xs text-arena-fg focus:border-arena-focus focus:outline-none"
+            />
+          </div>
+
+          {block.type === "Text" && (
+            <div className="space-y-1">
+              <label
+                htmlFor="lightbox-content"
+                className="block text-xs font-medium text-arena-fg-secondary"
+              >
+                Body (Markdown)
+              </label>
+              <textarea
+                id="lightbox-content"
+                rows={5}
+                value={contentMd}
+                onChange={(e) => setContentMd(e.target.value)}
+                className="arena-mono-axis w-full rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2 text-xs text-arena-fg focus:border-arena-focus focus:outline-none"
+              />
+            </div>
+          )}
+
+          <div className="space-y-1">
+            <label
+              htmlFor="lightbox-alt"
+              className="block text-xs font-medium text-arena-fg-secondary"
+            >
+              Alt text
+            </label>
+            <input
+              id="lightbox-alt"
+              type="text"
+              value={altText}
+              onChange={(e) => setAltText(e.target.value)}
+              className="w-full min-h-[38px] max-[520px]:min-h-[44px] rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2 text-xs text-arena-fg focus:border-arena-focus focus:outline-none"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label
+              htmlFor="lightbox-source-url"
+              className="block text-xs font-medium text-arena-fg-secondary"
+            >
+              Source URL
+            </label>
+            <input
+              id="lightbox-source-url"
+              type="url"
+              value={sourceUrl}
+              onChange={(e) => setSourceUrl(e.target.value)}
+              placeholder="https://..."
+              className="w-full min-h-[38px] max-[520px]:min-h-[44px] rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2 text-xs text-arena-fg focus:border-arena-focus focus:outline-none"
+            />
+          </div>
+        </div>
+      ),
+    });
+  }
+
+  if (
+    block &&
+    (canShieldBlock ||
+      canPushBlock ||
+      (block.syncState === "archived_local_only" && canEditBlock))
+  ) {
+    editModalSections.push({
+      id: "sync-archive",
+      label: "Sync & Archive",
+      content: (
+        <div className="space-y-3">
+          {canShieldBlock && (
+            <label className="flex cursor-pointer items-start justify-between gap-3 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2.5">
+              <div className="min-w-0">
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-arena-fg">
+                  <Shield className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
+                  <span>Shield from Auto-Prune</span>
+                </span>
+                <span className="mt-0.5 block text-[11px] text-arena-fg-muted">
+                  Keep this block online on Are.na when automatic pruning runs.
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={Boolean(block.protectFromPrune)}
+                disabled={shieldBusy}
+                onChange={(e) => void handleToggleShield(e.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-black"
+              />
+            </label>
+          )}
+
+          {block.syncState === "archived_local_only" &&
+            canEditBlock &&
+            block.connections[0] && (
+              <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg p-3 space-y-2">
+                <p className="text-xs text-arena-fg-secondary">
+                  This block is archived locally after online pruning.
+                </p>
+                <button
+                  type="button"
+                  disabled={restoreBusy}
+                  onClick={() =>
+                    void handleRestoreArchived(block.connections[0].connectionId)
+                  }
+                  className="inline-flex min-h-[34px] max-[520px]:min-h-[44px] cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong disabled:opacity-50"
+                >
+                  <RotateCcw
+                    className={cn("h-3.5 w-3.5", restoreBusy && "animate-spin")}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {restoreBusy ? "Restoring…" : "Restore to Are.na"}
+                  </span>
+                </button>
+                {restoreMessage && (
+                  <p className="text-xs text-arena-open-fg">{restoreMessage}</p>
+                )}
+                {restoreError && (
+                  <p className="text-xs text-arena-private-fg">{restoreError}</p>
+                )}
+              </div>
+            )}
+
+          {canPushBlock && (
+            <form
+              onSubmit={handlePushToArena}
+              className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg p-3 space-y-2"
+            >
+              <label
+                htmlFor="lightbox-push-target"
+                className="flex items-center gap-1.5 text-xs font-medium text-arena-fg"
+              >
+                <Upload className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
+                <span>Push to Are.na</span>
+              </label>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  id="lightbox-push-target"
+                  type="text"
+                  value={pushTargetChannel}
+                  onChange={(e) => setPushTargetChannel(e.target.value)}
+                  placeholder="Are.na channel URL, slug, or ID…"
+                  className="min-w-0 flex-1 min-h-[36px] max-[520px]:min-h-[44px] rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface/40 px-2.5 py-1.5 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={pushSubmitting || !pushTargetChannel.trim()}
+                  className="inline-flex min-h-[36px] max-[520px]:min-h-[44px] shrink-0 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3 py-1.5 text-xs font-medium text-arena-bg disabled:opacity-50"
+                >
+                  {pushSubmitting ? "Queuing…" : "Push"}
+                </button>
+              </div>
+              {pushError && (
+                <p className="text-xs text-arena-private-fg">{pushError}</p>
+              )}
+              {pushJob && (
+                <p className="text-xs text-arena-fg-muted">
+                  Push job #{pushJob.jobId}: {pushJob.state}
+                </p>
+              )}
+            </form>
+          )}
+        </div>
+      ),
+    });
+  }
+
+  const blockEditModal =
+    canOpenEditModal && block ? (
+      <EditToggleModal
+        open={editModalOpen}
+        onClose={() => setEditModalOpen(false)}
+        title="Edit Block"
+        subtitle={displayTitle || `Untitled ${displayType}`}
+        icon={<Pencil className="h-3.5 w-3.5" />}
+        layer="nested"
+        size="md"
+        error={error}
+        initialFocusRef={canEditBlock ? editTitleInputRef : undefined}
+        sections={editModalSections}
+        dangerZone={
+          canDeleteBlock
+            ? {
+                title: "Delete block",
+                description:
+                  "Permanently deletes this block and disconnects it from all channels in loc.al.",
+                actionLabel: "Delete block",
+                confirmLabel: "Confirm delete",
+                busyLabel: "Deleting…",
+                busy: deletingBlock,
+                onConfirm: handleDeleteBlock,
+              }
+            : undefined
+        }
+        footer={
+          canEditBlock ? (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditModalOpen(false)}
+                className="inline-flex min-h-[34px] max-[520px]:min-h-[44px] max-[520px]:flex-1 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingMeta}
+                onClick={() => void handleSaveMeta()}
+                className="inline-flex min-h-[34px] max-[520px]:min-h-[44px] max-[520px]:flex-1 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:opacity-60"
+              >
+                {savingMeta ? "Saving…" : "Save changes"}
+              </button>
+            </div>
+          ) : undefined
+        }
+      />
+    ) : null;
+
   if (mode === "page") {
-    return innerLayout;
+    return (
+      <>
+        {innerLayout}
+        {blockEditModal}
+      </>
+    );
   }
 
   const activeSlideKey = blockId ?? discoveryItem?.id ?? "block";
 
   return (
-    <motion.div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Block inspector"
-      variants={backdropVariants}
-      initial="hidden"
-      animate="visible"
-      exit="exit"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) {
-          onClose?.();
-        }
-      }}
-      className="arena-scrim fixed inset-0 z-[70] h-full w-full max-w-full overflow-hidden p-0 min-[521px]:p-4 sm:p-5 lg:p-6"
-    >
-      <LiquidGlassSurface
-        ref={lightboxRef}
-        variant="modal"
-        variants={glassModalVariants}
+    <>
+      <motion.div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Block inspector"
+        variants={backdropVariants}
         initial="hidden"
         animate="visible"
         exit="exit"
-        className="arena-liquid-glass h-full w-full max-w-full min-w-0 overflow-hidden min-[521px]:rounded-2xl"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) {
+            onClose?.();
+          }
+        }}
+        className="arena-scrim fixed inset-0 z-[70] h-full w-full max-w-full overflow-hidden p-0 min-[521px]:p-4 sm:p-5 lg:p-6"
       >
-        <AnimatePresence mode="wait" initial={false} custom={slideDirection}>
-          <motion.div
-            key={activeSlideKey}
-            custom={slideDirection}
-            variants={lightboxSlideVariants}
-            initial="enter"
-            animate="center"
-            exit="exit"
-            className="h-full w-full"
-          >
-            {innerLayout}
-          </motion.div>
-        </AnimatePresence>
-      </LiquidGlassSurface>
-    </motion.div>
+        <LiquidGlassSurface
+          ref={lightboxRef}
+          variant="modal"
+          variants={glassModalVariants}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+          className="arena-liquid-glass h-full w-full max-w-full min-w-0 overflow-hidden min-[521px]:rounded-2xl"
+        >
+          <AnimatePresence mode="wait" initial={false} custom={slideDirection}>
+            <motion.div
+              key={activeSlideKey}
+              custom={slideDirection}
+              variants={lightboxSlideVariants}
+              initial="enter"
+              animate="center"
+              exit="exit"
+              className="h-full w-full"
+            >
+              {innerLayout}
+            </motion.div>
+          </AnimatePresence>
+        </LiquidGlassSurface>
+      </motion.div>
+      {blockEditModal}
+    </>
   );
 }

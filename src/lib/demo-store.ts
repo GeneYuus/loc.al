@@ -2442,9 +2442,10 @@ export async function getDemoProfile(
 ): Promise<ProfileResponse | null> {
   const store = await ensureDemoStoreLoaded();
   const allUsers = [store.user, ...(store.remoteUsers ?? [])];
-  const targetUser = username
+  const normalized = username ? username.trim().replace(/^@+/, "").toLowerCase() : "";
+  const targetUser = normalized
     ? allUsers.find(
-        (u) => u.username.toLowerCase() === username.trim().toLowerCase()
+        (u) => u.username.toLowerCase() === normalized
       ) ?? null
     : store.user;
 

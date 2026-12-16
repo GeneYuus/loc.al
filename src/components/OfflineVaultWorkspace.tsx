@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { motion } from "motion/react";
@@ -15,9 +15,11 @@ import {
   RotateCcw,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   X,
 } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
+import { EditToggleModal } from "@/components/EditToggleModal";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { useVaultOverlay } from "@/components/VaultOverlayProvider";
 import { toMediaUrl } from "@/lib/media-url";
@@ -25,9 +27,11 @@ import { IOS_SPRING_TAB } from "@/lib/motion";
 import {
   channelRouteKey,
   createRoutePrefetchHandlers,
+  fetchJsonRoute,
   fetchRouteSWR,
   getCachedRoute,
   invalidateRouteCache,
+  RouteFetchError,
 } from "@/lib/route-cache";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
@@ -77,11 +81,86 @@ function formatSyncModeLabel(mode: ChannelSummary["bridgeSyncMode"]): string {
   return "Local";
 }
 
+const OFFLINE_CHANNEL_BATCH_SIZE = 24;
+const OFFLINE_BLOCK_BATCH_SIZE = 36;
+const OFFLINE_PRUNED_BATCH_SIZE = 36;
+
+function InfiniteScrollSentinel({ onIntersect }: { onIntersect: () => void }) {
+  const nodeRef = useRef<HTMLDivElement | null>(null);
+  const onIntersectRef = useRef(onIntersect);
+
+  useEffect(() => {
+    onIntersectRef.current = onIntersect;
+  }, [onIntersect]);
+
+  useEffect(() => {
+    const node = nodeRef.current;
+    if (!node || typeof IntersectionObserver === "undefined") {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          onIntersectRef.current();
+        }
+      },
+      { rootMargin: "320px 0px" }
+    );
+    observer.observe(node);
+
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+
+  return <div ref={nodeRef} aria-hidden="true" className="h-4 w-full" />;
+}
+
+function useInfiniteScrollBatch(
+  totalCount: number,
+  batchSize: number,
+  resetKey: string,
+  enabled: boolean
+) {
+  const [batchState, setBatchState] = useState(() => ({
+    resetKey,
+    count: batchSize,
+  }));
+
+  const currentCount =
+    batchState.resetKey === resetKey ? batchState.count : batchSize;
+  const effectiveCount = Math.min(currentCount, totalCount);
+  const hasMore = enabled && effectiveCount < totalCount;
+
+  const loadMore = useCallback(() => {
+    setBatchState((prev) => {
+      const base = prev.resetKey === resetKey ? prev.count : batchSize;
+      return {
+        resetKey,
+        count: Math.min(totalCount, base + batchSize),
+      };
+    });
+  }, [resetKey, totalCount, batchSize]);
+
+  return {
+    visibleCount: effectiveCount,
+    hasMore,
+    loadMore,
+  };
+}
+
 export function OfflineVaultWorkspace() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { openBlockModal } = useLightboxNav();
-  const { openSplash } = useVaultOverlay();
+  const {
+    openSplash,
+    showLandingSplash,
+    savingSplashPref,
+    setShowLandingSplash,
+  } = useVaultOverlay();
+  const [manageOpen, setManageOpen] = useState(false);
 
   const activeTab: OfflineViewTab = normalizeOfflineView(
     searchParams.get("view")
@@ -99,10 +178,16 @@ export function OfflineVaultWorkspace() {
     total?: number;
   }
 
-  const cachedChannels = getCachedRoute<ChannelsPayload>(CHANNELS_KEY)?.data;
-  const cachedBlocks = getCachedRoute<BlocksPayload>(BLOCKS_KEY)?.data;
+  const cachedChannels = getCachedRoute<ChannelsPayload>(CHANNELS_KEY, {
+    touch: false,
+  })?.data;
+  const cachedBlocks = getCachedRoute<BlocksPayload>(BLOCKS_KEY, {
+    touch: false,
+  })?.data;
   const cachedStatus =
-    getCachedRoute<SyncStatusResponse | null>(SYNC_STATUS_KEY)?.data ?? null;
+    getCachedRoute<SyncStatusResponse | null>(SYNC_STATUS_KEY, {
+      touch: false,
+    })?.data ?? null;
   const hasWarmCache = Boolean(cachedChannels && cachedBlocks);
 
   const [channels, setChannels] = useState<ChannelSummary[]>(
@@ -132,17 +217,20 @@ export function OfflineVaultWorkspace() {
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [restoreNotice, setRestoreNotice] = useState<string | null>(null);
 
+  const requestSeqRef = useRef(0);
+
   const loadOfflineVault = useCallback(async (force = false) => {
+    const reqSeq = ++requestSeqRef.current;
     if (force) {
       invalidateRouteCache("/api/channels");
       invalidateRouteCache("/api/blocks");
       invalidateRouteCache("/api/sync");
     }
     const warmChannels = !force
-      ? getCachedRoute<ChannelsPayload>(CHANNELS_KEY)
+      ? getCachedRoute<ChannelsPayload>(CHANNELS_KEY, { touch: true })
       : null;
     const warmBlocks = !force
-      ? getCachedRoute<BlocksPayload>(BLOCKS_KEY)
+      ? getCachedRoute<BlocksPayload>(BLOCKS_KEY, { touch: true })
       : null;
     if (!warmChannels || !warmBlocks) {
       setLoading(true);
@@ -150,9 +238,11 @@ export function OfflineVaultWorkspace() {
     setErrorMessage(null);
     try {
       const applyChannels = (chData: ChannelsPayload) => {
+        if (requestSeqRef.current !== reqSeq) return;
         setChannels(Array.isArray(chData.channels) ? chData.channels : []);
       };
       const applyBlocks = (blkData: BlocksPayload) => {
+        if (requestSeqRef.current !== reqSeq) return;
         const loadedBlocks = Array.isArray(blkData.blocks) ? blkData.blocks : [];
         setBlocks(loadedBlocks);
         setTotalBlocks(
@@ -160,6 +250,7 @@ export function OfflineVaultWorkspace() {
         );
       };
       const applyStatus = (stData: SyncStatusResponse | null) => {
+        if (requestSeqRef.current !== reqSeq) return;
         setSyncStatus(stData);
         setPrunedFiles(
           Array.isArray(stData?.archivedConnections)
@@ -172,49 +263,38 @@ export function OfflineVaultWorkspace() {
       const [chData, blkData, stData] = await Promise.all([
         fetchRouteSWR<ChannelsPayload>(
           CHANNELS_KEY,
-          async () => {
-            const res = await fetch(CHANNELS_KEY, { cache: "no-store" });
-            if (!res.ok) {
-              const err = (await res.json().catch(() => ({}))) as {
-                error?: string;
-              };
-              throw new Error(err.error || "Could not load local channels.");
-            }
-            return (await res.json()) as ChannelsPayload;
-          },
+          () => fetchJsonRoute<ChannelsPayload>(CHANNELS_KEY),
           { force, onUpdate: applyChannels }
         ),
         fetchRouteSWR<BlocksPayload>(
           BLOCKS_KEY,
-          async () => {
-            const res = await fetch(BLOCKS_KEY, { cache: "no-store" });
-            if (!res.ok) return { blocks: [], total: 0 };
-            return (await res.json()) as BlocksPayload;
-          },
+          () => fetchJsonRoute<BlocksPayload>(BLOCKS_KEY),
           { force, onUpdate: applyBlocks }
         ),
-        fetchRouteSWR<SyncStatusResponse | null>(
+        fetchRouteSWR<SyncStatusResponse>(
           SYNC_STATUS_KEY,
-          async () => {
-            const res = await fetch(SYNC_STATUS_KEY, {
-              cache: "no-store",
-            }).catch(() => null);
-            if (!res || !res.ok) return null;
-            return (await res.json()) as SyncStatusResponse;
-          },
+          () => fetchJsonRoute<SyncStatusResponse>(SYNC_STATUS_KEY),
           { force, onUpdate: applyStatus }
-        ),
+        ).catch((err: unknown) => {
+          if (err instanceof RouteFetchError && err.status === 401) {
+            return null;
+          }
+          return null;
+        }),
       ]);
 
       applyChannels(chData);
       applyBlocks(blkData);
       applyStatus(stData);
     } catch (err) {
+      if (requestSeqRef.current !== reqSeq) return;
       setErrorMessage(
         err instanceof Error ? err.message : "Failed to load local vault."
       );
     } finally {
-      setLoading(false);
+      if (requestSeqRef.current === reqSeq) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -322,6 +402,50 @@ export function OfflineVaultWorkspace() {
     [filteredPruned]
   );
 
+  const batchResetKey = `${activeTab}|${normalizedQuery}`;
+  const prunedBatch = useInfiniteScrollBatch(
+    filteredPruned.length,
+    OFFLINE_PRUNED_BATCH_SIZE,
+    batchResetKey,
+    activeTab === "all" || activeTab === "pruned"
+  );
+  const channelsBatch = useInfiniteScrollBatch(
+    filteredChannels.length,
+    OFFLINE_CHANNEL_BATCH_SIZE,
+    batchResetKey,
+    activeTab === "all" || activeTab === "channels"
+  );
+  const blocksBatch = useInfiniteScrollBatch(
+    filteredBlocks.length,
+    OFFLINE_BLOCK_BATCH_SIZE,
+    batchResetKey,
+    activeTab === "all" || activeTab === "blocks"
+  );
+
+  const visiblePruned = useMemo(
+    () => filteredPruned.slice(0, prunedBatch.visibleCount),
+    [filteredPruned, prunedBatch.visibleCount]
+  );
+  const visibleChannels = useMemo(
+    () => filteredChannels.slice(0, channelsBatch.visibleCount),
+    [filteredChannels, channelsBatch.visibleCount]
+  );
+  const visibleBlocks = useMemo(
+    () => filteredBlocks.slice(0, blocksBatch.visibleCount),
+    [filteredBlocks, blocksBatch.visibleCount]
+  );
+
+  const channelPrefetchMap = useMemo(() => {
+    const map = new Map<
+      string,
+      ReturnType<typeof createRoutePrefetchHandlers>
+    >();
+    for (const ch of visibleChannels) {
+      map.set(ch.id, createRoutePrefetchHandlers(channelRouteKey(ch.slug)));
+    }
+    return map;
+  }, [visibleChannels]);
+
   const tabs: Array<{ id: OfflineViewTab; label: string; count: number }> = [
     {
       id: "all",
@@ -356,36 +480,16 @@ export function OfflineVaultWorkspace() {
               <span className="text-arena-fg-secondary">Offline</span>
             </nav>
 
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
-              <button
-                type="button"
-                onClick={openSplash}
-                className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-arena-fg-muted transition-colors hover:text-arena-fg"
-              >
-                <PanelTop className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Splash Screen</span>
-              </button>
-              <span aria-hidden="true" className="text-arena-fg-subtle">
-                ·
-              </span>
-              <Link
-                href="/bridge?tab=sync"
-                className="inline-flex items-center gap-1.5 whitespace-nowrap text-arena-fg-muted transition-colors hover:text-arena-fg"
-              >
-                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Sync Bridge</span>
-              </Link>
-              <span aria-hidden="true" className="text-arena-fg-subtle">
-                ·
-              </span>
-              <Link
-                href="/"
-                className="inline-flex items-center gap-1 whitespace-nowrap text-arena-fg-muted transition-colors hover:text-arena-fg"
-              >
-                <span>Are.na View</span>
-                <ArrowRight className="h-3 w-3" aria-hidden="true" />
-              </Link>
-            </div>
+            <button
+              type="button"
+              onClick={() => setManageOpen(true)}
+              aria-haspopup="dialog"
+              aria-expanded={manageOpen}
+              className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Manage</span>
+            </button>
           </div>
 
           {/* Unboxed archival metadata strip */}
@@ -522,7 +626,7 @@ export function OfflineVaultWorkspace() {
                         : "No pruned files yet."}
                     </p>
                     <Link
-                      href="/bridge?tab=quota"
+                      href="/settings#auto-prune"
                       className="mt-3.5 inline-flex items-center gap-1.5 rounded-lg border border-arena-border bg-arena-bg px-3.5 py-2 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
                     >
                       <span>Auto-Prune settings</span>
@@ -531,7 +635,7 @@ export function OfflineVaultWorkspace() {
                   </div>
                 ) : (
                   <div className="divide-y divide-arena-border rounded-xl border border-arena-border bg-arena-bg">
-                    {filteredPruned.map((item) => {
+                    {visiblePruned.map((item) => {
                       const thumbUrl = toMediaUrl(
                         item.thumbFilePath || item.localFilePath
                       );
@@ -611,21 +715,8 @@ export function OfflineVaultWorkspace() {
                             </div>
                           </div>
 
-                          <div className="flex shrink-0 items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openBlockModal(
-                                  item.blockId,
-                                  prunedBlockIds,
-                                  handleBlockChanged
-                                )
-                              }
-                              className="cursor-pointer rounded-md border border-arena-border bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
-                            >
-                              Inspect
-                            </button>
-                            {syncStatus?.writeEnabled && (
+                          {syncStatus?.writeEnabled && (
+                            <div className="flex shrink-0 items-center gap-2">
                               <button
                                 type="button"
                                 disabled={isRestoring}
@@ -643,12 +734,15 @@ export function OfflineVaultWorkspace() {
                                   {isRestoring ? "Restoring..." : "Restore"}
                                 </span>
                               </button>
-                            )}
-                          </div>
+                            </div>
+                          )}
                         </div>
                       );
                     })}
                   </div>
+                )}
+                {prunedBatch.hasMore && (
+                  <InfiniteScrollSentinel onIntersect={prunedBatch.loadMore} />
                 )}
               </section>
             )}
@@ -675,15 +769,14 @@ export function OfflineVaultWorkspace() {
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                    {filteredChannels.map((ch) => {
+                    {visibleChannels.map((ch) => {
                       const previews = (ch.previewBlocks ?? []).slice(0, 4);
+                      const prefetchHandlers = channelPrefetchMap.get(ch.id);
                       return (
                         <Link
                           key={ch.id}
                           href={`/${encodeURIComponent(ch.ownerUsername)}/${encodeURIComponent(ch.slug)}`}
-                          {...createRoutePrefetchHandlers(
-                            channelRouteKey(ch.slug)
-                          )}
+                          {...(prefetchHandlers ?? {})}
                           className={cn(
                             "group flex flex-col justify-between rounded-[var(--arena-radius-1)] border p-4 transition-colors hover:border-arena-border-strong",
                             VISIBILITY_SURFACE[ch.visibility]
@@ -760,6 +853,9 @@ export function OfflineVaultWorkspace() {
                     })}
                   </div>
                 )}
+                {channelsBatch.hasMore && (
+                  <InfiniteScrollSentinel onIntersect={channelsBatch.loadMore} />
+                )}
               </section>
             )}
 
@@ -788,7 +884,7 @@ export function OfflineVaultWorkspace() {
                   </div>
                 ) : (
                   <div className="arena-block-grid">
-                    {filteredBlocks.map((block, idx) => {
+                    {visibleBlocks.map((block, idx) => {
                       const imgUrl = toMediaUrl(
                         block.thumbFilePath || block.localFilePath
                       );
@@ -872,11 +968,110 @@ export function OfflineVaultWorkspace() {
                     })}
                   </div>
                 )}
+                {blocksBatch.hasMore && (
+                  <InfiniteScrollSentinel onIntersect={blocksBatch.loadMore} />
+                )}
               </section>
             )}
           </div>
         )}
       </main>
+
+      <EditToggleModal
+        open={manageOpen}
+        onClose={() => setManageOpen(false)}
+        title="Manage Offline Vault"
+        subtitle="Local index, sync links & splash screen"
+        icon={<SlidersHorizontal className="h-3.5 w-3.5" />}
+        layer="workspace"
+        size="sm"
+        sections={[
+          {
+            id: "local-index",
+            label: "Local Index",
+            content: (
+              <div className="space-y-2.5">
+                <p className="arena-mono-axis text-xs text-arena-fg-muted">
+                  {channels.length} channels · {totalBlocks} blocks ·{" "}
+                  {prunedFiles.length} pruned
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManageOpen(false);
+                    void loadOfflineVault(true);
+                  }}
+                  className="inline-flex min-h-[36px] max-[520px]:min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Refresh local index</span>
+                </button>
+              </div>
+            ),
+          },
+          {
+            id: "sync-links",
+            label: "Sync & Auto-Prune",
+            content: (
+              <div className="space-y-2">
+                <Link
+                  href="/settings#autopilot"
+                  onClick={() => setManageOpen(false)}
+                  className="flex min-h-[38px] max-[520px]:min-h-[44px] items-center justify-between rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface"
+                >
+                  <span>Sync Settings</span>
+                  <ArrowRight className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
+                </Link>
+                <Link
+                  href="/settings#auto-prune"
+                  onClick={() => setManageOpen(false)}
+                  className="flex min-h-[38px] max-[520px]:min-h-[44px] items-center justify-between rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface"
+                >
+                  <span>Auto-Prune Rules</span>
+                  <ArrowRight className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
+                </Link>
+              </div>
+            ),
+          },
+          {
+            id: "splash",
+            label: "Splash Screen",
+            content: (
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManageOpen(false);
+                    openSplash();
+                  }}
+                  className="inline-flex min-h-[36px] max-[520px]:min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface"
+                >
+                  <PanelTop className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Open Splash Screen</span>
+                </button>
+
+                <label className="flex cursor-pointer items-start justify-between gap-3 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2.5">
+                  <div>
+                    <span className="block text-xs font-medium text-arena-fg">
+                      Show on startup
+                    </span>
+                    <span className="mt-0.5 block text-[11px] text-arena-fg-muted">
+                      Display the local vault splash screen when opening loc.al.
+                    </span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={showLandingSplash}
+                    disabled={savingSplashPref}
+                    onChange={(e) => void setShowLandingSplash(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-black"
+                  />
+                </label>
+              </div>
+            ),
+          },
+        ]}
+      />
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import type { ChannelVisibility } from "@/lib/tokens";
 import type { BlockType, RemoteArenaChannelRef } from "@/lib/types";
+import { safeDecodeParam } from "@/lib/url-utils";
 
 export type ParsedArenaTarget =
   | { kind: "block"; blockId: number; raw: string }
@@ -80,7 +81,7 @@ export function parseArenaInput(rawInput: string): ParsedArenaTarget {
   if (arenaUrl) {
     const segments = arenaUrl.pathname
       .split("/")
-      .map((s) => decodeURIComponent(s).trim())
+      .map((s) => safeDecodeParam(s).trim())
       .filter(Boolean);
 
     // API v3 paths: /v3/blocks/:id, /v3/channels/:slug, or /v3/users/:slug

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { Block as ArenaBlock, Channel as ArenaChannel } from "@aredotna/sdk";
+import { arenaBridgeErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
 import {
-  formatArenaBridgeError,
   normalizeRemoteBlock,
   normalizeRemoteChannel,
 } from "@/lib/arena-bridge";
@@ -12,6 +12,7 @@ import {
 } from "@/lib/arena-mirror";
 import { createArenaV3ClientForUser } from "@/lib/arena-v3-client";
 import { getOptionalSession } from "@/lib/auth";
+import { isDemoModeEnabled } from "@/lib/demo-mode";
 import type {
   ArenaGroupDetailResponse,
   ArenaGroupInviteSummary,
@@ -68,8 +69,14 @@ export async function GET(
     const contentType =
       rawType === "Channel" || rawType === "Block" ? rawType : undefined;
 
-    const session = await getOptionalSession(request);
-    const client = await createArenaV3ClientForUser(session?.user.id ?? null);
+    const demoMode = isDemoModeEnabled();
+    if (!demoMode) {
+      await ensureDbAndOwner();
+    }
+    const session = demoMode ? null : await getOptionalSession(request);
+    const client = await createArenaV3ClientForUser(session?.user.id ?? null, {
+      mode: "interactive",
+    });
 
     const [groupRaw, contentsRes, membersRes] = await Promise.all([
       client.groups.get(trimmedSlug),
@@ -78,7 +85,7 @@ export async function GET(
         per,
         ...(contentType ? { type: contentType } : {}),
       }),
-      client.groups.members(trimmedSlug, { page: 1, per: 50 }),
+      client.groups.members(trimmedSlug, { page: 1, per: 50 }).catch(() => null),
     ]);
 
     const group = normalizeArenaGroup(groupRaw);
@@ -93,7 +100,7 @@ export async function GET(
       }
     }
 
-    const members = (membersRes.data ?? []).map((member) =>
+    const members = (membersRes?.data ?? []).map((member) =>
       normalizeArenaGroupMember(member)
     );
 
@@ -132,10 +139,6 @@ export async function GET(
 
     return NextResponse.json(payload);
   } catch (error) {
-    const formatted = formatArenaBridgeError(error);
-    return NextResponse.json(
-      { error: formatted.message },
-      { status: formatted.status }
-    );
+    return arenaBridgeErrorResponse(error);
   }
 }

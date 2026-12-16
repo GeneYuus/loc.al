@@ -1,6 +1,6 @@
 import { Worker, type Job } from "bullmq";
 import { and, eq, inArray } from "drizzle-orm";
-import { db } from "@/db";
+import { db, pool } from "@/db";
 import { runStartupMigration } from "@/db/migrate";
 import { channels, connections } from "@/db/schema";
 import {
@@ -14,6 +14,7 @@ import { runDiscoveryCacheGc } from "@/lib/cache-budget";
 import { syncAllEnabledMinifluxUsers } from "@/lib/discovery-miniflux";
 import {
   ARENA_BRIDGE_QUEUE_NAME,
+  closeQueueConnections,
   enqueueAutopilotUserPrune,
   enqueueAutopilotUserSync,
   ensureDiscoveryRepeatableJobs,
@@ -342,6 +343,9 @@ export function createArenaBridgeWorker(): Worker {
   const worker = new Worker(ARENA_BRIDGE_QUEUE_NAME, processArenaBridgeJob, {
     connection: parseRedisConnectionOptions(),
     concurrency: 2,
+    lockDuration: 120_000,
+    stalledInterval: 60_000,
+    maxStalledCount: 2,
   });
 
   worker.on("completed", (job) => {
@@ -395,9 +399,14 @@ async function main() {
     `[worker:arena-bridge] Listening on queue "${ARENA_BRIDGE_QUEUE_NAME}"`
   );
 
+  let shuttingDown = false;
   const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log(`[worker:arena-bridge] Received ${signal}, shutting down…`);
-    await worker.close();
+    await worker.close().catch(() => {});
+    await closeQueueConnections().catch(() => {});
+    await pool.end().catch(() => {});
     process.exit(0);
   };
 

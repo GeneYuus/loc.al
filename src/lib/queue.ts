@@ -101,42 +101,98 @@ export function parseRedisConnectionOptions(
   };
 }
 
+const REDIS_HEALTH_TTL_MS = 5_000;
+
+const globalForQueue = globalThis as typeof globalThis & {
+  __locAlArenaBridgeQueue?: Queue;
+  __locAlHealthRedis?: Redis;
+  __locAlRedisHealthOkUntil?: number;
+};
+
+function getHealthRedisClient(): Redis {
+  if (!globalForQueue.__locAlHealthRedis) {
+    const client = new Redis(getRedisUrl(), {
+      lazyConnect: true,
+      connectTimeout: 1500,
+      maxRetriesPerRequest: 0,
+      enableOfflineQueue: false,
+      retryStrategy: () => null,
+    });
+    client.on("error", () => {
+      // Prevent unhandled error event emissions when Redis is down.
+      globalForQueue.__locAlRedisHealthOkUntil = 0;
+    });
+    client.on("close", () => {
+      globalForQueue.__locAlRedisHealthOkUntil = 0;
+    });
+    globalForQueue.__locAlHealthRedis = client;
+  }
+  return globalForQueue.__locAlHealthRedis;
+}
+
 /**
- * Fast-fail Redis reachability probe (1.5s timeout) so API routes return HTTP 503
- * immediately when Redis is offline instead of hanging on BullMQ connection retries.
+ * Fast-fail Redis reachability probe reusing a singleton socket with a 5-second
+ * ping TTL so API routes avoid per-request TCP connection churn while still
+ * returning HTTP 503 immediately when Redis is offline.
  */
 export async function assertRedisAvailable(): Promise<void> {
-  const client = new Redis(getRedisUrl(), {
-    lazyConnect: true,
-    connectTimeout: 1500,
-    maxRetriesPerRequest: 0,
-    enableOfflineQueue: false,
-    retryStrategy: () => null,
-  });
+  const now = Date.now();
+  const cachedUntil = globalForQueue.__locAlRedisHealthOkUntil ?? 0;
+  const existing = globalForQueue.__locAlHealthRedis;
+  if (existing && existing.status === "ready" && now < cachedUntil) {
+    return;
+  }
 
-  client.on("error", () => {
-    // Prevent unhandled error event emissions when Redis is down.
-  });
+  let client = getHealthRedisClient();
+  if (client.status === "end") {
+    globalForQueue.__locAlHealthRedis = undefined;
+    client = getHealthRedisClient();
+  }
 
   try {
-    await client.connect();
+    if (client.status === "wait") {
+      await client.connect();
+    }
     const pong = await client.ping();
     if (pong !== "PONG") {
+      globalForQueue.__locAlRedisHealthOkUntil = 0;
       throw new RedisUnavailableError();
     }
+    globalForQueue.__locAlRedisHealthOkUntil = Date.now() + REDIS_HEALTH_TTL_MS;
   } catch (error) {
+    globalForQueue.__locAlRedisHealthOkUntil = 0;
+    if (client.status !== "ready") {
+      try {
+        client.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
+      globalForQueue.__locAlHealthRedis = undefined;
+    }
     if (error instanceof RedisUnavailableError) {
       throw error;
     }
     throw new RedisUnavailableError();
-  } finally {
-    client.disconnect();
   }
 }
 
-const globalForQueue = globalThis as typeof globalThis & {
-  __locAlArenaBridgeQueue?: Queue;
-};
+export async function closeQueueConnections(): Promise<void> {
+  globalForQueue.__locAlRedisHealthOkUntil = 0;
+
+  const queue = globalForQueue.__locAlArenaBridgeQueue;
+  globalForQueue.__locAlArenaBridgeQueue = undefined;
+  if (queue) {
+    await queue.close().catch(() => {});
+  }
+
+  const healthRedis = globalForQueue.__locAlHealthRedis;
+  globalForQueue.__locAlHealthRedis = undefined;
+  if (healthRedis) {
+    await healthRedis.quit().catch(() => {
+      healthRedis.disconnect();
+    });
+  }
+}
 
 export function getArenaBridgeQueue(): Queue {
   if (!globalForQueue.__locAlArenaBridgeQueue) {

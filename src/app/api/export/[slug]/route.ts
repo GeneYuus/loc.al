@@ -6,7 +6,6 @@ import yazl from "yazl";
 import { db } from "@/db";
 import { blocks, channels, comments, connections, users } from "@/db/schema";
 import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
-import { extractRemoteChannelsFromSnapshot } from "@/lib/arena-bridge-parser";
 import {
   canViewChannel,
   getOptionalSession,
@@ -21,6 +20,7 @@ import {
 } from "@/lib/channel-export";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { getDemoBlockDetail, getDemoChannelDetail } from "@/lib/demo-store";
+import { BLOCK_SUMMARY_COLUMNS } from "@/lib/serializers";
 import { resolveMediaPath } from "@/lib/storage";
 import type {
   BlockSummary,
@@ -231,11 +231,9 @@ export async function GET(
     const connRows = await db
       .select({
         connection: connections,
-        block: blocks,
+        block: BLOCK_SUMMARY_COLUMNS,
         authorUsername: users.username,
         authorFullName: users.fullName,
-        connectionCount: sql<number>`coalesce((select count(*)::int from connections c2 where c2.block_id = ${blocks.id}), 0)`,
-        commentCount: sql<number>`coalesce((select count(*)::int from comments cm where cm.block_id = ${blocks.id}), 0)`,
       })
       .from(connections)
       .innerJoin(blocks, eq(connections.blockId, blocks.id))
@@ -247,9 +245,7 @@ export async function GET(
         desc(connections.connectedAt)
       );
 
-    const blockIds = connRows.map((row) => row.block.id);
-
-    // Fetch linked channel metadata for Channel-type blocks
+    const blockIds = Array.from(new Set(connRows.map((row) => row.block.id)));
     const linkedIds = Array.from(
       new Set(
         connRows
@@ -258,66 +254,99 @@ export async function GET(
       )
     );
 
-    const linkedMap = new Map<string, LinkedChannelSummary>();
-    if (linkedIds.length > 0) {
-      const linkedRows = await db
-        .select({
-          id: channels.id,
-          slug: channels.slug,
-          title: channels.title,
-          visibility: channels.visibility,
-          ownerUsername: users.username,
-          blockCount: sql<number>`coalesce((select count(*)::int from connections c3 where c3.channel_id = ${channels.id}), 0)`,
-        })
-        .from(channels)
-        .innerJoin(users, eq(channels.ownerId, users.id))
-        .where(
-          and(inArray(channels.id, linkedIds), visibleChannelSql(viewerId))
-        );
+    const [
+      connCountRows,
+      linkedRows,
+      linkedCountRows,
+      commentRows,
+    ] = await Promise.all([
+      blockIds.length > 0
+        ? db
+            .select({
+              blockId: connections.blockId,
+              count: sql<number>`count(*)::int`,
+            })
+            .from(connections)
+            .where(inArray(connections.blockId, blockIds))
+            .groupBy(connections.blockId)
+        : Promise.resolve([]),
+      linkedIds.length > 0
+        ? db
+            .select({
+              id: channels.id,
+              slug: channels.slug,
+              title: channels.title,
+              visibility: channels.visibility,
+              ownerUsername: users.username,
+            })
+            .from(channels)
+            .innerJoin(users, eq(channels.ownerId, users.id))
+            .where(
+              and(inArray(channels.id, linkedIds), visibleChannelSql(viewerId))
+            )
+        : Promise.resolve([]),
+      linkedIds.length > 0
+        ? db
+            .select({
+              channelId: connections.channelId,
+              count: sql<number>`count(*)::int`,
+            })
+            .from(connections)
+            .where(inArray(connections.channelId, linkedIds))
+            .groupBy(connections.channelId)
+        : Promise.resolve([]),
+      blockIds.length > 0
+        ? db
+            .select({
+              id: comments.id,
+              blockId: comments.blockId,
+              authorId: comments.authorId,
+              authorUsername: users.username,
+              authorFullName: users.fullName,
+              bodyMd: comments.bodyMd,
+              createdAt: comments.createdAt,
+            })
+            .from(comments)
+            .innerJoin(users, eq(comments.authorId, users.id))
+            .where(inArray(comments.blockId, blockIds))
+            .orderBy(asc(comments.createdAt))
+        : Promise.resolve([]),
+    ]);
 
-      for (const lr of linkedRows) {
-        linkedMap.set(lr.id, {
-          id: lr.id,
-          slug: lr.slug,
-          title: lr.title,
-          visibility: lr.visibility,
-          ownerUsername: lr.ownerUsername,
-          blockCount: Number(lr.blockCount ?? 0),
-        });
-      }
+    const connCountMap = new Map<string, number>();
+    for (const r of connCountRows) {
+      connCountMap.set(r.blockId, Number(r.count ?? 0));
+    }
+    const linkedCountMap = new Map<string, number>();
+    for (const r of linkedCountRows) {
+      linkedCountMap.set(r.channelId, Number(r.count ?? 0));
     }
 
-    // Fetch comments grouped by blockId
-    const commentsByBlock = new Map<string, CommentWithAuthor[]>();
-    if (blockIds.length > 0) {
-      const commentRows = await db
-        .select({
-          id: comments.id,
-          blockId: comments.blockId,
-          authorId: comments.authorId,
-          authorUsername: users.username,
-          authorFullName: users.fullName,
-          bodyMd: comments.bodyMd,
-          createdAt: comments.createdAt,
-        })
-        .from(comments)
-        .innerJoin(users, eq(comments.authorId, users.id))
-        .where(inArray(comments.blockId, blockIds))
-        .orderBy(asc(comments.createdAt));
+    const linkedMap = new Map<string, LinkedChannelSummary>();
+    for (const lr of linkedRows) {
+      linkedMap.set(lr.id, {
+        id: lr.id,
+        slug: lr.slug,
+        title: lr.title,
+        visibility: lr.visibility,
+        ownerUsername: lr.ownerUsername,
+        blockCount: linkedCountMap.get(lr.id) ?? 0,
+      });
+    }
 
-      for (const cm of commentRows) {
-        const list = commentsByBlock.get(cm.blockId) ?? [];
-        list.push({
-          id: cm.id,
-          blockId: cm.blockId,
-          authorId: cm.authorId,
-          authorUsername: cm.authorUsername,
-          authorFullName: cm.authorFullName,
-          bodyMd: cm.bodyMd,
-          createdAt: cm.createdAt.toISOString(),
-        });
-        commentsByBlock.set(cm.blockId, list);
-      }
+    const commentsByBlock = new Map<string, CommentWithAuthor[]>();
+    for (const cm of commentRows) {
+      const list = commentsByBlock.get(cm.blockId) ?? [];
+      list.push({
+        id: cm.id,
+        blockId: cm.blockId,
+        authorId: cm.authorId,
+        authorUsername: cm.authorUsername,
+        authorFullName: cm.authorFullName,
+        bodyMd: cm.bodyMd,
+        createdAt: cm.createdAt.toISOString(),
+      });
+      commentsByBlock.set(cm.blockId, list);
     }
 
     const channelSummary: ChannelSummary = {
@@ -341,6 +370,7 @@ export async function GET(
     };
 
     const exportBlocks: ExportConnectionItem[] = connRows.map((row) => {
+      const blockComments = commentsByBlock.get(row.block.id) ?? [];
       const blockSummary: BlockSummary = {
         id: row.block.id,
         authorId: row.block.authorId,
@@ -366,13 +396,10 @@ export async function GET(
           : null,
         arenaBlockId: row.block.arenaBlockId,
         arenaSourceUrl: row.block.arenaSourceUrl,
-        remoteChannels: extractRemoteChannelsFromSnapshot(
-          row.block.arenaSnapshotJson
-        ),
         createdAt: row.block.createdAt.toISOString(),
         updatedAt: row.block.updatedAt.toISOString(),
-        connectionCount: Number(row.connectionCount ?? 0),
-        commentCount: Number(row.commentCount ?? 0),
+        connectionCount: connCountMap.get(row.block.id) ?? 0,
+        commentCount: blockComments.length,
       };
 
       return {
@@ -381,7 +408,7 @@ export async function GET(
         isPinned: row.connection.isPinned,
         connectedAt: row.connection.connectedAt.toISOString(),
         block: blockSummary,
-        comments: commentsByBlock.get(row.block.id) ?? [],
+        comments: blockComments,
       };
     });
 

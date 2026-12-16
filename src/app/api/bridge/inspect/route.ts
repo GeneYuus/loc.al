@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { arenaBridgeErrorResponse } from "@/lib/api-helpers";
 import {
-  formatArenaBridgeError,
   inspectArenaTarget,
   isArenaWriteEnabled,
 } from "@/lib/arena-bridge";
@@ -71,21 +71,6 @@ export async function GET(request: NextRequest) {
     });
     return NextResponse.json(result);
   } catch (error) {
-    const formatted = formatArenaBridgeError(error);
-    return NextResponse.json(
-      {
-        error: formatted.message,
-        writeEnabled,
-        ...(formatted.retryAfterSeconds
-          ? { retryAfterSeconds: formatted.retryAfterSeconds }
-          : {}),
-      },
-      {
-        status: formatted.status,
-        ...(formatted.retryAfterSeconds
-          ? { headers: { "Retry-After": String(formatted.retryAfterSeconds) } }
-          : {}),
-      }
-    );
+    return arenaBridgeErrorResponse(error);
   }
 }

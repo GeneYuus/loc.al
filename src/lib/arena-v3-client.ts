@@ -53,6 +53,24 @@ export const DEFAULT_ARENA_USER_AGENT =
 export const DEFAULT_INTERACTIVE_PER = 24;
 
 const MAX_429_RETRIES = 3;
+export const DEFAULT_ARENA_FETCH_TIMEOUT_MS = 20_000;
+export const DEFAULT_ARENA_S3_UPLOAD_TIMEOUT_MS = 60_000;
+
+export type ArenaClientMode = "interactive" | "background";
+
+function composeTimeoutSignal(
+  callerSignal: AbortSignal | null | undefined,
+  timeoutMs: number
+): AbortSignal {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  if (!callerSignal) {
+    return timeoutSignal;
+  }
+  if (typeof AbortSignal.any === "function") {
+    return AbortSignal.any([callerSignal, timeoutSignal]);
+  }
+  return callerSignal;
+}
 
 export function getArenaUserAgent(): string {
   return process.env.ARENA_USER_AGENT?.trim() || DEFAULT_ARENA_USER_AGENT;
@@ -152,13 +170,15 @@ export interface ArenaV3FetchMiddlewareOptions {
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   maxRetries?: number;
+  mode?: ArenaClientMode;
+  timeoutMs?: number;
 }
 
 /**
  * Builds a `fetch`-compatible middleware for Are.na API v3.0.0 that enforces:
  * 1. Mandatory `User-Agent` header injection.
  * 2. Identity-partitioned HTTP `Cache-Control` (public max-age=300) and `ETag` / `If-None-Match` (`304 Not Modified`) caching.
- * 3. Header-driven dual-bucket rate limiting (`read-minute`, `write-minute`, `write-hour`), 250–500ms write pacing, and `429` wait-until-reset retries.
+ * 3. Header-driven dual-bucket rate limiting (`read-minute`, `write-minute`, `write-hour`), 250–500ms write pacing, and `429` wait-until-reset retries (background) or fast-fail (interactive).
  */
 export function createArenaV3Fetch(
   options: ArenaV3FetchMiddlewareOptions
@@ -169,7 +189,10 @@ export function createArenaV3Fetch(
   const baseFetch = options.baseFetch ?? globalThis.fetch;
   const nowFn = options.now ?? (() => Date.now());
   const sleepFn = options.sleep ?? sleep;
-  const maxRetries = options.maxRetries ?? MAX_429_RETRIES;
+  const mode: ArenaClientMode = options.mode ?? "background";
+  const maxRetries =
+    options.maxRetries ?? (mode === "interactive" ? 0 : MAX_429_RETRIES);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_ARENA_FETCH_TIMEOUT_MS;
 
   return async function arenaV3Fetch(
     input: RequestInfo | URL,
@@ -227,6 +250,7 @@ export function createArenaV3Fetch(
         method,
         headers,
         body: requestBody,
+        signal: composeTimeoutSignal(init?.signal, timeoutMs),
       });
 
       const parsedRl = await rateLimiter.recordResponseHeaders(
@@ -376,6 +400,8 @@ export interface ArenaV3ClientOptions {
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   maxRetries?: number;
+  mode?: ArenaClientMode;
+  timeoutMs?: number;
 }
 
 export interface ArenaV3Client {
@@ -578,6 +604,8 @@ export function createArenaV3Client(
     now: options.now,
     sleep: options.sleep,
     maxRetries: options.maxRetries,
+    mode: options.mode,
+    timeoutMs: options.timeoutMs,
   });
 
   const sdk = createArena({
@@ -711,6 +739,7 @@ export function createArenaV3Client(
         "Content-Type": params.contentType,
       },
       body: uploadBytes,
+      signal: composeTimeoutSignal(undefined, DEFAULT_ARENA_S3_UPLOAD_TIMEOUT_MS),
     });
 
     if (!putRes.ok) {
@@ -967,8 +996,18 @@ export function createArenaV3Client(
  * and builds a scoped Are.na API v3.0.0 client.
  */
 export async function createArenaV3ClientForUser(
-  actorUserId?: string | null
+  actorUserId?: string | null,
+  options?: {
+    mode?: ArenaClientMode;
+    maxRetries?: number;
+    timeoutMs?: number;
+  }
 ): Promise<ArenaV3Client> {
   const resolved = await resolveArenaTokenForUser(actorUserId ?? null);
-  return createArenaV3Client({ resolved });
+  return createArenaV3Client({
+    resolved,
+    mode: options?.mode,
+    maxRetries: options?.maxRetries,
+    timeoutMs: options?.timeoutMs,
+  });
 }

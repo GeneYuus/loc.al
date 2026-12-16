@@ -6,10 +6,12 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { GuestAuthPromptModal } from "@/components/GuestAuthPromptModal";
 import { applyThemePreference } from "@/hooks/use-theme";
+import { invalidateRouteCache, safeReadJson } from "@/lib/route-cache";
 import type {
   ArenaConnectionSummary,
   AuthMeResponse,
@@ -74,7 +76,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     actionLabel: string;
   }>({ open: false, actionLabel: "make changes" });
 
+  // Track last committed auth identity so login / register / account switch clear routeCache
+  const authIdentityRef = useRef<{
+    initialized: boolean;
+    authenticated: boolean;
+    userId: string | null;
+  }>({
+    initialized: false,
+    authenticated: false,
+    userId: null,
+  });
+
   const applyAuthSnapshot = useCallback((snapshot: Partial<AuthMeResponse>) => {
+    const prev = authIdentityRef.current;
+    const nextAuth =
+      snapshot.authenticated !== undefined
+        ? snapshot.authenticated
+        : prev.authenticated;
+    const nextUserId =
+      snapshot.user !== undefined ? (snapshot.user?.id ?? null) : prev.userId;
+
+    if (
+      prev.initialized &&
+      (nextAuth !== prev.authenticated || nextUserId !== prev.userId)
+    ) {
+      invalidateRouteCache();
+    }
+    authIdentityRef.current = {
+      initialized: true,
+      authenticated: nextAuth,
+      userId: nextUserId,
+    };
+
     if (snapshot.authenticated !== undefined) {
       setAuthenticated(snapshot.authenticated);
     }
@@ -98,18 +131,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const refreshAuth = useCallback(async (): Promise<AuthMeResponse | null> => {
     try {
       const res = await fetch("/api/auth/me", { cache: "no-store" });
-      const data = (await res.json()) as AuthMeResponse & {
-        dbUnavailable?: boolean;
-      };
+      const data = await safeReadJson<
+        AuthMeResponse & { dbUnavailable?: boolean }
+      >(res);
       setDbUnavailable(Boolean(res.status === 503 || data.dbUnavailable));
-      applyAuthSnapshot({
+      const normalized: AuthMeResponse = {
         authenticated: Boolean(data.authenticated),
         user: data.user ?? null,
         preferences: data.preferences ?? DEFAULT_PREFERENCES,
         arenaConnection: data.arenaConnection ?? null,
         capabilities: data.capabilities ?? DEFAULT_CAPABILITIES,
-      });
-      return data;
+      };
+      applyAuthSnapshot(normalized);
+      return normalized;
     } catch {
       setAuthenticated(false);
       setUser(null);
@@ -125,9 +159,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     async function loadInitialAuth() {
       try {
         const res = await fetch("/api/auth/me", { cache: "no-store" });
-        const data = (await res.json()) as AuthMeResponse & {
-          dbUnavailable?: boolean;
-        };
+        const data = await safeReadJson<
+          AuthMeResponse & { dbUnavailable?: boolean }
+        >(res);
         if (cancelled) return;
         setDbUnavailable(Boolean(res.status === 503 || data.dbUnavailable));
         applyAuthSnapshot({
@@ -160,6 +194,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Ignore network errors and still clear local state
     }
+    invalidateRouteCache();
+    authIdentityRef.current = {
+      initialized: true,
+      authenticated: false,
+      userId: null,
+    };
     setAuthenticated(false);
     setUser(null);
     setArenaConnection(null);

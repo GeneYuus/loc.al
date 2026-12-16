@@ -23,9 +23,12 @@ import {
 } from "@/lib/pagination";
 import {
   channelRouteKey,
+  fetchJsonRoute,
   fetchRouteSWR,
   getCachedRoute,
   invalidateRouteCache,
+  ROUTE_CACHE_DEFAULT_STALE_MS,
+  RouteFetchError,
   setCachedRoute,
 } from "@/lib/route-cache";
 import type {
@@ -85,7 +88,9 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
   );
 
   const cacheKey = channelRouteKey(slug);
-  const initialCached = getCachedRoute<ChannelPayload>(cacheKey);
+  const initialCached = getCachedRoute<ChannelPayload>(cacheKey, {
+    touch: false,
+  });
 
   const [channel, setChannel] = useState<ChannelDetail | null>(
     initialCached?.data.channel ?? null
@@ -96,6 +101,20 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
   const [reloadTick, setReloadTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [dbUnavailable, setDbUnavailable] = useState(false);
+
+  // Drag-and-drop file upload overlay
+  const [isFileDragging, setIsFileDragging] = useState(false);
+  const [uploadingFiles, setUploadingFiles] = useState(false);
+  const [uploadFeedback, setUploadFeedback] = useState<string | null>(null);
+
+  // Drag-to-reorder block state (active when sortMode === 'manual')
+  const [draggedConnectionId, setDraggedConnectionId] = useState<string | null>(
+    null
+  );
+  const [dragOverConnectionId, setDragOverConnectionId] = useState<
+    string | null
+  >(null);
+
   const loading = loadedSlug !== slug && !error;
 
   useChromeChannelContext(channel?.id ?? null);
@@ -137,19 +156,6 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     [pathname, router, searchParams]
   );
 
-  // Drag-and-drop file upload overlay
-  const [isFileDragging, setIsFileDragging] = useState(false);
-  const [uploadingFiles, setUploadingFiles] = useState(false);
-  const [uploadFeedback, setUploadFeedback] = useState<string | null>(null);
-
-  // Drag-to-reorder block state (active when sortMode === 'manual')
-  const [draggedConnectionId, setDraggedConnectionId] = useState<string | null>(
-    null
-  );
-  const [dragOverConnectionId, setDragOverConnectionId] = useState<
-    string | null
-  >(null);
-
   const loadChannel = useCallback(() => {
     invalidateRouteCache(channelRouteKey(slug));
     setReloadTick((t) => t + 1);
@@ -157,95 +163,69 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     const key = channelRouteKey(slug);
 
     const applyPayload = (data: ChannelPayload) => {
-      if (cancelled) return;
-      if (data.dbUnavailable) {
-        setDbUnavailable(true);
-        setError(data.error ?? "PostgreSQL 17 is not connected.");
-        setChannel(null);
-      } else if (!data.channel) {
-        setDbUnavailable(false);
-        setError(data.error ?? "Channel not found.");
-        setChannel(null);
-      } else {
-        setDbUnavailable(false);
-        setError(null);
-        setChannel(data.channel);
-      }
+      if (cancelled || !data.channel) return;
+      setDbUnavailable(false);
+      setError(null);
+      setChannel(data.channel);
       setLoadedSlug(slug);
     };
 
-    const cached = getCachedRoute<ChannelPayload>(key);
+    const fetcher = async (): Promise<ChannelPayload> => {
+      const data = await fetchJsonRoute<ChannelPayload>(key, {
+        signal: controller.signal,
+      });
+      if (!data.channel) {
+        throw new RouteFetchError(data.error ?? "Channel not found.", {
+          status: 404,
+        });
+      }
+      return data;
+    };
+
+    const cached = getCachedRoute<ChannelPayload>(key, { touch: true });
     if (cached?.data.channel && reloadTick === 0) {
-      const timer = window.setTimeout(() => {
-        applyPayload(cached.data);
-      }, 0);
-      void fetchRouteSWR<ChannelPayload>(
-        key,
-        async () => {
-          const response = await fetch(key, { cache: "no-store" });
-          const data = (await response.json()) as ChannelPayload;
-          if (response.status === 503 || data.dbUnavailable) {
-            return {
-              dbUnavailable: true,
-              error: data.error ?? "PostgreSQL 17 is not connected.",
-            };
-          }
-          if (!response.ok || !data.channel) {
-            return {
-              error: data.error ?? "Channel not found.",
-            };
-          }
-          return data;
-        },
-        {
+      if (Date.now() - cached.fetchedAt >= ROUTE_CACHE_DEFAULT_STALE_MS) {
+        void fetchRouteSWR<ChannelPayload>(key, fetcher, {
+          signal: controller.signal,
           onUpdate: applyPayload,
-        }
-      ).catch(() => undefined);
+        }).catch(() => undefined);
+      }
 
       return () => {
         cancelled = true;
-        window.clearTimeout(timer);
+        controller.abort();
       };
     }
 
-    fetchRouteSWR<ChannelPayload>(
-      key,
-      async () => {
-        const response = await fetch(key, { cache: "no-store" });
-        const data = (await response.json()) as ChannelPayload;
-        if (response.status === 503 || data.dbUnavailable) {
-          return {
-            dbUnavailable: true,
-            error: data.error ?? "PostgreSQL 17 is not connected.",
-          };
-        }
-        if (!response.ok || !data.channel) {
-          return {
-            error: data.error ?? "Channel not found.",
-          };
-        }
-        return data;
-      },
-      {
-        force: reloadTick > 0,
-        onUpdate: applyPayload,
-      }
-    )
+    fetchRouteSWR<ChannelPayload>(key, fetcher, {
+      force: reloadTick > 0,
+      signal: controller.signal,
+      onUpdate: applyPayload,
+    })
       .then((data) => {
         applyPayload(data);
       })
-      .catch(() => {
-        if (!cancelled) {
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (err instanceof RouteFetchError) {
+          setDbUnavailable(err.dbUnavailable);
+          setError(err.message);
+        } else {
+          setDbUnavailable(false);
           setError("Unable to load channel.");
-          setLoadedSlug(slug);
         }
+        setChannel(null);
+        setLoadedSlug(slug);
       });
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [slug, reloadTick]);
 
@@ -352,134 +332,235 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
   };
 
   const isOwnChannel = channel?.isOwnChannel !== false;
+  const connectionsRef = useRef<ConnectionWithBlock[]>(connections);
+  const channelRef = useRef<ChannelDetail | null>(channel);
+  const draggedConnectionIdRef = useRef<string | null>(draggedConnectionId);
+  const dragOverConnectionIdRef = useRef<string | null>(dragOverConnectionId);
 
-  const handleDisconnect = async (connectionId: string) => {
-    if (!isOwnChannel) return;
-    if (!authenticated) {
-      promptSignIn("disconnect blocks from this channel");
-      return;
-    }
-    const res = await fetch(
-      `/api/connections?connectionId=${encodeURIComponent(connectionId)}`,
-      { method: "DELETE" }
-    );
-    if (res.status === 401) {
-      promptSignIn("disconnect blocks from this channel");
-      return;
-    }
-    if (res.ok) {
-      invalidateRouteCache("/api/channels");
-      invalidateRouteCache("/api/feed");
-      invalidateRouteCache("/api/users");
-      setChannel((prev) => {
-        if (!prev) return prev;
-        const next = {
-          ...prev,
-          blockCount: Math.max(0, prev.blockCount - 1),
-          connections: prev.connections.filter(
-            (c) => c.connectionId !== connectionId
-          ),
-        };
-        setCachedRoute(channelRouteKey(slug), { channel: next });
-        return next;
+  useEffect(() => {
+    connectionsRef.current = connections;
+    channelRef.current = channel;
+  }, [connections, channel]);
+
+  useEffect(() => {
+    draggedConnectionIdRef.current = draggedConnectionId;
+    dragOverConnectionIdRef.current = dragOverConnectionId;
+  }, [draggedConnectionId, dragOverConnectionId]);
+
+  const handleDisconnect = useCallback(
+    async (connectionId: string) => {
+      if (!isOwnChannel) return;
+      if (!authenticated) {
+        promptSignIn("disconnect blocks from this channel");
+        return;
+      }
+      const res = await fetch(
+        `/api/connections?connectionId=${encodeURIComponent(connectionId)}`,
+        { method: "DELETE" }
+      );
+      if (res.status === 401) {
+        promptSignIn("disconnect blocks from this channel");
+        return;
+      }
+      if (res.ok) {
+        invalidateRouteCache("/api/channels");
+        invalidateRouteCache("/api/feed");
+        invalidateRouteCache("/api/users");
+        setChannel((prev) => {
+          if (!prev) return prev;
+          const next = {
+            ...prev,
+            blockCount: Math.max(0, prev.blockCount - 1),
+            connections: prev.connections.filter(
+              (c) => c.connectionId !== connectionId
+            ),
+          };
+          setCachedRoute(channelRouteKey(slug), { channel: next });
+          return next;
+        });
+      }
+    },
+    [authenticated, isOwnChannel, promptSignIn, slug]
+  );
+
+  const handleTogglePin = useCallback(
+    async (conn: ConnectionWithBlock) => {
+      if (!isOwnChannel) return;
+      if (!authenticated) {
+        promptSignIn("pin or unpin blocks");
+        return;
+      }
+      const res = await fetch("/api/connections", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          connectionId: conn.connectionId,
+          isPinned: !conn.isPinned,
+        }),
       });
-    }
-  };
+      if (res.status === 401) {
+        promptSignIn("pin or unpin blocks");
+        return;
+      }
+      if (res.ok) {
+        loadChannel();
+      }
+    },
+    [authenticated, isOwnChannel, loadChannel, promptSignIn]
+  );
 
-  const handleTogglePin = async (conn: ConnectionWithBlock) => {
-    if (!isOwnChannel) return;
-    if (!authenticated) {
-      promptSignIn("pin or unpin blocks");
-      return;
-    }
-    const res = await fetch("/api/connections", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        connectionId: conn.connectionId,
-        isPinned: !conn.isPinned,
-      }),
-    });
-    if (res.status === 401) {
-      promptSignIn("pin or unpin blocks");
-      return;
-    }
-    if (res.ok) {
-      loadChannel();
-    }
-  };
+  const handleCardTogglePin = useCallback(
+    (connectionId: string) => {
+      const match = connectionsRef.current.find(
+        (c) => c.connectionId === connectionId
+      );
+      if (match) {
+        void handleTogglePin(match);
+      }
+    },
+    [handleTogglePin]
+  );
 
-  const handleReorderDrop = async (targetConnectionId: string) => {
-    if (!isOwnChannel) {
+  const handleCardDisconnect = useCallback(
+    (connectionId: string) => {
+      void handleDisconnect(connectionId);
+    },
+    [handleDisconnect]
+  );
+
+  const handleReorderDrop = useCallback(
+    async (targetConnectionId: string) => {
+      const currentDraggedId = draggedConnectionIdRef.current;
+      const currentChannel = channelRef.current;
+      if (!isOwnChannel) {
+        setDraggedConnectionId(null);
+        setDragOverConnectionId(null);
+        return;
+      }
+      if (!authenticated) {
+        setDraggedConnectionId(null);
+        setDragOverConnectionId(null);
+        promptSignIn("reorder blocks in this channel");
+        return;
+      }
+      if (
+        sortMode !== "manual" ||
+        !currentChannel ||
+        !currentDraggedId ||
+        currentDraggedId === targetConnectionId
+      ) {
+        setDraggedConnectionId(null);
+        setDragOverConnectionId(null);
+        return;
+      }
+
+      const list = [...currentChannel.connections];
+      const fromIndex = list.findIndex(
+        (c) => c.connectionId === currentDraggedId
+      );
+      const toIndex = list.findIndex(
+        (c) => c.connectionId === targetConnectionId
+      );
+      if (fromIndex === -1 || toIndex === -1) {
+        setDraggedConnectionId(null);
+        setDragOverConnectionId(null);
+        return;
+      }
+
+      const [moved] = list.splice(fromIndex, 1);
+      list.splice(toIndex, 0, moved);
+
+      const prevItem = list[toIndex - 1];
+      const nextItem = list[toIndex + 1];
+      let newPosition: number;
+      if (prevItem && nextItem) {
+        newPosition = (prevItem.position + nextItem.position) / 2;
+      } else if (nextItem) {
+        newPosition = nextItem.position - 1000;
+      } else if (prevItem) {
+        newPosition = prevItem.position + 1000;
+      } else {
+        newPosition = 1000;
+      }
+
+      const updatedMoved = { ...moved, position: newPosition };
+      list[toIndex] = updatedMoved;
+
+      setChannel({ ...currentChannel, connections: list });
       setDraggedConnectionId(null);
       setDragOverConnectionId(null);
-      return;
-    }
-    if (!authenticated) {
-      setDraggedConnectionId(null);
+
+      try {
+        const res = await fetch("/api/connections", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            connectionId: moved.connectionId,
+            position: newPosition,
+          }),
+        });
+        if (!res.ok) {
+          loadChannel();
+          return;
+        }
+        setCachedRoute(channelRouteKey(slug), {
+          channel: { ...currentChannel, connections: list },
+        });
+      } catch {
+        loadChannel();
+      }
+    },
+    [authenticated, isOwnChannel, loadChannel, promptSignIn, slug, sortMode]
+  );
+
+  const handleCardDragStart = useCallback(
+    (e: React.DragEvent, connectionId: string) => {
+      if (!isOwnChannel || sortMode !== "manual") return;
+      e.dataTransfer.effectAllowed = "move";
+      draggedConnectionIdRef.current = connectionId;
+      setDraggedConnectionId(connectionId);
+    },
+    [isOwnChannel, sortMode]
+  );
+
+  const handleCardDragOver = useCallback(
+    (e: React.DragEvent, connectionId: string) => {
+      if (
+        isOwnChannel &&
+        sortMode === "manual" &&
+        draggedConnectionIdRef.current
+      ) {
+        e.preventDefault();
+        if (dragOverConnectionIdRef.current !== connectionId) {
+          dragOverConnectionIdRef.current = connectionId;
+          setDragOverConnectionId(connectionId);
+        }
+      }
+    },
+    [isOwnChannel, sortMode]
+  );
+
+  const handleCardDragLeave = useCallback((connectionId: string) => {
+    if (dragOverConnectionIdRef.current === connectionId) {
+      dragOverConnectionIdRef.current = null;
       setDragOverConnectionId(null);
-      promptSignIn("reorder blocks in this channel");
-      return;
     }
-    if (
-      sortMode !== "manual" ||
-      !channel ||
-      !draggedConnectionId ||
-      draggedConnectionId === targetConnectionId
-    ) {
-      setDraggedConnectionId(null);
-      setDragOverConnectionId(null);
-      return;
-    }
+  }, []);
 
-    const list = [...channel.connections];
-    const fromIndex = list.findIndex(
-      (c) => c.connectionId === draggedConnectionId
-    );
-    const toIndex = list.findIndex(
-      (c) => c.connectionId === targetConnectionId
-    );
-    if (fromIndex === -1 || toIndex === -1) {
-      setDraggedConnectionId(null);
-      setDragOverConnectionId(null);
-      return;
-    }
-
-    const [moved] = list.splice(fromIndex, 1);
-    list.splice(toIndex, 0, moved);
-
-    const prevItem = list[toIndex - 1];
-    const nextItem = list[toIndex + 1];
-    let newPosition: number;
-    if (prevItem && nextItem) {
-      newPosition = (prevItem.position + nextItem.position) / 2;
-    } else if (nextItem) {
-      newPosition = nextItem.position - 1000;
-    } else if (prevItem) {
-      newPosition = prevItem.position + 1000;
-    } else {
-      newPosition = 1000;
-    }
-
-    const updatedMoved = { ...moved, position: newPosition };
-    list[toIndex] = updatedMoved;
-
-    setChannel({ ...channel, connections: list });
-    setDraggedConnectionId(null);
-    setDragOverConnectionId(null);
-
-    await fetch("/api/connections", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        connectionId: moved.connectionId,
-        position: newPosition,
-      }),
-    });
-    setCachedRoute(channelRouteKey(slug), {
-      channel: { ...channel, connections: list },
-    });
-  };
+  const handleCardDrop = useCallback(
+    (e: React.DragEvent, connectionId: string) => {
+      if (
+        isOwnChannel &&
+        sortMode === "manual" &&
+        draggedConnectionIdRef.current
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        void handleReorderDrop(connectionId);
+      }
+    },
+    [handleReorderDrop, isOwnChannel, sortMode]
+  );
 
   // Full-channel drag-and-drop file upload handlers
   const handleCanvasDragOver = (e: React.DragEvent) => {
@@ -572,7 +653,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
         </div>
       )}
 
-      <main className="mx-auto max-w-[1440px] px-4 py-8 sm:px-6 sm:py-10">
+      <main className="mx-auto max-w-[1440px] px-4 py-8 max-[520px]:pb-[78px] sm:px-6 sm:py-10">
         {loading ? (
           <p className="py-16 text-center text-sm text-arena-fg-muted">
             Loading channel...
@@ -662,52 +743,24 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
                   {paginatedConnections.items.map((conn, idx) => (
                     <BlockCard
                       key={conn.connectionId}
+                      connectionId={conn.connectionId}
                       block={conn.block}
                       priority={idx < 4}
                       isPinned={conn.isPinned}
                       draggable={isOwnChannel && sortMode === "manual"}
                       isDragTarget={dragOverConnectionId === conn.connectionId}
-                      onOpen={(b) => handleOpenBlock(b)}
+                      onOpen={handleOpenBlock}
                       onTogglePin={
-                        isOwnChannel ? () => void handleTogglePin(conn) : undefined
+                        isOwnChannel ? handleCardTogglePin : undefined
                       }
                       onDisconnect={
-                        isOwnChannel
-                          ? () => void handleDisconnect(conn.connectionId)
-                          : undefined
+                        isOwnChannel ? handleCardDisconnect : undefined
                       }
                       onConnectionsChanged={loadChannel}
-                      onDragStart={(e) => {
-                        if (!isOwnChannel || sortMode !== "manual") return;
-                        e.dataTransfer.effectAllowed = "move";
-                        setDraggedConnectionId(conn.connectionId);
-                      }}
-                      onDragOver={(e) => {
-                        if (
-                          isOwnChannel &&
-                          sortMode === "manual" &&
-                          draggedConnectionId
-                        ) {
-                          e.preventDefault();
-                          setDragOverConnectionId(conn.connectionId);
-                        }
-                      }}
-                      onDragLeave={() => {
-                        if (dragOverConnectionId === conn.connectionId) {
-                          setDragOverConnectionId(null);
-                        }
-                      }}
-                      onDrop={(e) => {
-                        if (
-                          isOwnChannel &&
-                          sortMode === "manual" &&
-                          draggedConnectionId
-                        ) {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          void handleReorderDrop(conn.connectionId);
-                        }
-                      }}
+                      onDragStart={handleCardDragStart}
+                      onDragOver={handleCardDragOver}
+                      onDragLeave={handleCardDragLeave}
+                      onDrop={handleCardDrop}
                     />
                   ))}
                 </div>

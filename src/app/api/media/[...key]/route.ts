@@ -11,6 +11,8 @@ import { ensureDemoStoreLoaded } from "@/lib/demo-store";
 import {
   buildMediaResponseHeaders,
   evaluateMediaAccessPolicy,
+  getCachedMediaAuth,
+  setCachedMediaAuth,
   type MediaReferenceRecord,
 } from "@/lib/media-access";
 import { resolveMediaPath } from "@/lib/storage";
@@ -64,6 +66,19 @@ async function resolveProductionMediaAccess(
   relativeKey: string
 ): Promise<{ allowed: boolean; isPrivateOnly: boolean }> {
   const normalizedKey = relativeKey.replace(/^\/+/, "");
+  const cached = getCachedMediaAuth(normalizedKey);
+  if (cached) {
+    if (cached.isPublic) {
+      return { allowed: true, isPrivateOnly: false };
+    }
+    const session = await getOptionalSession(request);
+    const viewerId = session?.user.id ?? null;
+    return {
+      allowed: viewerId !== null && cached.ownerIds.includes(viewerId),
+      isPrivateOnly: true,
+    };
+  }
+
   const keyCandidates = [normalizedKey, `/${normalizedKey}`];
 
   const rows = await db
@@ -88,8 +103,21 @@ async function resolveProductionMediaAccess(
     channelOwnerId: row.channelOwnerId ?? null,
   }));
 
-  // Fast path: if open/closed or unlinked, skip session DB lookup
+  const ownerIds = new Set<string>();
+  for (const ref of references) {
+    if (ref.blockAuthorId) ownerIds.add(ref.blockAuthorId);
+    if (ref.channelVisibility === "private" && ref.channelOwnerId) {
+      ownerIds.add(ref.channelOwnerId);
+    }
+  }
+
+  // Fast path: if open/closed or unlinked, cache public authorization and skip session lookup
   const guestDecision = evaluateMediaAccessPolicy(references, null);
+  setCachedMediaAuth(normalizedKey, {
+    isPublic: guestDecision.allowed,
+    ownerIds: Array.from(ownerIds),
+  });
+
   if (guestDecision.allowed) {
     return guestDecision;
   }
@@ -121,8 +149,45 @@ export async function GET(
     return NextResponse.json({ error: "Invalid media path." }, { status: 400 });
   }
 
+  const normalizedKey = relativeKey.replace(/^\/+/, "");
+  const cachedPublic = !demoMode
+    ? getCachedMediaAuth(normalizedKey)?.isPublic === true
+    : false;
+
+  let stat: Awaited<ReturnType<typeof fs.stat>> | null = null;
+  let etag = "";
+  let baseHeaders: Record<string, string> | null = null;
+
+  // Fast path: for cached-public keys, check file ETag / If-None-Match before touching Postgres
+  if (cachedPublic) {
+    try {
+      stat = await fs.stat(absolutePath);
+      if (!stat.isFile()) {
+        return NextResponse.json({ error: "Media not found." }, { status: 404 });
+      }
+    } catch {
+      return NextResponse.json({ error: "Media not found." }, { status: 404 });
+    }
+
+    const ext = path.extname(absolutePath).toLowerCase();
+    const contentType = MIME_BY_EXT[ext] ?? "application/octet-stream";
+    const filename = path.basename(absolutePath);
+    etag = buildEtag(filename, stat.size, stat.mtimeMs);
+    baseHeaders = buildMediaResponseHeaders({
+      contentType,
+      etag,
+      ext,
+      isPrivateOnly: false,
+    });
+
+    const ifNoneMatch = request.headers.get("if-none-match");
+    if (ifNoneMatch && ifNoneMatch.trim() === etag) {
+      return new NextResponse(null, { status: 304, headers: baseHeaders });
+    }
+  }
+
   let isPrivateOnly = false;
-  if (!demoMode) {
+  if (!demoMode && !cachedPublic) {
     try {
       const access = await resolveProductionMediaAccess(request, relativeKey);
       if (!access.allowed) {
@@ -130,36 +195,42 @@ export async function GET(
       }
       isPrivateOnly = access.isPrivateOnly;
     } catch {
-      // Fail closed if DB visibility cannot be verified for a non-demo request
+      // Fail closed on DB timeout/outage with 503 + Retry-After instead of 404
+      return NextResponse.json(
+        { error: "Media authorization temporarily unavailable." },
+        { status: 503, headers: { "Retry-After": "2" } }
+      );
+    }
+  }
+
+  if (!stat) {
+    try {
+      stat = await fs.stat(absolutePath);
+      if (!stat.isFile()) {
+        return NextResponse.json({ error: "Media not found." }, { status: 404 });
+      }
+    } catch {
       return NextResponse.json({ error: "Media not found." }, { status: 404 });
     }
   }
 
-  let stat;
-  try {
-    stat = await fs.stat(absolutePath);
-    if (!stat.isFile()) {
-      return NextResponse.json({ error: "Media not found." }, { status: 404 });
+  if (!baseHeaders) {
+    const ext = path.extname(absolutePath).toLowerCase();
+    const contentType = MIME_BY_EXT[ext] ?? "application/octet-stream";
+    const filename = path.basename(absolutePath);
+    etag = buildEtag(filename, stat.size, stat.mtimeMs);
+
+    baseHeaders = buildMediaResponseHeaders({
+      contentType,
+      etag,
+      ext,
+      isPrivateOnly,
+    });
+
+    const ifNoneMatch = request.headers.get("if-none-match");
+    if (ifNoneMatch && ifNoneMatch.trim() === etag) {
+      return new NextResponse(null, { status: 304, headers: baseHeaders });
     }
-  } catch {
-    return NextResponse.json({ error: "Media not found." }, { status: 404 });
-  }
-
-  const ext = path.extname(absolutePath).toLowerCase();
-  const contentType = MIME_BY_EXT[ext] ?? "application/octet-stream";
-  const filename = path.basename(absolutePath);
-  const etag = buildEtag(filename, stat.size, stat.mtimeMs);
-
-  const baseHeaders = buildMediaResponseHeaders({
-    contentType,
-    etag,
-    ext,
-    isPrivateOnly,
-  });
-
-  const ifNoneMatch = request.headers.get("if-none-match");
-  if (ifNoneMatch && ifNoneMatch.trim() === etag) {
-    return new NextResponse(null, { status: 304, headers: baseHeaders });
   }
 
   const rangeHeader = request.headers.get("range");

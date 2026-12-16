@@ -126,7 +126,7 @@ test("Pass 25: route-cache enforces bounded LRU cap and promotes touched entries
   assert.equal(getRouteCacheSize(), 3);
 
   // Touch /api/k1 so /api/k2 becomes the least-recently-used key
-  assert.equal(getCachedRoute<number>("/api/k1")?.data, 1);
+  assert.equal(getCachedRoute<number>("/api/k1", { touch: true })?.data, 1);
 
   setCachedRoute("/api/k4", 4, now);
   assert.equal(getRouteCacheSize(), 3);
@@ -199,7 +199,7 @@ test("Pass 25: TopBar caches unread count (60s TTL), dynamically imports modals,
   const topBar = readSrc("src/components/TopBar.tsx");
   const vaultProvider = readSrc("src/components/VaultOverlayProvider.tsx");
   const channelWorkspace = readSrc("src/components/ChannelWorkspace.tsx");
-  const arenaHub = readSrc("src/components/ArenaHubWorkspace.tsx");
+  const settingsWorkspace = readSrc("src/components/SettingsWorkspace.tsx");
 
   // TopBar 60s unread cache + dynamic modal splitting
   assert.match(topBar, /60_000/);
@@ -213,9 +213,9 @@ test("Pass 25: TopBar caches unread count (60s TTL), dynamically imports modals,
   assert.match(vaultProvider, /30_000/);
   assert.match(vaultProvider, /if\s*\(!open\)\s*return/);
 
-  // ChannelWorkspace dynamically splits PresentationMode; ArenaHub splits DiscoveryCacheSettingsPanel
+  // ChannelWorkspace dynamically splits PresentationMode; SettingsWorkspace splits DiscoveryCacheSettingsPanel
   assert.match(channelWorkspace, /PresentationMode[\s\S]*ssr:\s*false/);
-  assert.match(arenaHub, /DiscoveryCacheSettingsPanel[\s\S]*ssr:\s*false/);
+  assert.match(settingsWorkspace, /DiscoveryCacheSettingsPanel[\s\S]*ssr:\s*false/);
 });
 
 test("Pass 25: Grid images use lazy/async decoding, BlockCard uses React.memo, and globals.css enables content-visibility", () => {
@@ -240,7 +240,7 @@ test("Pass 25: Grid images use lazy/async decoding, BlockCard uses React.memo, a
   assert.match(globalsCss, /\.arena-block-grid\s*\{[\s\S]*?contain:\s*layout style;/);
   assert.match(
     globalsCss,
-    /\.arena-block-cell\s*\{[\s\S]*?content-visibility:\s*auto;[\s\S]*?contain-intrinsic-size:\s*315px 350px;/
+    /\.arena-block-cell\s*\{[\s\S]*?content-visibility:\s*auto;[\s\S]*?contain-intrinsic-size:\s*auto 280px;/
   );
 });
 

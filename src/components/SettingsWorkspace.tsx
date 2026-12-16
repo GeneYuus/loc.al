@@ -1,341 +1,367 @@
 "use client";
 
-import React, { useState } from "react";
-import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { motion } from "motion/react";
-import {
-  ArrowRight,
-  Check,
-  LayoutGrid,
-  Moon,
-  Palette,
-  PanelTop,
-  Sun,
-  Sunrise,
-  Sunset,
-  Table2,
-  User,
-} from "lucide-react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
+import { useSearchParams } from "next/navigation";
+import { ChevronRight } from "lucide-react";
 import { ArenaIcon } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
-import { QuietInfoPopover } from "@/components/QuietInfoPopover";
-import { useVaultOverlay } from "@/components/VaultOverlayProvider";
-import { useTheme } from "@/hooks/use-theme";
-import { IOS_SPRING_SNAPPY } from "@/lib/motion";
+import { AppearanceSplashSection } from "@/components/settings/AppearanceSplashSection";
+import { ArenaConnectionSection } from "@/components/settings/ArenaConnectionSection";
+import { AutoPruneQuotaSection } from "@/components/settings/AutoPruneQuotaSection";
+import { AutopilotChannelsSection } from "@/components/settings/AutopilotChannelsSection";
+import { GeneralProfileSection } from "@/components/settings/GeneralProfileSection";
+import { SystemArchiveSection } from "@/components/settings/SystemArchiveSection";
 import {
-  ARENA_THEME_METADATA,
-  COLORS,
-  resolveTwilightPalette,
-  type ArenaThemeMode,
-} from "@/lib/tokens";
-import type {
-  DefaultChannelViewPreference,
-  GridDensityPreference,
-  UserPreferencesSummary,
-  UserSummary,
-  UserThemePreference,
-} from "@/lib/types";
+  isSettingsSectionId,
+  SETTINGS_NAV_GROUPS,
+  SETTINGS_SECTION_IDS,
+  type SettingsSectionId,
+} from "@/components/settings/settings-types";
+import { useTheme } from "@/hooks/use-theme";
+import {
+  fetchJsonRoute,
+  fetchRouteSWR,
+  getCachedRoute,
+  invalidateRouteCache,
+  RouteFetchError,
+} from "@/lib/route-cache";
+import type { QuotaSummaryResponse, SyncStatusResponse } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-type SettingsTab = "appearance" | "profile";
-
-function renderThemeIcon(id: UserThemePreference) {
-  switch (id) {
-    case "light":
-      return <Sun className="h-3.5 w-3.5" aria-hidden="true" />;
-    case "dark":
-      return <Moon className="h-3.5 w-3.5" aria-hidden="true" />;
-    case "dawn":
-      return <Sunrise className="h-3.5 w-3.5" aria-hidden="true" />;
-    case "dusk":
-    case "twilight":
-      return <Sunset className="h-3.5 w-3.5" aria-hidden="true" />;
-    default:
-      return <Palette className="h-3.5 w-3.5" aria-hidden="true" />;
+const DiscoveryCacheSettingsPanel = dynamic(
+  () =>
+    import("@/components/DiscoveryCacheSettingsPanel").then(
+      (m) => m.DiscoveryCacheSettingsPanel
+    ),
+  {
+    ssr: false,
+    loading: () => (
+      <p className="text-xs text-arena-fg-muted">Loading Discovery cache…</p>
+    ),
   }
-}
+);
 
-function ThemeSwatchPreview({
-  themeId,
-  activeTwilightMode,
-}: {
-  themeId: UserThemePreference;
-  activeTwilightMode: ArenaThemeMode;
-}) {
-  if (themeId === "twilight") {
-    const phases: readonly { mode: ArenaThemeMode; label: string; range: string }[] = [
-      { mode: "dawn", label: "Dawn", range: "05:00" },
-      { mode: "light", label: "Light", range: "09:00" },
-      { mode: "dusk", label: "Dusk", range: "17:00" },
-      { mode: "dark", label: "Dark", range: "21:00" },
-    ];
-    return (
-      <div className="grid h-16 grid-cols-4 overflow-hidden rounded-[2px] border border-arena-border">
-        {phases.map((phase) => {
-          const p = COLORS[phase.mode];
-          const isCurrent = phase.mode === activeTwilightMode;
-          return (
-            <div
-              key={phase.mode}
-              style={{
-                backgroundColor: p.gray0,
-                color: p.gray7,
-                borderColor: p.gray3,
-              }}
-              className="flex flex-col justify-between border-r p-1.5 last:border-r-0"
-            >
-              <div className="flex items-center justify-between gap-1">
-                <span
-                  style={{ backgroundColor: p.green3 }}
-                  className="inline-block h-1.5 w-1.5 rounded-full"
-                />
-                {isCurrent && (
-                  <span
-                    style={{ color: p.blue2 }}
-                    className="arena-mono-axis text-[9px] font-medium"
-                  >
-                    NOW
-                  </span>
-                )}
-              </div>
-              <span className="truncate text-[10px] font-medium leading-none">
-                {phase.label}
-              </span>
-            </div>
-          );
-        })}
-      </div>
-    );
-  }
-
-  if (themeId === "system") {
-    return (
-      <div className="grid h-16 grid-cols-2 overflow-hidden rounded-[2px] border border-arena-border">
-        {(["light", "dark"] as const).map((mode) => {
-          const p = COLORS[mode];
-          return (
-            <div
-              key={mode}
-              style={{
-                backgroundColor: p.gray0,
-                color: p.gray7,
-                borderColor: p.gray3,
-              }}
-              className="flex flex-col justify-between border-r p-2 last:border-r-0"
-            >
-              <div className="flex items-center gap-1">
-                <span
-                  style={{ backgroundColor: p.gray1, borderColor: p.gray3 }}
-                  className="h-2.5 w-6 rounded-[1px] border"
-                />
-                <span
-                  style={{ backgroundColor: p.green3 }}
-                  className="h-1.5 w-1.5 rounded-full"
-                />
-              </div>
-              <span className="text-[10px] font-medium capitalize">{mode}</span>
-            </div>
-          );
-        })}
-      </div>
-    );
-  }
-
-  const p = COLORS[themeId];
-  return (
-    <div
-      style={{
-        backgroundColor: p.gray0,
-        color: p.gray7,
-        borderColor: p.gray3,
-      }}
-      className="flex h-16 flex-col justify-between overflow-hidden rounded-[2px] border p-2.5"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <span
-            style={{ backgroundColor: p.gray7 }}
-            className="h-2 w-8 rounded-[1px]"
-          />
-          <span
-            style={{ backgroundColor: p.gray4 }}
-            className="h-2 w-5 rounded-[1px]"
-          />
-        </div>
-        <div className="flex items-center gap-1">
-          <span
-            style={{ backgroundColor: p.green3 }}
-            className="h-2 w-2 rounded-full"
-            title="Open channel accent"
-          />
-          <span
-            style={{ backgroundColor: p.red3 }}
-            className="h-2 w-2 rounded-full"
-            title="Private channel accent"
-          />
-        </div>
-      </div>
-      <div className="grid grid-cols-3 gap-1.5">
-        <div
-          style={{ backgroundColor: p.gray1, borderColor: p.gray3 }}
-          className="h-5 rounded-[1px] border"
-        />
-        <div
-          style={{ backgroundColor: p.green1, borderColor: p.green2 }}
-          className="h-5 rounded-[1px] border"
-        />
-        <div
-          style={{ backgroundColor: p.red1, borderColor: p.red2 }}
-          className="h-5 rounded-[1px] border"
-        />
-      </div>
-    </div>
-  );
-}
+const SYNC_STATUS_KEY = "/api/sync/status";
+const SYNC_QUOTA_KEY = "/api/sync/quota";
 
 export function SettingsWorkspace() {
-  const router = useRouter();
-  const pathname = usePathname();
   const searchParams = useSearchParams();
-  const activeTab: SettingsTab =
-    searchParams.get("tab") === "profile" ? "profile" : "appearance";
+  const { authenticated } = useAuth();
+  const { theme, themePreference } = useTheme();
 
-  const handleTabChange = (nextTab: SettingsTab) => {
-    const params = new URLSearchParams(searchParams.toString());
-    if (nextTab === "appearance") {
-      params.delete("tab");
-    } else {
-      params.set("tab", nextTab);
+  const [activeSection, setActiveSection] =
+    useState<SettingsSectionId>("general");
+
+  // Shared Sync & Quota state hydrated once via SWR
+  const cachedStatus =
+    getCachedRoute<SyncStatusResponse | null>(SYNC_STATUS_KEY, {
+      touch: false,
+    })?.data ?? null;
+  const cachedQuota =
+    getCachedRoute<QuotaSummaryResponse | null>(SYNC_QUOTA_KEY, {
+      touch: false,
+    })?.data ?? null;
+
+  const [status, setStatus] = useState<SyncStatusResponse | null>(cachedStatus);
+  const [quota, setQuota] = useState<QuotaSummaryResponse | null>(cachedQuota);
+  const [statusLoaded, setStatusLoaded] = useState(Boolean(cachedStatus));
+  const statusRequestSeqRef = useRef(0);
+  const quotaRequestSeqRef = useRef(0);
+
+  const fetchQuota = useCallback(
+    async (
+      force = false,
+      signal?: AbortSignal,
+      options?: { skipRemoteProbe?: boolean }
+    ) => {
+      const reqSeq = ++quotaRequestSeqRef.current;
+      if (force) {
+        invalidateRouteCache(SYNC_QUOTA_KEY);
+      }
+
+      const url = options?.skipRemoteProbe
+        ? `${SYNC_QUOTA_KEY}?skipRemoteProbe=1`
+        : SYNC_QUOTA_KEY;
+
+      const applyQuota = (quotaData: QuotaSummaryResponse | null) => {
+        if (quotaRequestSeqRef.current !== reqSeq) return;
+        if (quotaData) {
+          setQuota(quotaData);
+        }
+      };
+
+      try {
+        const quotaData = await fetchRouteSWR<QuotaSummaryResponse>(
+          SYNC_QUOTA_KEY,
+          () => fetchJsonRoute<QuotaSummaryResponse>(url, { signal }),
+          { force, signal, onUpdate: applyQuota }
+        ).catch(() => null);
+        applyQuota(quotaData);
+      } catch {
+        // Ignore transient or aborted quota fetches
+      }
+    },
+    []
+  );
+
+  const fetchSyncStatus = useCallback(
+    async (
+      force = false,
+      options?: {
+        includeQuota?: boolean;
+        skipRemoteProbe?: boolean;
+        signal?: AbortSignal;
+      }
+    ) => {
+      const includeQuota = options?.includeQuota ?? true;
+      const signal = options?.signal;
+      const reqSeq = ++statusRequestSeqRef.current;
+      if (force) {
+        invalidateRouteCache(SYNC_STATUS_KEY);
+        if (includeQuota) {
+          invalidateRouteCache(SYNC_QUOTA_KEY);
+        }
+      }
+
+      const applyStatus = (data: SyncStatusResponse | null) => {
+        if (statusRequestSeqRef.current !== reqSeq) return;
+        setStatus(data);
+        setStatusLoaded(true);
+      };
+
+      try {
+        const statusPromise = fetchRouteSWR<SyncStatusResponse>(
+          SYNC_STATUS_KEY,
+          () => fetchJsonRoute<SyncStatusResponse>(SYNC_STATUS_KEY, { signal }),
+          { force, signal, onUpdate: applyStatus }
+        ).catch((err: unknown) => {
+          if (err instanceof RouteFetchError && err.status === 401) {
+            return null;
+          }
+          return null;
+        });
+
+        const quotaPromise = includeQuota
+          ? fetchQuota(force, signal, {
+              skipRemoteProbe: options?.skipRemoteProbe,
+            })
+          : Promise.resolve();
+
+        const [statusData] = await Promise.all([statusPromise, quotaPromise]);
+
+        applyStatus(statusData);
+        if (statusData === null && statusRequestSeqRef.current === reqSeq) {
+          setQuota(null);
+        }
+      } catch {
+        if (statusRequestSeqRef.current === reqSeq) {
+          setStatusLoaded(true);
+        }
+      }
+    },
+    [fetchQuota]
+  );
+
+  useEffect(() => {
+    if (!authenticated) return;
+    const controller = new AbortController();
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (cancelled) return;
+      void fetchSyncStatus(false, {
+        includeQuota: true,
+        signal: controller.signal,
+      });
+    });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [authenticated, fetchSyncStatus]);
+
+  const effectiveStatus = authenticated ? status : null;
+  const effectiveQuota = authenticated ? quota : null;
+  const effectiveStatusLoaded = !authenticated || statusLoaded;
+
+  // Poll sync status while a run is actively queued or running (visibility-aware,
+  // settled setTimeout, and decoupled from heavy /api/sync/quota polling)
+  const hasActiveRun = Boolean(
+    effectiveStatus?.runs?.some(
+      (run) => run.status === "running" || run.status === "queued"
+    )
+  );
+  const wasActiveRunRef = useRef(false);
+
+  useEffect(() => {
+    if (authenticated && wasActiveRunRef.current && !hasActiveRun) {
+      // Refresh local quota counts after a sync run finishes without firing a live remote probe
+      void fetchQuota(true, undefined, { skipRemoteProbe: true });
     }
-    const query = params.toString();
-    router.push(query ? `${pathname}?${query}` : pathname, { scroll: false });
-  };
+    wasActiveRunRef.current = hasActiveRun;
+  }, [authenticated, hasActiveRun, fetchQuota]);
 
-  const {
-    authenticated,
-    user,
-    preferences,
-    applyAuthSnapshot,
-  } = useAuth();
-  const { theme, themePreference, setTheme } = useTheme();
-  const {
-    showLandingSplash,
-    savingSplashPref,
-    setShowLandingSplash,
-    openSplash,
-  } = useVaultOverlay();
+  useEffect(() => {
+    if (!authenticated || activeSection !== "auto-prune") return;
+    const controller = new AbortController();
+    void fetchQuota(false, controller.signal, { skipRemoteProbe: true });
+    return () => {
+      controller.abort();
+    };
+  }, [authenticated, activeSection, fetchQuota]);
 
-  const [savingPref, setSavingPref] = useState(false);
-  const [prefNotice, setPrefNotice] = useState<string | null>(null);
-  const [prefError, setPrefError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!authenticated || !hasActiveRun) return;
+    let cancelled = false;
+    let timerId: number | null = null;
+    let activeController: AbortController | null = null;
 
-  // Profile form state (draft overrides fall back to user profile)
-  const [fullNameDraft, setFullNameDraft] = useState<string | null>(null);
-  const [avatarPathDraft, setAvatarPathDraft] = useState<string | null>(null);
-  const [savingProfile, setSavingProfile] = useState(false);
-  const [profileNotice, setProfileNotice] = useState<string | null>(null);
-  const [profileError, setProfileError] = useState<string | null>(null);
+    const scheduleNext = () => {
+      if (cancelled || document.hidden) return;
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        void tick();
+      }, 3500);
+    };
 
-  const fullName = fullNameDraft ?? user?.fullName ?? "";
-  const avatarPath = avatarPathDraft ?? user?.avatarPath ?? "";
+    const tick = async () => {
+      if (cancelled || document.hidden) return;
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+      await fetchSyncStatus(true, {
+        includeQuota: false,
+        signal: controller.signal,
+      });
+      scheduleNext();
+    };
 
-  const activeTwilightMode = resolveTwilightPalette();
+    const handleVisibilityChange = () => {
+      if (cancelled) return;
+      if (document.hidden) {
+        if (timerId !== null) {
+          window.clearTimeout(timerId);
+          timerId = null;
+        }
+      } else if (timerId === null) {
+        void tick();
+      }
+    };
 
-  const persistPreferences = async (
-    patch: Partial<
-      Pick<
-        UserPreferencesSummary,
-        "theme" | "defaultChannelView" | "gridDensity"
-      >
-    >
-  ) => {
-    setPrefError(null);
-    setPrefNotice(null);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    scheduleNext();
 
-    if (patch.theme) {
-      setTheme(patch.theme);
+    return () => {
+      cancelled = true;
+      activeController?.abort();
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [authenticated, hasActiveRun, fetchSyncStatus]);
+
+  // Jump helper with hash sync
+  const jumpToSection = useCallback((id: SettingsSectionId, smooth = true) => {
+    setActiveSection(id);
+    if (typeof window !== "undefined") {
+      const targetHash = `#${id}`;
+      if (window.location.hash !== targetHash) {
+        window.history.replaceState(null, "", `${window.location.pathname}${targetHash}`);
+      }
+      const el = document.getElementById(id);
+      if (el) {
+        el.scrollIntoView({
+          behavior: smooth ? "smooth" : "auto",
+          block: "start",
+        });
+      }
+    }
+  }, []);
+
+  // Honor initial #hash, ?section=<id>, or legacy ?tab=profile|appearance
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const rawHash = window.location.hash.replace(/^#/, "");
+    const rawSection = searchParams.get("section");
+    const rawTab = searchParams.get("tab");
+
+    let target: SettingsSectionId | null = null;
+    if (isSettingsSectionId(rawHash)) {
+      target = rawHash;
+    } else if (isSettingsSectionId(rawSection)) {
+      target = rawSection;
+    } else if (rawTab === "profile") {
+      target = "general";
+    } else if (rawTab === "appearance") {
+      target = "appearance";
     }
 
-    if (!authenticated) {
-      setPrefNotice(
-        patch.theme
-          ? `Applied ${patch.theme} theme in this browser. Sign in to sync preferences across devices.`
-          : "Sign in to save layout preferences to your account."
-      );
+    if (target) {
+      const resolvedTarget = target;
+      const timer = window.setTimeout(() => {
+        setActiveSection(resolvedTarget);
+        const el = document.getElementById(resolvedTarget);
+        el?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 90);
+      return () => window.clearTimeout(timer);
+    }
+  }, [searchParams]);
+
+  // IntersectionObserver scroll-spy across all 7 anchored sections
+  useEffect(() => {
+    if (typeof window === "undefined" || !("IntersectionObserver" in window)) {
       return;
     }
+    const elements = SETTINGS_SECTION_IDS.map((id) =>
+      document.getElementById(id)
+    ).filter((el): el is HTMLElement => el !== null);
+    if (elements.length === 0) return;
 
-    setSavingPref(true);
-    try {
-      const res = await fetch("/api/auth/preferences", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(patch),
-      });
-      const data = (await res.json()) as {
-        preferences?: UserPreferencesSummary;
-        error?: string;
-      };
-      if (!res.ok || !data.preferences) {
-        setPrefError(data.error ?? "Unable to save preferences.");
-        return;
+    const visibleRatios = new Map<SettingsSectionId, number>();
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const id = entry.target.id;
+          if (isSettingsSectionId(id)) {
+            if (entry.isIntersecting) {
+              visibleRatios.set(id, entry.intersectionRatio);
+            } else {
+              visibleRatios.delete(id);
+            }
+          }
+        }
+        if (visibleRatios.size > 0) {
+          // Pick the topmost visible section in document order
+          for (const id of SETTINGS_SECTION_IDS) {
+            if (visibleRatios.has(id)) {
+              setActiveSection(id);
+              break;
+            }
+          }
+        }
+      },
+      {
+        rootMargin: "-80px 0px -55% 0px",
+        threshold: [0, 0.1, 0.25, 0.5],
       }
-      applyAuthSnapshot({
-        authenticated: true,
-        preferences: data.preferences,
-      });
-      setPrefNotice("Preferences saved.");
-    } catch {
-      setPrefError("Network error while saving preferences.");
-    } finally {
-      setSavingPref(false);
-    }
-  };
+    );
 
-  const handleSaveProfile = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!authenticated) return;
-    setSavingProfile(true);
-    setProfileError(null);
-    setProfileNotice(null);
-
-    try {
-      const res = await fetch("/api/profile", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          fullName: fullName.trim() || null,
-          avatarPath: avatarPath.trim() || null,
-        }),
-      });
-      const data = (await res.json()) as {
-        user?: UserSummary;
-        error?: string;
-      };
-      if (!res.ok || !data.user) {
-        setProfileError(data.error ?? "Unable to update profile.");
-        return;
-      }
-      applyAuthSnapshot({ user: data.user });
-      setFullNameDraft(null);
-      setAvatarPathDraft(null);
-      setProfileNotice("Profile updated.");
-    } catch {
-      setProfileError("Network error while saving profile.");
-    } finally {
-      setSavingProfile(false);
+    for (const el of elements) {
+      observer.observe(el);
     }
-  };
+    return () => observer.disconnect();
+  }, []);
+
+  const allNavItems = SETTINGS_NAV_GROUPS.flatMap((g) => g.items);
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-
-      <main className="mx-auto max-w-[1440px] space-y-8 px-[65px] py-[35px] pb-[max(5.5rem,calc(4.25rem+env(safe-area-inset-bottom)))] max-[520px]:px-[15px] max-[520px]:pt-[15px] min-[521px]:pb-12">
-        {/* Settings Header */}
-        <section className="flex flex-col justify-between gap-4 border-b border-arena-surface pb-6 md:flex-row md:items-end">
+      <main className="arena-settings-shell pb-[max(5.5rem,calc(4.25rem+env(safe-area-inset-bottom)))] min-[521px]:pb-16">
+        {/* Compact Page Header */}
+        <header className="mb-8 flex flex-wrap items-end justify-between gap-4 border-b border-arena-surface pb-5">
           <div className="min-w-0 space-y-1">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-arena-fg-muted">
+            <div className="flex items-center gap-2 text-xs text-arena-fg-muted">
               <ArenaIcon name="ArenaLogo" size={12} />
               <span className="capitalize">
                 {theme}
@@ -346,394 +372,135 @@ export function SettingsWorkspace() {
               Settings
             </h1>
           </div>
+        </header>
 
-          {/* Section Tabs */}
-          <div
-            role="tablist"
-            aria-label="Settings sections"
-            className="inline-flex shrink-0 items-center gap-1 self-start rounded-[3px] border border-arena-border bg-arena-surface p-1 md:self-auto"
-          >
-            {(
-              [
-                { id: "appearance", label: "Appearance" },
-                { id: "profile", label: "Profile" },
-              ] as const
-            ).map((tab) => (
+        {/* Mobile / Tablet Compact Horizontal Scroll-Snap Rail */}
+        <nav
+          aria-label="Settings sections"
+          className="mb-6 flex snap-x gap-1.5 overflow-x-auto border-b border-arena-surface pb-3 min-[901px]:hidden"
+        >
+          {allNavItems.map((item) => {
+            const active = activeSection === item.id;
+            return (
               <button
-                key={tab.id}
+                key={item.id}
                 type="button"
-                role="tab"
-                aria-selected={activeTab === tab.id}
-                onClick={() => handleTabChange(tab.id)}
+                data-active={active ? "true" : undefined}
+                aria-current={active ? "location" : undefined}
+                onClick={() => jumpToSection(item.id)}
                 className={cn(
-                  "cursor-pointer whitespace-nowrap rounded-[2px] px-3 py-1.5 text-xs font-medium transition-colors",
-                  activeTab === tab.id
-                    ? "border border-arena-border bg-arena-bg text-arena-fg"
-                    : "border border-transparent text-arena-fg-muted hover:text-arena-fg"
+                  "shrink-0 snap-start cursor-pointer whitespace-nowrap rounded-[var(--arena-radius-1)] px-3 py-1.5 text-xs transition-colors",
+                  active
+                    ? "bg-arena-gray-2 font-medium text-arena-fg"
+                    : "bg-arena-bg text-arena-fg-secondary hover:bg-arena-gray-1 hover:text-arena-fg"
                 )}
               >
-                {tab.label}
+                {item.shortLabel}
               </button>
-            ))}
-          </div>
-        </section>
+            );
+          })}
+        </nav>
 
-        {/* TAB 1: APPEARANCE (1:1 ARE.NA THEMES + TWILIGHT) */}
-        {activeTab === "appearance" && (
-          <div className="space-y-10">
-            <section className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <h2 className="text-base font-medium text-arena-fg">Theme</h2>
-                  <QuietInfoPopover
-                    label="Twilight solar schedule"
-                    title="Twilight"
-                    items={[
-                      "05:00 Dawn",
-                      "09:00 Light",
-                      "17:00 Dusk",
-                      "21:00 Dark",
-                    ]}
-                  />
-                </div>
-                <Link
-                  href="/tokens"
-                  className="inline-flex shrink-0 items-center gap-1 text-xs text-arena-fg-muted hover:text-arena-fg hover:underline"
-                >
-                  <span>Token specimen</span>
-                  <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                </Link>
-              </div>
-
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {ARENA_THEME_METADATA.map((item) => {
-                  const selected = themePreference === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      disabled={savingPref}
-                      onClick={() => void persistPreferences({ theme: item.id })}
-                      aria-pressed={selected}
-                      className={cn(
-                        "group flex min-w-0 cursor-pointer flex-col gap-3 rounded-[3px] border p-4 text-left transition-colors",
-                        selected
-                          ? "border-arena-fg bg-arena-surface"
-                          : "border-arena-border bg-arena-bg hover:border-arena-border-strong hover:bg-arena-surface/60"
-                      )}
-                    >
-                      <ThemeSwatchPreview
-                        themeId={item.id}
-                        activeTwilightMode={activeTwilightMode}
-                      />
-
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 text-sm font-medium text-arena-fg">
-                            {renderThemeIcon(item.id)}
-                            <span>{item.label}</span>
-                          </span>
-                          {selected && (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-arena-open-fg">
-                              <Check className="h-3 w-3" aria-hidden="true" />
-                              <span>Active</span>
-                            </span>
-                          )}
-                        </div>
-                        <p className="arena-wrap-anywhere text-xs leading-relaxed text-arena-fg-muted">
-                          {item.description}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {prefNotice && (
-                <p className="text-xs text-arena-open-fg">{prefNotice}</p>
-              )}
-              {prefError && (
-                <p role="alert" className="text-xs text-arena-private-fg">
-                  {prefError}
-                </p>
-              )}
-            </section>
-
-            {/* Layout Preferences */}
-            <section className="grid gap-6 border-t border-arena-surface pt-8 md:grid-cols-2">
-              <div className="flex flex-col justify-between gap-3">
-                <h2 className="text-sm font-medium text-arena-fg">
-                  Default Channel View
-                </h2>
-                <div className="grid grid-cols-2 gap-2.5">
-                  {(
-                    [
-                      {
-                        id: "grid",
-                        label: "Grid",
-                        icon: LayoutGrid,
-                      },
-                      {
-                        id: "table",
-                        label: "Table",
-                        icon: Table2,
-                      },
-                    ] as const
-                  ).map((opt) => {
-                    const Icon = opt.icon;
-                    const active = preferences.defaultChannelView === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        disabled={savingPref}
-                        onClick={() =>
-                          void persistPreferences({
-                            defaultChannelView:
-                              opt.id as DefaultChannelViewPreference,
-                          })
-                        }
-                        className={cn(
-                          "inline-flex cursor-pointer items-center justify-center gap-2 rounded-[3px] border px-3 py-2.5 text-xs font-medium transition-colors",
-                          active
-                            ? "border-arena-fg bg-arena-fg text-arena-bg"
-                            : "border-arena-border bg-arena-bg text-arena-fg-secondary hover:border-arena-border-strong hover:text-arena-fg"
-                        )}
-                      >
-                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{opt.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="flex flex-col justify-between gap-3">
-                <h2 className="text-sm font-medium text-arena-fg">
-                  Grid Density
-                </h2>
-                <div className="grid grid-cols-2 gap-2.5">
-                  {(
-                    [
-                      { id: "comfortable", label: "Comfortable" },
-                      { id: "compact", label: "Compact" },
-                    ] as const
-                  ).map((opt) => {
-                    const active = preferences.gridDensity === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        disabled={savingPref}
-                        onClick={() =>
-                          void persistPreferences({
-                            gridDensity: opt.id as GridDensityPreference,
-                          })
-                        }
-                        className={cn(
-                          "inline-flex cursor-pointer items-center justify-center rounded-[3px] border px-3 py-2.5 text-xs font-medium transition-colors",
-                          active
-                            ? "border-arena-fg bg-arena-fg text-arena-bg"
-                            : "border-arena-border bg-arena-bg text-arena-fg-secondary hover:border-arena-border-strong hover:text-arena-fg"
-                        )}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </section>
-
-            {/* Home Splash Screen Preference */}
-            <section className="flex flex-col gap-4 rounded-[3px] border border-arena-border bg-arena-surface p-5 sm:flex-row sm:items-center sm:justify-between">
-              <div className="min-w-0 space-y-0.5">
-                <div className="flex items-center gap-2">
-                  <PanelTop
-                    className="h-4 w-4 text-arena-fg-secondary"
-                    aria-hidden="true"
-                  />
-                  <h2 className="text-sm font-medium text-arena-fg">
-                    Home Splash
-                  </h2>
-                </div>
-                <p className="text-xs text-arena-fg-muted">
-                  Once per browser session.
-                </p>
-              </div>
-
-              <div className="flex shrink-0 flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={openSplash}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-border bg-arena-bg px-3 py-2 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
-                >
-                  <span>Preview</span>
-                </button>
-
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={showLandingSplash}
-                  aria-label="Show splash screen on home visits"
-                  disabled={savingSplashPref}
-                  onClick={async () => {
-                    const next = !showLandingSplash;
-                    setPrefError(null);
-                    await setShowLandingSplash(next);
-                    setPrefNotice(
-                      authenticated
-                        ? next
-                          ? "Home splash screen enabled for your account."
-                          : "Home splash screen disabled for your account."
-                        : next
-                          ? "Home splash screen enabled in this browser."
-                          : "Home splash screen disabled in this browser."
-                    );
-                  }}
-                  className="inline-flex cursor-pointer items-center gap-2.5 disabled:opacity-60"
-                >
-                  <span
-                    className={cn(
-                      "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors",
-                      showLandingSplash
-                        ? "border-arena-fg bg-arena-fg"
-                        : "border-arena-border-strong bg-arena-bg"
-                    )}
-                  >
-                    <motion.span
-                      initial={false}
-                      animate={{ x: showLandingSplash ? 16 : 0 }}
-                      transition={IOS_SPRING_SNAPPY}
-                      className={cn(
-                        "block h-3.5 w-3.5 rounded-full shadow-sm",
-                        showLandingSplash
-                          ? "bg-arena-bg"
-                          : "bg-arena-fg-muted"
-                      )}
+        {/* Are.na 12-Column Settings Grid */}
+        <div className="arena-settings-grid">
+          {/* Desktop Sticky Left Rail */}
+          <aside className="arena-settings-rail max-[900px]:hidden">
+            <nav aria-label="Settings navigation">
+              {SETTINGS_NAV_GROUPS.map((group, groupIndex) => (
+                <div key={group.id}>
+                  {groupIndex > 0 && (
+                    <div
+                      aria-hidden="true"
+                      className="arena-settings-nav-divider"
                     />
-                  </span>
-                  <span className="arena-mono-axis min-w-[2.25rem] text-xs font-medium text-arena-fg">
-                    {showLandingSplash ? "On" : "Off"}
-                  </span>
-                </button>
-              </div>
+                  )}
+                  <div className="space-y-0.5">
+                    {group.items.map((item) => {
+                      const active = activeSection === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          data-active={active ? "true" : undefined}
+                          aria-current={active ? "location" : undefined}
+                          onClick={() => jumpToSection(item.id)}
+                          className="arena-settings-nav-item"
+                        >
+                          <span className="truncate">{item.label}</span>
+                          <ChevronRight
+                            className="h-4 w-4 shrink-0 text-arena-fg-muted"
+                            aria-hidden="true"
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </nav>
+          </aside>
+
+          {/* Center Settings Column */}
+          <div className="arena-settings-column">
+            <section id="general" className="arena-settings-section">
+              <GeneralProfileSection />
+            </section>
+
+            <section
+              id="appearance"
+              className="arena-settings-section border-t border-arena-surface pt-8"
+            >
+              <AppearanceSplashSection />
+            </section>
+
+            <section
+              id="arena-connection"
+              className="arena-settings-section border-t border-arena-surface pt-8"
+            >
+              <ArenaConnectionSection
+                status={effectiveStatus}
+                statusLoaded={effectiveStatusLoaded}
+                onRefreshStatus={fetchSyncStatus}
+              />
+            </section>
+
+            <section
+              id="autopilot"
+              className="arena-settings-section border-t border-arena-surface pt-8"
+            >
+              <AutopilotChannelsSection
+                status={effectiveStatus}
+                statusLoaded={effectiveStatusLoaded}
+                onRefreshStatus={fetchSyncStatus}
+              />
+            </section>
+
+            <section
+              id="auto-prune"
+              className="arena-settings-section border-t border-arena-surface pt-8"
+            >
+              <AutoPruneQuotaSection
+                status={effectiveStatus}
+                quota={effectiveQuota}
+                onRefreshStatus={fetchSyncStatus}
+              />
+            </section>
+
+            <section
+              id="discovery-cache"
+              className="arena-settings-section border-t border-arena-surface pt-8"
+            >
+              <DiscoveryCacheSettingsPanel embedded />
+            </section>
+
+            <section
+              id="system"
+              className="arena-settings-section border-t border-arena-surface pt-8"
+            >
+              <SystemArchiveSection />
             </section>
           </div>
-        )}
-
-        {/* TAB 2: PROFILE */}
-        {activeTab === "profile" && (
-          <section className="max-w-xl space-y-6">
-            {!authenticated || !user ? (
-              <div className="rounded-[3px] border border-arena-border bg-arena-surface p-6 space-y-3">
-                <h2 className="text-sm font-medium text-arena-fg">
-                  Sign in to edit profile
-                </h2>
-                <div className="flex flex-wrap gap-2.5 pt-1">
-                  <Link
-                    href="/login"
-                    className="inline-flex items-center rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
-                  >
-                    Sign in
-                  </Link>
-                  <Link
-                    href="/setup"
-                    className="inline-flex items-center rounded-[3px] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
-                  >
-                    Account Setup
-                  </Link>
-                </div>
-              </div>
-            ) : (
-              <form
-                onSubmit={handleSaveProfile}
-                className="space-y-5 rounded-[3px] border border-arena-border bg-arena-surface p-6"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-arena-border pb-4">
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-arena-fg">
-                      {user.fullName || `@${user.username}`}
-                    </p>
-                    <p className="arena-mono-axis text-xs text-arena-fg-muted">
-                      @{user.username}
-                      {user.role === "admin" ? " · admin" : ""}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3 text-xs">
-                    <Link
-                      href={`/${encodeURIComponent(user.username)}`}
-                      className="text-arena-fg-secondary hover:text-arena-fg hover:underline"
-                    >
-                      Profile
-                    </Link>
-                    <Link
-                      href={`/${encodeURIComponent(user.username)}/following`}
-                      className="text-arena-fg-secondary hover:text-arena-fg hover:underline"
-                    >
-                      Following
-                    </Link>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="settings-full-name"
-                    className="block text-xs font-medium text-arena-fg-secondary"
-                  >
-                    Display Name
-                  </label>
-                  <input
-                    id="settings-full-name"
-                    type="text"
-                    value={fullName}
-                    onChange={(e) => setFullNameDraft(e.target.value)}
-                    placeholder="Your display name"
-                    className="w-full rounded-[3px] border border-arena-border bg-arena-bg px-3 py-2 text-sm text-arena-fg focus:border-arena-focus focus:outline-none"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="settings-avatar-url"
-                    className="block text-xs font-medium text-arena-fg-secondary"
-                  >
-                    Avatar URL (optional)
-                  </label>
-                  <input
-                    id="settings-avatar-url"
-                    type="url"
-                    value={avatarPath}
-                    onChange={(e) => setAvatarPathDraft(e.target.value)}
-                    placeholder="https://..."
-                    className="w-full rounded-[3px] border border-arena-border bg-arena-bg px-3 py-2 text-sm text-arena-fg focus:border-arena-focus focus:outline-none"
-                  />
-                </div>
-
-                {profileNotice && (
-                  <p className="text-xs text-arena-open-fg">{profileNotice}</p>
-                )}
-                {profileError && (
-                  <p role="alert" className="text-xs text-arena-private-fg">
-                    {profileError}
-                  </p>
-                )}
-
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={savingProfile}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg disabled:opacity-50"
-                  >
-                    <User className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{savingProfile ? "Saving..." : "Save Profile"}</span>
-                  </button>
-                </div>
-              </form>
-            )}
-          </section>
-        )}
-
+        </div>
       </main>
     </div>
   );

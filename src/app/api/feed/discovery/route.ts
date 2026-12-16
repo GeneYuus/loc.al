@@ -92,33 +92,62 @@ export async function GET(request: NextRequest) {
     );
     const minifluxIncluded = Boolean(session?.preferences.minifluxEnabled);
 
-    // 1. Fetch visible permanent vault blocks (excluding Channel links) with connection counts
-    const vaultRows = await db
-      .select({
-        id: blocks.id,
-        authorId: blocks.authorId,
-        type: blocks.type,
-        title: blocks.title,
-        descriptionMd: blocks.descriptionMd,
-        contentMd: blocks.contentMd,
-        sourceUrl: blocks.sourceUrl,
-        thumbFilePath: blocks.thumbFilePath,
-        localFilePath: blocks.localFilePath,
-        arenaBlockId: blocks.arenaBlockId,
-        createdAt: blocks.createdAt,
-        discoveryLastShownAt: blocks.discoveryLastShownAt,
-        discoverySeenCount: blocks.discoverySeenCount,
-        authorUsername: users.username,
-        authorFullName: users.fullName,
-        connectionsCount: sql<number>`(
-          SELECT count(*)::int FROM ${connections} c WHERE c.block_id = ${blocks.id}
-        )`,
-      })
-      .from(blocks)
-      .innerJoin(users, eq(blocks.authorId, users.id))
-      .where(sql`${visibleBlockSql(viewerId)} AND ${ne(blocks.type, "Channel")}`)
-      .orderBy(desc(blocks.createdAt))
-      .limit(350);
+    const allowedEphemeralSources: Array<
+      "arena_view_cache" | "miniflux_rss" | "local_folder"
+    > = minifluxIncluded
+      ? ["arena_view_cache", "miniflux_rss", "local_folder"]
+      : ["arena_view_cache", "local_folder"];
+
+    // Fetch visible permanent vault blocks and ephemeral discovery_items in parallel
+    const [vaultRows, ephemeralRows] = await Promise.all([
+      db
+        .select({
+          id: blocks.id,
+          authorId: blocks.authorId,
+          type: blocks.type,
+          title: blocks.title,
+          descriptionMd: blocks.descriptionMd,
+          contentMd: blocks.contentMd,
+          sourceUrl: blocks.sourceUrl,
+          thumbFilePath: blocks.thumbFilePath,
+          localFilePath: blocks.localFilePath,
+          arenaBlockId: blocks.arenaBlockId,
+          createdAt: blocks.createdAt,
+          discoveryLastShownAt: blocks.discoveryLastShownAt,
+          discoverySeenCount: blocks.discoverySeenCount,
+          authorUsername: users.username,
+          authorFullName: users.fullName,
+        })
+        .from(blocks)
+        .innerJoin(users, eq(blocks.authorId, users.id))
+        .where(sql`${visibleBlockSql(viewerId)} AND ${ne(blocks.type, "Channel")}`)
+        .orderBy(desc(blocks.createdAt))
+        .limit(350),
+      scope === "mine"
+        ? Promise.resolve([])
+        : db
+            .select()
+            .from(discoveryItems)
+            .where(inArray(discoveryItems.source, allowedEphemeralSources))
+            .orderBy(desc(discoveryItems.publishedAt))
+            .limit(350),
+    ]);
+
+    const vaultBlockIds = vaultRows.map((r) => r.id);
+    const vaultConnCountMap = new Map<string, number>();
+    if (vaultBlockIds.length > 0) {
+      const countRows = await db
+        .select({
+          blockId: connections.blockId,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(connections)
+        .where(inArray(connections.blockId, vaultBlockIds))
+        .groupBy(connections.blockId);
+      for (const cr of countRows) {
+        vaultConnCountMap.set(cr.blockId, Number(cr.count ?? 0));
+      }
+    }
 
     const savedArenaBlockIds = new Set<number>();
     const candidates: RawDiscoveryCandidate[] = [];
@@ -146,29 +175,12 @@ export async function GET(request: NextRequest) {
         authorSlug: row.authorUsername,
         thumbPath: row.thumbFilePath || row.localFilePath,
         remoteThumbUrl: null,
-        connectionsCount: Number(row.connectionsCount ?? 0),
+        connectionsCount: vaultConnCountMap.get(row.id) ?? 0,
         publishedAt: row.createdAt,
         lastShownAt: row.discoveryLastShownAt ?? null,
         seenCount: row.discoverySeenCount ?? 0,
       });
     }
-
-    // 2. Fetch eligible ephemeral discovery_items (exclude miniflux_rss unless user opted in)
-    const allowedEphemeralSources: Array<
-      "arena_view_cache" | "miniflux_rss" | "local_folder"
-    > = minifluxIncluded
-      ? ["arena_view_cache", "miniflux_rss", "local_folder"]
-      : ["arena_view_cache", "local_folder"];
-
-    const ephemeralRows =
-      scope === "mine"
-        ? []
-        : await db
-            .select()
-            .from(discoveryItems)
-            .where(inArray(discoveryItems.source, allowedEphemeralSources))
-            .orderBy(desc(discoveryItems.publishedAt))
-            .limit(350);
 
     for (const row of ephemeralRows) {
       // Deduplicate against blocks already permanently saved in the user's vault

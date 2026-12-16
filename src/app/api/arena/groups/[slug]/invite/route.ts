@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { formatArenaBridgeError } from "@/lib/arena-bridge";
+import { arenaBridgeErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
 import { normalizeArenaGroupInvite } from "@/lib/arena-mirror";
 import { createArenaV3ClientForUser } from "@/lib/arena-v3-client";
 import { getOptionalSession, isAllowedCookieOrigin } from "@/lib/auth";
+import { isDemoModeEnabled } from "@/lib/demo-mode";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -24,6 +25,27 @@ async function authorizeInviteMutation(
     };
   }
 
+  if (!isAllowedCookieOrigin(request)) {
+    return {
+      ok: false as const,
+      response: NextResponse.json(
+        { error: "Cross-origin cookie mutation blocked." },
+        { status: 403 }
+      ),
+    };
+  }
+
+  if (isDemoModeEnabled()) {
+    return {
+      ok: false as const,
+      response: NextResponse.json(
+        { error: "Group invite management is unavailable in preview mode." },
+        { status: 403 }
+      ),
+    };
+  }
+
+  await ensureDbAndOwner();
   const session = await getOptionalSession(request);
   if (!session) {
     return {
@@ -35,17 +57,9 @@ async function authorizeInviteMutation(
     };
   }
 
-  if (!isAllowedCookieOrigin(request)) {
-    return {
-      ok: false as const,
-      response: NextResponse.json(
-        { error: "Cross-origin cookie mutation blocked." },
-        { status: 403 }
-      ),
-    };
-  }
-
-  const client = await createArenaV3ClientForUser(session.user.id);
+  const client = await createArenaV3ClientForUser(session.user.id, {
+    mode: "interactive",
+  });
   if (!client.isAuthenticated) {
     return {
       ok: false as const,
@@ -87,11 +101,7 @@ export async function POST(
       invite: normalizeArenaGroupInvite(inviteRaw),
     });
   } catch (error) {
-    const formatted = formatArenaBridgeError(error);
-    return NextResponse.json(
-      { error: formatted.message },
-      { status: formatted.status }
-    );
+    return arenaBridgeErrorResponse(error);
   }
 }
 
@@ -107,10 +117,6 @@ export async function DELETE(
     await auth.client.groups.deleteInvite(auth.slug);
     return NextResponse.json({ ok: true, invite: null });
   } catch (error) {
-    const formatted = formatArenaBridgeError(error);
-    return NextResponse.json(
-      { error: formatted.message },
-      { status: formatted.status }
-    );
+    return arenaBridgeErrorResponse(error);
   }
 }

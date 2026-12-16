@@ -2,9 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db } from "@/db";
-import { blocks, channels, connections, users } from "@/db/schema";
+import { blocks, channels, comments, connections, users } from "@/db/schema";
 import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
-import { extractRemoteChannelsFromSnapshot } from "@/lib/arena-bridge-parser";
 import { getOptionalSession, visibleChannelSql } from "@/lib/auth";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { getDemoFeed } from "@/lib/demo-store";
@@ -12,6 +11,7 @@ import {
   groupFeedEntries,
   type RawFeedConnectionRow,
 } from "@/lib/feed-grouping";
+import { BLOCK_SUMMARY_COLUMNS } from "@/lib/serializers";
 import type {
   BlockSummary,
   FeedResponse,
@@ -34,8 +34,10 @@ export async function GET(request: NextRequest) {
       return NextResponse.json(demoPayload);
     }
 
-    const owner = await ensureDbAndOwner();
-    const session = await getOptionalSession(request);
+    const [owner, session] = await Promise.all([
+      ensureDbAndOwner(),
+      getOptionalSession(request),
+    ]);
     const viewerId = session?.user.id ?? null;
 
     const actorUsers = alias(users, "actor_users");
@@ -55,12 +57,9 @@ export async function GET(request: NextRequest) {
         channelOwnerId: channels.ownerId,
         channelOwnerUsername: channelOwnerUsers.username,
         channelArenaId: channels.arenaChannelId,
-        channelBlockCount: sql<number>`coalesce((select count(*)::int from connections c2 where c2.channel_id = ${channels.id}), 0)`,
-        block: blocks,
+        block: BLOCK_SUMMARY_COLUMNS,
         blockAuthorUsername: blockAuthorUsers.username,
         blockAuthorFullName: blockAuthorUsers.fullName,
-        blockConnectionCount: sql<number>`coalesce((select count(*)::int from connections c3 where c3.block_id = ${blocks.id}), 0)`,
-        blockCommentCount: sql<number>`coalesce((select count(*)::int from comments cm where cm.block_id = ${blocks.id}), 0)`,
       })
       .from(connections)
       .innerJoin(channels, eq(connections.channelId, channels.id))
@@ -79,32 +78,83 @@ export async function GET(request: NextRequest) {
           .filter((id): id is string => Boolean(id))
       )
     );
+    const allChannelIds = Array.from(
+      new Set([...rows.map((r) => r.channelId), ...linkedIds])
+    );
+    const blockIds = Array.from(new Set(rows.map((r) => r.block.id)));
+
+    const [channelCountRows, blockConnCountRows, commentCountRows, linkedRows] =
+      await Promise.all([
+        allChannelIds.length > 0
+          ? db
+              .select({
+                channelId: connections.channelId,
+                count: sql<number>`count(*)::int`,
+              })
+              .from(connections)
+              .where(inArray(connections.channelId, allChannelIds))
+              .groupBy(connections.channelId)
+          : Promise.resolve([]),
+        blockIds.length > 0
+          ? db
+              .select({
+                blockId: connections.blockId,
+                count: sql<number>`count(*)::int`,
+              })
+              .from(connections)
+              .where(inArray(connections.blockId, blockIds))
+              .groupBy(connections.blockId)
+          : Promise.resolve([]),
+        blockIds.length > 0
+          ? db
+              .select({
+                blockId: comments.blockId,
+                count: sql<number>`count(*)::int`,
+              })
+              .from(comments)
+              .where(inArray(comments.blockId, blockIds))
+              .groupBy(comments.blockId)
+          : Promise.resolve([]),
+        linkedIds.length > 0
+          ? db
+              .select({
+                id: channels.id,
+                slug: channels.slug,
+                title: channels.title,
+                visibility: channels.visibility,
+                ownerUsername: users.username,
+              })
+              .from(channels)
+              .innerJoin(users, eq(channels.ownerId, users.id))
+              .where(
+                and(inArray(channels.id, linkedIds), visibleChannelSql(viewerId))
+              )
+          : Promise.resolve([]),
+      ]);
+
+    const channelCountMap = new Map<string, number>();
+    for (const r of channelCountRows) {
+      channelCountMap.set(r.channelId, Number(r.count ?? 0));
+    }
+    const blockConnCountMap = new Map<string, number>();
+    for (const r of blockConnCountRows) {
+      blockConnCountMap.set(r.blockId, Number(r.count ?? 0));
+    }
+    const commentCountMap = new Map<string, number>();
+    for (const r of commentCountRows) {
+      commentCountMap.set(r.blockId, Number(r.count ?? 0));
+    }
 
     const linkedMap = new Map<string, LinkedChannelSummary>();
-    if (linkedIds.length > 0) {
-      const linkedRows = await db
-        .select({
-          id: channels.id,
-          slug: channels.slug,
-          title: channels.title,
-          visibility: channels.visibility,
-          ownerUsername: users.username,
-          blockCount: sql<number>`coalesce((select count(*)::int from connections c4 where c4.channel_id = ${channels.id}), 0)`,
-        })
-        .from(channels)
-        .innerJoin(users, eq(channels.ownerId, users.id))
-        .where(and(inArray(channels.id, linkedIds), visibleChannelSql(viewerId)));
-
-      for (const lr of linkedRows) {
-        linkedMap.set(lr.id, {
-          id: lr.id,
-          slug: lr.slug,
-          title: lr.title,
-          visibility: lr.visibility,
-          ownerUsername: lr.ownerUsername,
-          blockCount: Number(lr.blockCount ?? 0),
-        });
-      }
+    for (const lr of linkedRows) {
+      linkedMap.set(lr.id, {
+        id: lr.id,
+        slug: lr.slug,
+        title: lr.title,
+        visibility: lr.visibility,
+        ownerUsername: lr.ownerUsername,
+        blockCount: channelCountMap.get(lr.id) ?? 0,
+      });
     }
 
     const normalized: RawFeedConnectionRow[] = rows.map((row) => {
@@ -133,14 +183,11 @@ export async function GET(request: NextRequest) {
           : null,
         arenaBlockId: row.block.arenaBlockId,
         arenaSourceUrl: row.block.arenaSourceUrl,
-        remoteChannels: extractRemoteChannelsFromSnapshot(
-          row.block.arenaSnapshotJson
-        ),
         localAddedAt: row.block.localAddedAt.toISOString(),
         createdAt: row.block.createdAt.toISOString(),
         updatedAt: row.block.updatedAt.toISOString(),
-        connectionCount: Number(row.blockConnectionCount ?? 0),
-        commentCount: Number(row.blockCommentCount ?? 0),
+        connectionCount: blockConnCountMap.get(row.block.id) ?? 0,
+        commentCount: commentCountMap.get(row.block.id) ?? 0,
       };
 
       return {
@@ -153,7 +200,7 @@ export async function GET(request: NextRequest) {
         channelTitle: row.channelTitle,
         channelVisibility: row.channelVisibility,
         channelOwnerUsername: row.channelOwnerUsername,
-        channelBlockCount: Number(row.channelBlockCount ?? 0),
+        channelBlockCount: channelCountMap.get(row.channelId) ?? 0,
         channelArenaId: row.channelArenaId,
         channelIsOwn: viewerId ? row.channelOwnerId === viewerId : false,
         block: blockSummary,
@@ -179,3 +226,4 @@ export async function GET(request: NextRequest) {
     return apiErrorResponse(error);
   }
 }
+

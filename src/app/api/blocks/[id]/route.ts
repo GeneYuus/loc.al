@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { asc, desc, eq, sql } from "drizzle-orm";
+import { asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import {
@@ -15,6 +15,7 @@ import {
   ensureDbAndOwner,
   isSafeHttpUrl,
   isValidUuid,
+  parseJsonBody,
 } from "@/lib/api-helpers";
 import { inspectArenaTarget } from "@/lib/arena-bridge";
 import { extractRemoteChannelsFromSnapshot } from "@/lib/arena-bridge-parser";
@@ -71,54 +72,55 @@ async function loadBlockDetail(
 
   if (!row) return null;
 
-  let linkedChannel: LinkedChannelSummary | null = null;
-  if (row.block.linkedChannelId) {
-    const [lr] = await db
+  const [linkedRowList, allBacklinkRows, commentRows] = await Promise.all([
+    row.block.linkedChannelId
+      ? db
+          .select({
+            id: channels.id,
+            ownerId: channels.ownerId,
+            slug: channels.slug,
+            title: channels.title,
+            visibility: channels.visibility,
+            ownerUsername: users.username,
+          })
+          .from(channels)
+          .innerJoin(users, eq(channels.ownerId, users.id))
+          .where(eq(channels.id, row.block.linkedChannelId))
+          .limit(1)
+      : Promise.resolve([]),
+    db
       .select({
-        id: channels.id,
-        ownerId: channels.ownerId,
+        connectionId: connections.id,
+        channelId: channels.id,
+        channelOwnerId: channels.ownerId,
         slug: channels.slug,
         title: channels.title,
         visibility: channels.visibility,
         ownerUsername: users.username,
-        blockCount: sql<number>`coalesce((select count(*)::int from connections c where c.channel_id = ${channels.id}), 0)`,
+        position: connections.position,
+        isPinned: connections.isPinned,
+        connectedAt: connections.connectedAt,
       })
-      .from(channels)
+      .from(connections)
+      .innerJoin(channels, eq(connections.channelId, channels.id))
       .innerJoin(users, eq(channels.ownerId, users.id))
-      .where(eq(channels.id, row.block.linkedChannelId))
-      .limit(1);
-
-    if (lr && canViewChannel(lr, viewerId)) {
-      linkedChannel = {
-        id: lr.id,
-        slug: lr.slug,
-        title: lr.title,
-        visibility: lr.visibility,
-        ownerUsername: lr.ownerUsername,
-        blockCount: Number(lr.blockCount ?? 0),
-      };
-    }
-  }
-
-  const allBacklinkRows = await db
-    .select({
-      connectionId: connections.id,
-      channelId: channels.id,
-      channelOwnerId: channels.ownerId,
-      slug: channels.slug,
-      title: channels.title,
-      visibility: channels.visibility,
-      ownerUsername: users.username,
-      position: connections.position,
-      isPinned: connections.isPinned,
-      connectedAt: connections.connectedAt,
-      blockCount: sql<number>`coalesce((select count(*)::int from connections c2 where c2.channel_id = ${channels.id}), 0)`,
-    })
-    .from(connections)
-    .innerJoin(channels, eq(connections.channelId, channels.id))
-    .innerJoin(users, eq(channels.ownerId, users.id))
-    .where(eq(connections.blockId, blockId))
-    .orderBy(desc(connections.connectedAt));
+      .where(eq(connections.blockId, blockId))
+      .orderBy(desc(connections.connectedAt)),
+    db
+      .select({
+        id: comments.id,
+        blockId: comments.blockId,
+        authorId: comments.authorId,
+        authorUsername: users.username,
+        authorFullName: users.fullName,
+        bodyMd: comments.bodyMd,
+        createdAt: comments.createdAt,
+      })
+      .from(comments)
+      .innerJoin(users, eq(comments.authorId, users.id))
+      .where(eq(comments.blockId, blockId))
+      .orderBy(asc(comments.createdAt)),
+  ]);
 
   const visibleBacklinkRows = allBacklinkRows.filter((b) =>
     canViewChannel(
@@ -136,6 +138,40 @@ async function loadBlockDetail(
     return null;
   }
 
+  const lr = linkedRowList[0] ?? null;
+  const visibleLinked = lr && canViewChannel(lr, viewerId) ? lr : null;
+  const countChannelIds = Array.from(
+    new Set([
+      ...(visibleLinked ? [visibleLinked.id] : []),
+      ...visibleBacklinkRows.map((b) => b.channelId),
+    ])
+  );
+  const channelCountMap = new Map<string, number>();
+  if (countChannelIds.length > 0) {
+    const countRows = await db
+      .select({
+        channelId: connections.channelId,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(connections)
+      .where(inArray(connections.channelId, countChannelIds))
+      .groupBy(connections.channelId);
+    for (const cr of countRows) {
+      channelCountMap.set(cr.channelId, Number(cr.count ?? 0));
+    }
+  }
+
+  const linkedChannel: LinkedChannelSummary | null = visibleLinked
+    ? {
+        id: visibleLinked.id,
+        slug: visibleLinked.slug,
+        title: visibleLinked.title,
+        visibility: visibleLinked.visibility,
+        ownerUsername: visibleLinked.ownerUsername,
+        blockCount: channelCountMap.get(visibleLinked.id) ?? 0,
+      }
+    : null;
+
   const backlinks: BlockConnectionBacklink[] = visibleBacklinkRows.map((b) => ({
     connectionId: b.connectionId,
     channelId: b.channelId,
@@ -146,23 +182,8 @@ async function loadBlockDetail(
     position: b.position,
     isPinned: b.isPinned,
     connectedAt: b.connectedAt.toISOString(),
-    blockCount: Number(b.blockCount ?? 0),
+    blockCount: channelCountMap.get(b.channelId) ?? 0,
   }));
-
-  const commentRows = await db
-    .select({
-      id: comments.id,
-      blockId: comments.blockId,
-      authorId: comments.authorId,
-      authorUsername: users.username,
-      authorFullName: users.fullName,
-      bodyMd: comments.bodyMd,
-      createdAt: comments.createdAt,
-    })
-    .from(comments)
-    .innerJoin(users, eq(comments.authorId, users.id))
-    .where(eq(comments.blockId, blockId))
-    .orderBy(asc(comments.createdAt));
 
   const hydratedComments: CommentWithAuthor[] = commentRows.map((c) => ({
     id: c.id,
@@ -431,8 +452,9 @@ export async function PATCH(
         );
       }
 
-      const json = await request.json();
-      const parsed = updateBlockSchema.safeParse(json);
+      const bodyResult = await parseJsonBody(request);
+      if (!bodyResult.ok) return bodyResult.response;
+      const parsed = updateBlockSchema.safeParse(bodyResult.data);
       if (!parsed.success) {
         return NextResponse.json(
           { error: parsed.error.issues[0]?.message ?? "Invalid block update." },
@@ -491,8 +513,9 @@ export async function PATCH(
       );
     }
 
-    const json = await request.json();
-    const parsed = updateBlockSchema.safeParse(json);
+    const bodyResult = await parseJsonBody(request);
+    if (!bodyResult.ok) return bodyResult.response;
+    const parsed = updateBlockSchema.safeParse(bodyResult.data);
     if (!parsed.success) {
       return NextResponse.json(
         { error: parsed.error.issues[0]?.message ?? "Invalid block update." },

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, desc, eq, isNotNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   arenaCredentials,
@@ -117,103 +117,192 @@ export async function GET(request: NextRequest) {
 
     const userId = session.user.id;
 
-    const [cred] = await db
-      .select({
-        arenaUserId: arenaCredentials.arenaUserId,
-        arenaUsername: arenaCredentials.arenaUsername,
-        arenaTier: arenaCredentials.arenaTier,
-        scope: arenaCredentials.scope,
-        authMethod: arenaCredentials.authMethod,
-        connectedAt: arenaCredentials.connectedAt,
-        lastVerifiedAt: arenaCredentials.lastVerifiedAt,
-      })
-      .from(arenaCredentials)
-      .where(eq(arenaCredentials.userId, userId))
-      .limit(1);
-
-    const client = await createArenaV3ClientForUser(userId);
-    const rateLimit = await client.getRateLimitTelemetry();
-
-    const userChannels = await db
-      .select({
-        id: channels.id,
-        ownerId: channels.ownerId,
-        slug: channels.slug,
-        title: channels.title,
-        descriptionMd: channels.descriptionMd,
-        visibility: channels.visibility,
-        arenaChannelId: channels.arenaChannelId,
-        arenaSlug: channels.arenaSlug,
-        bridgeSyncMode: channels.bridgeSyncMode,
-        protectFromPrune: channels.protectFromPrune,
-        lastSyncedAt: channels.lastSyncedAt,
-        createdAt: channels.createdAt,
-        updatedAt: channels.updatedAt,
-        blockCount: sql<number>`coalesce((select count(*)::int from connections c where c.channel_id = ${channels.id}), 0)`,
-        archivedCount: sql<number>`coalesce((select count(*)::int from connections c where c.channel_id = ${channels.id} and c.sync_state = 'archived_local_only'), 0)`,
-        pendingPushCount: sql<number>`coalesce((select count(*)::int from connections c where c.channel_id = ${channels.id} and c.sync_state = 'pending_push'), 0)`,
-      })
-      .from(channels)
-      .where(eq(channels.ownerId, userId))
-      .orderBy(desc(channels.updatedAt));
-
-    const followedChannelRows = await db
-      .select({
-        id: channels.id,
-        ownerId: channels.ownerId,
-        ownerUsername: users.username,
-        ownerFullName: users.fullName,
-        slug: channels.slug,
-        title: channels.title,
-        descriptionMd: channels.descriptionMd,
-        visibility: channels.visibility,
-        arenaChannelId: channels.arenaChannelId,
-        arenaSlug: channels.arenaSlug,
-        bridgeSyncMode: channels.bridgeSyncMode,
-        protectFromPrune: channels.protectFromPrune,
-        lastSyncedAt: channels.lastSyncedAt,
-        createdAt: channels.createdAt,
-        updatedAt: channels.updatedAt,
-        blockCount: sql<number>`coalesce((select count(*)::int from connections c where c.channel_id = ${channels.id}), 0)`,
-      })
-      .from(channels)
-      .innerJoin(users, eq(channels.ownerId, users.id))
-      .where(
-        and(ne(channels.ownerId, userId), isNotNull(channels.arenaChannelId))
-      )
-      .orderBy(desc(channels.updatedAt))
-      .limit(40);
-
-    const [blockCounts] = await db
-      .select({
-        synced: sql<number>`count(*) filter (where ${blocks.syncState} = 'synced' and ${blocks.type} <> 'Channel')::int`,
-        archived: sql<number>`count(*) filter (where ${blocks.syncState} = 'archived_local_only' and ${blocks.type} <> 'Channel')::int`,
-        pending: sql<number>`count(*) filter (where ${blocks.syncState} = 'pending_push' and ${blocks.type} <> 'Channel')::int`,
-        conflict: sql<number>`count(*) filter (where ${blocks.syncState} = 'conflict' and ${blocks.type} <> 'Channel')::int`,
-        verified: sql<number>`count(*) filter (where ${blocks.localVerifiedSha256} is not null)::int`,
-      })
-      .from(blocks)
-      .where(eq(blocks.authorId, userId));
-
-    const [externalBlockCounts] = await db
-      .select({
-        count: sql<number>`count(*)::int`,
-      })
-      .from(blocks)
-      .where(
-        and(
-          ne(blocks.authorId, userId),
-          ne(blocks.type, "Channel"),
-          eq(blocks.origin, "arena_bridged")
+    // Run all independent reads concurrently in a single parallel batch
+    const [
+      credRows,
+      rateLimit,
+      userChannels,
+      followedChannelRows,
+      blockCountRows,
+      recentRunRows,
+      conflictRows,
+      archivedConnRows,
+      prefRows,
+    ] = await Promise.all([
+      db
+        .select({
+          arenaUserId: arenaCredentials.arenaUserId,
+          arenaUsername: arenaCredentials.arenaUsername,
+          arenaTier: arenaCredentials.arenaTier,
+          scope: arenaCredentials.scope,
+          authMethod: arenaCredentials.authMethod,
+          connectedAt: arenaCredentials.connectedAt,
+          lastVerifiedAt: arenaCredentials.lastVerifiedAt,
+        })
+        .from(arenaCredentials)
+        .where(eq(arenaCredentials.userId, userId))
+        .limit(1),
+      createArenaV3ClientForUser(userId).then((client) =>
+        client.getRateLimitTelemetry()
+      ),
+      db
+        .select({
+          id: channels.id,
+          ownerId: channels.ownerId,
+          slug: channels.slug,
+          title: channels.title,
+          descriptionMd: channels.descriptionMd,
+          visibility: channels.visibility,
+          arenaChannelId: channels.arenaChannelId,
+          arenaSlug: channels.arenaSlug,
+          bridgeSyncMode: channels.bridgeSyncMode,
+          protectFromPrune: channels.protectFromPrune,
+          lastSyncedAt: channels.lastSyncedAt,
+          createdAt: channels.createdAt,
+          updatedAt: channels.updatedAt,
+        })
+        .from(channels)
+        .where(eq(channels.ownerId, userId))
+        .orderBy(desc(channels.updatedAt)),
+      db
+        .select({
+          id: channels.id,
+          ownerId: channels.ownerId,
+          ownerUsername: users.username,
+          ownerFullName: users.fullName,
+          slug: channels.slug,
+          title: channels.title,
+          descriptionMd: channels.descriptionMd,
+          visibility: channels.visibility,
+          arenaChannelId: channels.arenaChannelId,
+          arenaSlug: channels.arenaSlug,
+          bridgeSyncMode: channels.bridgeSyncMode,
+          protectFromPrune: channels.protectFromPrune,
+          lastSyncedAt: channels.lastSyncedAt,
+          createdAt: channels.createdAt,
+          updatedAt: channels.updatedAt,
+        })
+        .from(channels)
+        .innerJoin(users, eq(channels.ownerId, users.id))
+        .where(
+          and(ne(channels.ownerId, userId), isNotNull(channels.arenaChannelId))
         )
-      );
+        .orderBy(desc(channels.updatedAt))
+        .limit(40),
+      db
+        .select({
+          synced: sql<number>`count(*) filter (where ${blocks.authorId} = ${userId} and ${blocks.syncState} = 'synced' and ${blocks.type} <> 'Channel')::int`,
+          archived: sql<number>`count(*) filter (where ${blocks.authorId} = ${userId} and ${blocks.syncState} = 'archived_local_only' and ${blocks.type} <> 'Channel')::int`,
+          pending: sql<number>`count(*) filter (where ${blocks.authorId} = ${userId} and ${blocks.syncState} = 'pending_push' and ${blocks.type} <> 'Channel')::int`,
+          conflict: sql<number>`count(*) filter (where ${blocks.authorId} = ${userId} and ${blocks.syncState} = 'conflict' and ${blocks.type} <> 'Channel')::int`,
+          verified: sql<number>`count(*) filter (where ${blocks.authorId} = ${userId} and ${blocks.localVerifiedSha256} is not null)::int`,
+          externalSynced: sql<number>`count(*) filter (where ${blocks.authorId} <> ${userId} and ${blocks.type} <> 'Channel' and ${blocks.origin} = 'arena_bridged')::int`,
+        })
+        .from(blocks),
+      db
+        .select()
+        .from(syncRuns)
+        .where(eq(syncRuns.userId, userId))
+        .orderBy(desc(syncRuns.startedAt))
+        .limit(20),
+      db
+        .select({
+          id: blocks.id,
+          type: blocks.type,
+          title: blocks.title,
+          descriptionMd: blocks.descriptionMd,
+          contentMd: blocks.contentMd,
+          arenaBlockId: blocks.arenaBlockId,
+          arenaSourceUrl: blocks.arenaSourceUrl,
+          arenaSnapshotJson: blocks.arenaSnapshotJson,
+          updatedAt: blocks.updatedAt,
+        })
+        .from(blocks)
+        .where(
+          and(eq(blocks.authorId, userId), eq(blocks.syncState, "conflict"))
+        )
+        .orderBy(desc(blocks.updatedAt))
+        .limit(50),
+      db
+        .select({
+          connectionId: connections.id,
+          channelId: channels.id,
+          channelSlug: channels.slug,
+          channelTitle: channels.title,
+          channelBridgeSyncMode: channels.bridgeSyncMode,
+          blockId: blocks.id,
+          blockType: blocks.type,
+          blockTitle: blocks.title,
+          arenaBlockId: blocks.arenaBlockId,
+          localFilePath: blocks.localFilePath,
+          thumbFilePath: blocks.thumbFilePath,
+          localVerifiedSha256: blocks.localVerifiedSha256,
+          onlinePrunedAt: connections.onlinePrunedAt,
+          protectFromPrune: connections.protectFromPrune,
+          connectedAt: connections.connectedAt,
+        })
+        .from(connections)
+        .innerJoin(channels, eq(connections.channelId, channels.id))
+        .innerJoin(blocks, eq(connections.blockId, blocks.id))
+        .where(
+          and(
+            eq(channels.ownerId, userId),
+            eq(connections.syncState, "archived_local_only")
+          )
+        )
+        .orderBy(desc(connections.onlinePrunedAt), desc(connections.connectedAt))
+        .limit(100),
+      db
+        .select({
+          syncIntervalMinutes: userPreferences.syncIntervalMinutes,
+          pruneIntervalMinutes: userPreferences.pruneIntervalMinutes,
+          autoSyncNewChannels: userPreferences.autoSyncNewChannels,
+          autoPruneEnabled: userPreferences.autoPruneEnabled,
+          lastAutoSyncAt: userPreferences.lastAutoSyncAt,
+          lastAutoPruneAt: userPreferences.lastAutoPruneAt,
+        })
+        .from(userPreferences)
+        .where(eq(userPreferences.userId, userId))
+        .limit(1),
+    ]);
 
-    const recentRunRows = await db
-      .select()
-      .from(syncRuns)
-      .where(eq(syncRuns.userId, userId))
-      .orderBy(desc(syncRuns.startedAt))
-      .limit(20);
+    const cred = credRows[0];
+    const blockCounts = blockCountRows[0];
+    const prefRow = prefRows[0];
+
+    // Single grouped connections query replaces 4 correlated COUNT(*) subqueries
+    const allChannelIds = Array.from(
+      new Set([
+        ...userChannels.map((c) => c.id),
+        ...followedChannelRows.map((c) => c.id),
+      ])
+    );
+
+    const channelStatsMap = new Map<
+      string,
+      { blockCount: number; archivedCount: number; pendingPushCount: number }
+    >();
+
+    if (allChannelIds.length > 0) {
+      const groupedStats = await db
+        .select({
+          channelId: connections.channelId,
+          blockCount: sql<number>`count(*)::int`,
+          archivedCount: sql<number>`count(*) filter (where ${connections.syncState} = 'archived_local_only')::int`,
+          pendingPushCount: sql<number>`count(*) filter (where ${connections.syncState} = 'pending_push')::int`,
+        })
+        .from(connections)
+        .where(inArray(connections.channelId, allChannelIds))
+        .groupBy(connections.channelId);
+
+      for (const row of groupedStats) {
+        channelStatsMap.set(row.channelId, {
+          blockCount: Number(row.blockCount ?? 0),
+          archivedCount: Number(row.archivedCount ?? 0),
+          pendingPushCount: Number(row.pendingPushCount ?? 0),
+        });
+      }
+    }
 
     const runs: SyncRunSummary[] = recentRunRows.map((row) => ({
       id: row.id,
@@ -229,78 +318,28 @@ export async function GET(request: NextRequest) {
       finishedAt: row.finishedAt ? row.finishedAt.toISOString() : null,
     }));
 
-    const conflictRows = await db
-      .select({
-        id: blocks.id,
-        type: blocks.type,
-        title: blocks.title,
-        descriptionMd: blocks.descriptionMd,
-        contentMd: blocks.contentMd,
-        arenaBlockId: blocks.arenaBlockId,
-        arenaSourceUrl: blocks.arenaSourceUrl,
-        arenaSnapshotJson: blocks.arenaSnapshotJson,
-        updatedAt: blocks.updatedAt,
-      })
-      .from(blocks)
-      .where(
-        and(eq(blocks.authorId, userId), eq(blocks.syncState, "conflict"))
-      )
-      .orderBy(desc(blocks.updatedAt))
-      .limit(50);
-
-    const conflicts: SyncConflictItem[] = conflictRows
-      .map((row) => {
-        const remote = extractPendingRemoteConflict(row.arenaSnapshotJson);
-        return {
-          blockId: row.id,
-          arenaBlockId: row.arenaBlockId,
-          arenaSourceUrl: row.arenaSourceUrl,
-          type: row.type,
-          local: {
-            title: row.title,
-            descriptionMd: row.descriptionMd,
-            contentMd: row.contentMd,
-            updatedAt: row.updatedAt.toISOString(),
-          },
-          remote: remote ?? {
-            title: null,
-            descriptionMd: null,
-            contentMd: null,
-            remoteUpdatedAt: null,
-            detectedAt: row.updatedAt.toISOString(),
-          },
-        };
-      });
-
-    const archivedConnRows = await db
-      .select({
-        connectionId: connections.id,
-        channelId: channels.id,
-        channelSlug: channels.slug,
-        channelTitle: channels.title,
-        channelBridgeSyncMode: channels.bridgeSyncMode,
-        blockId: blocks.id,
-        blockType: blocks.type,
-        blockTitle: blocks.title,
-        arenaBlockId: blocks.arenaBlockId,
-        localFilePath: blocks.localFilePath,
-        thumbFilePath: blocks.thumbFilePath,
-        localVerifiedSha256: blocks.localVerifiedSha256,
-        onlinePrunedAt: connections.onlinePrunedAt,
-        protectFromPrune: connections.protectFromPrune,
-        connectedAt: connections.connectedAt,
-      })
-      .from(connections)
-      .innerJoin(channels, eq(connections.channelId, channels.id))
-      .innerJoin(blocks, eq(connections.blockId, blocks.id))
-      .where(
-        and(
-          eq(channels.ownerId, userId),
-          eq(connections.syncState, "archived_local_only")
-        )
-      )
-      .orderBy(desc(connections.onlinePrunedAt), desc(connections.connectedAt))
-      .limit(100);
+    const conflicts: SyncConflictItem[] = conflictRows.map((row) => {
+      const remote = extractPendingRemoteConflict(row.arenaSnapshotJson);
+      return {
+        blockId: row.id,
+        arenaBlockId: row.arenaBlockId,
+        arenaSourceUrl: row.arenaSourceUrl,
+        type: row.type,
+        local: {
+          title: row.title,
+          descriptionMd: row.descriptionMd,
+          contentMd: row.contentMd,
+          updatedAt: row.updatedAt.toISOString(),
+        },
+        remote: remote ?? {
+          title: null,
+          descriptionMd: null,
+          contentMd: null,
+          remoteUpdatedAt: null,
+          detectedAt: row.updatedAt.toISOString(),
+        },
+      };
+    });
 
     const archivedConnections: ArchivedConnectionItem[] = archivedConnRows.map(
       (row) => ({
@@ -325,32 +364,35 @@ export async function GET(request: NextRequest) {
       })
     );
 
-    const archivedConnectionCount = userChannels.reduce(
-      (sum, ch) => sum + Number(ch.archivedCount ?? 0),
+    const channelSummaries: ChannelSummary[] = userChannels.map((c) => {
+      const stats = channelStatsMap.get(c.id);
+      return {
+        id: c.id,
+        ownerId: c.ownerId,
+        ownerUsername: session.user.username,
+        ownerFullName: session.user.fullName,
+        isOwnChannel: true,
+        slug: c.slug,
+        title: c.title,
+        descriptionMd: c.descriptionMd,
+        visibility: c.visibility,
+        arenaChannelId: c.arenaChannelId,
+        arenaSlug: c.arenaSlug,
+        bridgeSyncMode: c.bridgeSyncMode,
+        protectFromPrune: c.protectFromPrune,
+        lastSyncedAt: c.lastSyncedAt ? c.lastSyncedAt.toISOString() : null,
+        createdAt: c.createdAt.toISOString(),
+        updatedAt: c.updatedAt.toISOString(),
+        blockCount: stats?.blockCount ?? 0,
+        archivedCount: stats?.archivedCount ?? 0,
+        pendingPushCount: stats?.pendingPushCount ?? 0,
+      };
+    });
+
+    const archivedConnectionCount = channelSummaries.reduce(
+      (sum, ch) => sum + (ch.archivedCount ?? 0),
       0
     );
-
-    const channelSummaries: ChannelSummary[] = userChannels.map((c) => ({
-      id: c.id,
-      ownerId: c.ownerId,
-      ownerUsername: session.user.username,
-      ownerFullName: session.user.fullName,
-      isOwnChannel: true,
-      slug: c.slug,
-      title: c.title,
-      descriptionMd: c.descriptionMd,
-      visibility: c.visibility,
-      arenaChannelId: c.arenaChannelId,
-      arenaSlug: c.arenaSlug,
-      bridgeSyncMode: c.bridgeSyncMode,
-      protectFromPrune: c.protectFromPrune,
-      lastSyncedAt: c.lastSyncedAt ? c.lastSyncedAt.toISOString() : null,
-      createdAt: c.createdAt.toISOString(),
-      updatedAt: c.updatedAt.toISOString(),
-      blockCount: Number(c.blockCount ?? 0),
-      archivedCount: Number(c.archivedCount ?? 0),
-      pendingPushCount: Number(c.pendingPushCount ?? 0),
-    }));
 
     const followedChannelSummaries: ChannelSummary[] = followedChannelRows.map(
       (c) => ({
@@ -370,27 +412,14 @@ export async function GET(request: NextRequest) {
         lastSyncedAt: c.lastSyncedAt ? c.lastSyncedAt.toISOString() : null,
         createdAt: c.createdAt.toISOString(),
         updatedAt: c.updatedAt.toISOString(),
-        blockCount: Number(c.blockCount ?? 0),
+        blockCount: channelStatsMap.get(c.id)?.blockCount ?? 0,
         archivedCount: 0,
         pendingPushCount: 0,
       })
     );
 
     const ownedSyncedBlocks = Number(blockCounts?.synced ?? 0);
-    const externalSyncedBlocks = Number(externalBlockCounts?.count ?? 0);
-
-    const [prefRow] = await db
-      .select({
-        syncIntervalMinutes: userPreferences.syncIntervalMinutes,
-        pruneIntervalMinutes: userPreferences.pruneIntervalMinutes,
-        autoSyncNewChannels: userPreferences.autoSyncNewChannels,
-        autoPruneEnabled: userPreferences.autoPruneEnabled,
-        lastAutoSyncAt: userPreferences.lastAutoSyncAt,
-        lastAutoPruneAt: userPreferences.lastAutoPruneAt,
-      })
-      .from(userPreferences)
-      .where(eq(userPreferences.userId, userId))
-      .limit(1);
+    const externalSyncedBlocks = Number(blockCounts?.externalSynced ?? 0);
 
     const syncIntervalMinutes =
       prefRow?.syncIntervalMinutes ?? DEFAULT_SYNC_INTERVAL_MINUTES;

@@ -1,7 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
 import type { Block as ArenaBlock } from "@aredotna/sdk";
-import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
-import { formatArenaBridgeError } from "@/lib/arena-bridge";
+import {
+  arenaBridgeErrorResponse,
+  ensureDbAndOwner,
+} from "@/lib/api-helpers";
 import { normalizeRemoteBlock } from "@/lib/arena-bridge-core";
 import { normalizeArenaActivity } from "@/lib/arena-mirror";
 import { createArenaV3ClientForUser } from "@/lib/arena-v3-client";
@@ -69,7 +71,9 @@ export async function POST(request: NextRequest) {
         ? body.nextCursor.trim()
         : undefined;
 
-    const client = await createArenaV3ClientForUser(actorUserId);
+    const client = await createArenaV3ClientForUser(actorUserId, {
+      mode: "interactive",
+    });
     if (!client.isAuthenticated) {
       const unconnectedResp: DiscoveryLoadMoreResponse = {
         fetchedCount: 0,
@@ -191,23 +195,6 @@ export async function POST(request: NextRequest) {
     };
     return NextResponse.json(response);
   } catch (error) {
-    const formatted = formatArenaBridgeError(error);
-    if (formatted.status !== 500) {
-      return NextResponse.json(
-        {
-          error: formatted.message,
-          ...(formatted.retryAfterSeconds
-            ? { retryAfterSeconds: formatted.retryAfterSeconds }
-            : {}),
-        },
-        {
-          status: formatted.status,
-          ...(formatted.retryAfterSeconds
-            ? { headers: { "Retry-After": String(formatted.retryAfterSeconds) } }
-            : {}),
-        }
-      );
-    }
-    return apiErrorResponse(error);
+    return arenaBridgeErrorResponse(error);
   }
 }

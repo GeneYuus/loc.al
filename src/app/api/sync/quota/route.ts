@@ -77,7 +77,14 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const summary = await getQuotaSummaryForUser(session.user.id);
+    const { searchParams } = new URL(request.url);
+    const skipRemoteProbe =
+      searchParams.get("skipRemoteProbe") === "1" ||
+      searchParams.get("skipRemoteProbe") === "true";
+
+    const summary = await getQuotaSummaryForUser(session.user.id, {
+      skipRemoteCountProbe: skipRemoteProbe,
+    });
     return NextResponse.json(summary);
   } catch (error) {
     return apiErrorResponse(error);

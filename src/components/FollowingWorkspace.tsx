@@ -14,6 +14,7 @@ import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { PaginationBar } from "@/components/PaginationBar";
 import { buildUrlWithParams, parsePageParam } from "@/lib/pagination";
+import { safeReadJson } from "@/lib/route-cache";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   ArenaFollowingResponse,
@@ -124,12 +125,14 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
       cache: "no-store",
     })
       .then(async (res) => {
-        const data = (await res.json()) as ArenaFollowingResponse & {
-          error?: string;
-        };
+        const data = await safeReadJson<
+          ArenaFollowingResponse & {
+            error?: string;
+          }
+        >(res);
         if (cancelled) return;
-        if (!res.ok) {
-          setError(data.error ?? "Unable to load Are.na following list.");
+        if (!res.ok || !data) {
+          setError(data?.error ?? "Unable to load Are.na following list.");
           return;
         }
         setError(null);
@@ -194,17 +197,19 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
           syncMode: "pull_mirror",
         }),
       });
-      const json = (await res.json()) as {
+      const json = await safeReadJson<{
         job?: BridgeJobStatus;
         error?: string;
-      };
+      }>(res);
       if (!res.ok) {
-        setError(json.error ?? "Failed to queue channel mirror.");
+        setError(json?.error ?? "Failed to queue channel mirror.");
         return;
       }
       setBanner(
         `Queued pull mirror for “${channel.title}”. Assets are being archived locally.`
       );
+    } catch {
+      setError("Network error while queuing channel mirror.");
     } finally {
       setMirroringSlug(null);
     }

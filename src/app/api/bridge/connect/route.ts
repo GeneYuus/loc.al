@@ -3,11 +3,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/db";
 import { channels } from "@/db/schema";
-import { ensureDbAndOwner } from "@/lib/api-helpers";
 import {
-  formatArenaBridgeError,
-  normalizeRemoteBlock,
-} from "@/lib/arena-bridge";
+  arenaBridgeErrorResponse,
+  ensureDbAndOwner,
+  parseJsonBody,
+} from "@/lib/api-helpers";
+import { normalizeRemoteBlock } from "@/lib/arena-bridge";
 import { createArenaV3ClientForUser } from "@/lib/arena-v3-client";
 import {
   canConnectToChannel,
@@ -19,7 +20,7 @@ import {
   connectDemoBridgedBlock,
   connectExistingDemoArenaBlock,
 } from "@/lib/demo-store";
-import { enqueueBridgeBlock, RedisUnavailableError } from "@/lib/queue";
+import { enqueueBridgeBlock } from "@/lib/queue";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -33,8 +34,9 @@ const connectRemoteBlockSchema = z.object({
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
-    const parsed = connectRemoteBlockSchema.safeParse(body);
+    const body = await parseJsonBody(request);
+    if (!body.ok) return body.response;
+    const parsed = connectRemoteBlockSchema.safeParse(body.data);
     if (!parsed.success) {
       return NextResponse.json(
         {
@@ -65,7 +67,9 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const client = await createArenaV3ClientForUser(null);
+      const client = await createArenaV3ClientForUser(null, {
+        mode: "interactive",
+      });
       const remote = await client.blocks.get(parsed.data.arenaBlockId);
       const normalized = normalizeRemoteBlock(remote);
       const result = await connectDemoBridgedBlock({
@@ -127,20 +131,6 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ job }, { status: 202 });
   } catch (error) {
-    if (error instanceof RedisUnavailableError) {
-      return NextResponse.json(
-        {
-          error: error.message,
-          redisUnavailable: true,
-        },
-        { status: 503 }
-      );
-    }
-
-    const formatted = formatArenaBridgeError(error);
-    return NextResponse.json(
-      { error: formatted.message },
-      { status: formatted.status }
-    );
+    return arenaBridgeErrorResponse(error);
   }
 }

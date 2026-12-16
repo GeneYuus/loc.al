@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
+import {
+  apiErrorResponse,
+  ensureDbAndOwner,
+  parseJsonBody,
+} from "@/lib/api-helpers";
 import { getOptionalSession, isAllowedCookieOrigin } from "@/lib/auth";
 import { runAutoPruneForUser } from "@/lib/quota-pruner";
 
@@ -32,8 +36,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const rawBody = await request.json().catch(() => null);
-    const parsed = pruneRunBodySchema.safeParse(rawBody);
+    const body = await parseJsonBody(request);
+    if (!body.ok) return body.response;
+
+    const parsed = pruneRunBodySchema.safeParse(body.data);
     if (!parsed.success) {
       return NextResponse.json(
         {
@@ -49,8 +55,19 @@ export async function POST(request: NextRequest) {
       userId: session.user.id,
     });
 
-    const status = result.executed ? 200 : 400;
-    return NextResponse.json(result, { status });
+    if (!result.executed) {
+      return NextResponse.json(
+        {
+          ...result,
+          error:
+            result.notice ||
+            "Auto-prune did not execute because preconditions were not met.",
+        },
+        { status: 400 }
+      );
+    }
+
+    return NextResponse.json(result, { status: 200 });
   } catch (error) {
     return apiErrorResponse(error);
   }

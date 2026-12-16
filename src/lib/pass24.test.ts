@@ -407,13 +407,13 @@ describe("Pass 24: Apple Liquid Glass, adaptive GPU motion, modal accessibility 
 
   it("eliminates layout projection on small toggle thumbs and stacked double backdrop-filter on lightbox & splash", () => {
     const vaultOverlay = readSource("src/components/VaultOverlayProvider.tsx");
-    const settings = readSource("src/components/SettingsWorkspace.tsx");
+    const appearanceSettings = readSource("src/components/settings/AppearanceSplashSection.tsx");
     const lightbox = readSource("src/components/BlockLightbox.tsx");
 
     assert.doesNotMatch(vaultOverlay, /<motion\.span[\s\S]{0,80}\blayout\b/);
-    assert.doesNotMatch(settings, /<motion\.span[\s\S]{0,80}\blayout\b/);
+    assert.doesNotMatch(appearanceSettings, /<motion\.span[\s\S]{0,80}\blayout\b/);
     assert.match(vaultOverlay, /animate=\{\{\s*x:\s*showLandingSplash\s*\?\s*16\s*:\s*0\s*\}\}/);
-    assert.match(settings, /animate=\{\{\s*x:\s*showLandingSplash\s*\?\s*16\s*:\s*0\s*\}\}/);
+    assert.match(appearanceSettings, /animate=\{\{\s*x:\s*showLandingSplash\s*\?\s*16\s*:\s*0\s*\}\}/);
 
     assert.doesNotMatch(lightbox, /arena-liquid-glass-veil/);
     assert.match(lightbox, /arena-scrim fixed inset-0 z-\[70\]/);
@@ -428,10 +428,9 @@ describe("Pass 24: Apple Liquid Glass, adaptive GPU motion, modal accessibility 
       "src/components/AddBlockModal.tsx",
       "src/components/NewChannelModal.tsx",
       "src/components/ArenaConnectModal.tsx",
-      "src/components/ProfileSettingsModal.tsx",
       "src/components/GuestAuthPromptModal.tsx",
       "src/components/PresentationMode.tsx",
-      "src/components/ArenaHubWorkspace.tsx",
+      "src/components/settings/AutoPruneQuotaSection.tsx",
     ];
     for (const file of expectedHookFiles) {
       const content = readSource(file);
@@ -447,9 +446,8 @@ describe("Pass 24: Apple Liquid Glass, adaptive GPU motion, modal accessibility 
       "src/components/AddBlockModal.tsx",
       "src/components/NewChannelModal.tsx",
       "src/components/ArenaConnectModal.tsx",
-      "src/components/ProfileSettingsModal.tsx",
       "src/components/GuestAuthPromptModal.tsx",
-      "src/components/ArenaHubWorkspace.tsx",
+      "src/components/settings/AutoPruneQuotaSection.tsx",
     ]) {
       const content = readSource(modalFile);
       assert.match(content, /z-\[60\]/, `${modalFile} must use z-[60] modal layer`);

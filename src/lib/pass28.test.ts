@@ -146,7 +146,7 @@ describe("Pass 28 — Are.na Archival Restraint, Zero UI Verbosity & Quiet Keybo
       h: "/",
       e: "/?mode=explore",
       o: "/offline",
-      b: "/bridge?tab=sync",
+      b: "/bridge",
       s: "/settings",
     });
 
@@ -154,7 +154,7 @@ describe("Pass 28 — Are.na Archival Restraint, Zero UI Verbosity & Quiet Keybo
     assert.equal(resolveGlobalChordRoute("H"), "/");
     assert.equal(resolveGlobalChordRoute("e"), "/?mode=explore");
     assert.equal(resolveGlobalChordRoute("o"), "/offline");
-    assert.equal(resolveGlobalChordRoute("b"), "/bridge?tab=sync");
+    assert.equal(resolveGlobalChordRoute("b"), "/bridge");
     assert.equal(resolveGlobalChordRoute("s"), "/settings");
     assert.equal(resolveGlobalChordRoute("x"), null);
     assert.equal(resolveGlobalChordRoute("Enter"), null);
@@ -192,12 +192,14 @@ describe("Pass 28 — Are.na Archival Restraint, Zero UI Verbosity & Quiet Keybo
     assert.ok(offline.includes("arena-mono-axis"));
 
     const settings = readSrc("components/SettingsWorkspace.tsx");
-    assert.ok(settings.includes("px-[65px] py-[35px]"));
+    assert.ok(settings.includes("arena-settings-shell"));
+
+    const autoPrune = readSrc("components/settings/AutoPruneQuotaSection.tsx");
+    assert.ok(autoPrune.includes("Prune @"));
+    assert.ok(autoPrune.includes("Reset to"));
 
     const bridge = readSrc("components/ArenaHubWorkspace.tsx");
     assert.ok(bridge.includes("px-[65px] py-[35px]"));
-    assert.ok(bridge.includes("Prune @"));
-    assert.ok(bridge.includes("Reset to"));
 
     const profile = readSrc("components/ProfileWorkspace.tsx");
     assert.ok(profile.includes("px-[65px] py-[35px]"));
@@ -206,21 +208,30 @@ describe("Pass 28 — Are.na Archival Restraint, Zero UI Verbosity & Quiet Keybo
     assert.ok(groups.includes("px-[65px] py-[35px]"));
   });
 
-  it("places quiet ? info popovers strictly on Twilight (Settings) and Auto-Prune (Sync Bridge)", () => {
+  it("places quiet ? info popovers strictly on Twilight (Appearance) and Auto-Prune (Settings)", () => {
     const componentsDir = path.join(SRC_ROOT, "components");
-    const files = fs
+    const settingsDir = path.join(componentsDir, "settings");
+    const topFiles = fs
       .readdirSync(componentsDir)
-      .filter((f) => f.endsWith(".tsx") && f !== "QuietInfoPopover.tsx");
+      .filter((f) => f.endsWith(".tsx") && f !== "QuietInfoPopover.tsx")
+      .map((f) => ({ rel: f, full: path.join(componentsDir, f) }));
+    const settingsFiles = fs.existsSync(settingsDir)
+      ? fs
+          .readdirSync(settingsDir)
+          .filter((f) => f.endsWith(".tsx"))
+          .map((f) => ({ rel: `settings/${f}`, full: path.join(settingsDir, f) }))
+      : [];
 
-    const consumers = files
-      .filter((f) =>
-        fs.readFileSync(path.join(componentsDir, f), "utf8").includes("<QuietInfoPopover")
+    const consumers = [...topFiles, ...settingsFiles]
+      .filter(({ full }) =>
+        fs.readFileSync(full, "utf8").includes("<QuietInfoPopover")
       )
+      .map(({ rel }) => rel)
       .sort();
 
     assert.deepEqual(consumers, [
-      "ArenaHubWorkspace.tsx",
-      "SettingsWorkspace.tsx",
+      "settings/AppearanceSplashSection.tsx",
+      "settings/AutoPruneQuotaSection.tsx",
     ]);
 
     const quietPopover = readSrc("components/QuietInfoPopover.tsx");

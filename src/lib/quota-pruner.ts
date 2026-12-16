@@ -1,9 +1,10 @@
 import path from "node:path";
 import { ArenaApiError, ArenaNotFoundError, type Block as ArenaBlock } from "@aredotna/sdk";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, ne } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   arenaCredentials,
+  arenaHttpCache,
   blocks,
   channels,
   connections,
@@ -70,11 +71,13 @@ export interface PruneCandidateRecord {
   blockTitle: string | null;
   blockType: BlockType;
   blockContentMd: string | null;
+  blockHasContentMd?: boolean;
   blockSourceUrl: string | null;
   blockLocalFilePath: string | null;
   blockLocalVerifiedSha256: string | null;
   blockArenaBlockId: number | null;
   blockArenaSnapshotJson: Record<string, unknown> | null;
+  blockHasArenaSnapshot?: boolean;
   blockProtectFromPrune: boolean;
   connectionArenaConnectionId: number | null;
   connectionIsPinned: boolean;
@@ -114,6 +117,7 @@ function hasValidArenaSnapshot(
 function hasPersistedBlockMetadata(record: PruneCandidateRecord): boolean {
   return Boolean(
     record.blockTitle !== null ||
+      record.blockHasContentMd ||
       record.blockContentMd !== null ||
       record.blockSourceUrl !== null ||
       record.blockLocalFilePath !== null ||
@@ -247,10 +251,12 @@ export function evaluatePruneSafetyGate(params: {
     };
   }
 
-  if (
-    !hasPersistedBlockMetadata(candidate) ||
-    !hasValidArenaSnapshot(candidate.blockArenaSnapshotJson)
-  ) {
+  const hasSnapshot =
+    candidate.blockHasArenaSnapshot !== undefined
+      ? candidate.blockHasArenaSnapshot
+      : hasValidArenaSnapshot(candidate.blockArenaSnapshotJson);
+
+  if (!hasPersistedBlockMetadata(candidate) || !hasSnapshot) {
     return {
       eligible: false,
       skipReason: "missing_metadata_or_snapshot",
@@ -602,9 +608,19 @@ async function mirrorMissingMediaForCandidate(
     return null;
   }
 
+  let snapshot = candidate.blockArenaSnapshotJson;
+  if (!snapshot && candidate.blockHasArenaSnapshot) {
+    const [row] = await db
+      .select({ arenaSnapshotJson: blocks.arenaSnapshotJson })
+      .from(blocks)
+      .where(eq(blocks.id, candidate.blockId))
+      .limit(1);
+    snapshot = row?.arenaSnapshotJson ?? null;
+  }
+
   let remoteSource = extractRemoteMediaCandidateFromSnapshot(
     candidate.blockType,
-    candidate.blockArenaSnapshotJson
+    snapshot
   );
 
   // If snapshot lacks a fresh URL, fetch the live block from Are.na first
@@ -670,27 +686,97 @@ async function mirrorMissingMediaForCandidate(
   };
 }
 
+const REMOTE_COUNT_CACHE_TTL_MS = 90_000;
+
+function remoteCountCacheKey(userId: string): string {
+  return `quota:remote_me_block_count:${userId}`;
+}
+
+async function readCachedRemoteOnlineBlockCount(
+  userId: string
+): Promise<number | null> {
+  try {
+    const [row] = await db
+      .select({
+        bodyJson: arenaHttpCache.bodyJson,
+        expiresAt: arenaHttpCache.expiresAt,
+      })
+      .from(arenaHttpCache)
+      .where(eq(arenaHttpCache.cacheKey, remoteCountCacheKey(userId)))
+      .limit(1);
+    if (row && row.expiresAt.getTime() > Date.now()) {
+      const count = (row.bodyJson as { count?: unknown } | null)?.count;
+      if (typeof count === "number" && Number.isFinite(count)) {
+        return count;
+      }
+    }
+  } catch {
+    // Cache read errors are non-fatal
+  }
+  return null;
+}
+
+async function writeCachedRemoteOnlineBlockCount(
+  userId: string,
+  count: number
+): Promise<void> {
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + REMOTE_COUNT_CACHE_TTL_MS);
+  try {
+    await db
+      .insert(arenaHttpCache)
+      .values({
+        cacheKey: remoteCountCacheKey(userId),
+        etag: null,
+        statusCode: 200,
+        bodyJson: { count },
+        expiresAt,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: arenaHttpCache.cacheKey,
+        set: {
+          bodyJson: { count },
+          expiresAt,
+          updatedAt: now,
+        },
+      });
+  } catch {
+    // Cache write errors are non-fatal
+  }
+}
+
 async function fetchRemoteOnlineBlockCount(
-  client: ArenaV3Client
+  client: ArenaV3Client,
+  userId?: string,
+  options?: { skipCache?: boolean }
 ): Promise<number | null> {
   if (!client.isAuthenticated) return null;
+
+  if (userId && !options?.skipCache) {
+    const cached = await readCachedRemoteOnlineBlockCount(userId);
+    if (cached !== null) {
+      return cached;
+    }
+  }
+
+  let resolvedCount: number | null = null;
   try {
     const me = await client.me.get();
     const rawCounts = me.counts as Record<string, unknown> | undefined;
     if (rawCounts) {
       if (typeof rawCounts.blocks === "number" && Number.isFinite(rawCounts.blocks)) {
-        return rawCounts.blocks;
-      }
-      if (
+        resolvedCount = rawCounts.blocks;
+      } else if (
         typeof rawCounts.total_blocks === "number" &&
         Number.isFinite(rawCounts.total_blocks)
       ) {
-        return rawCounts.total_blocks;
+        resolvedCount = rawCounts.total_blocks;
       }
     }
 
     // Fallback: lightweight ETag-cached count probe via GET /v3/users/{id}/contents?type=Block&per=1
-    if (typeof me.id === "number") {
+    if (resolvedCount === null && typeof me.id === "number") {
       const probe = await client.users.contents(me.id, {
         type: "Block",
         per: 1,
@@ -700,13 +786,17 @@ async function fetchRemoteOnlineBlockCount(
         typeof probe.meta?.total_count === "number" &&
         Number.isFinite(probe.meta.total_count)
       ) {
-        return probe.meta.total_count;
+        resolvedCount = probe.meta.total_count;
       }
     }
   } catch {
     // Offline or Are.na unreachable — fall back cleanly to local count
   }
-  return null;
+
+  if (resolvedCount !== null && userId && !options?.skipCache) {
+    await writeCachedRemoteOnlineBlockCount(userId, resolvedCount);
+  }
+  return resolvedCount;
 }
 
 interface LoadedQuotaContext {
@@ -735,30 +825,104 @@ async function loadUserQuotaContext(
     skipRemoteCountProbe?: boolean;
   }
 ): Promise<LoadedQuotaContext> {
-  const [userRow] = await db
-    .select({ id: users.id, username: users.username })
-    .from(users)
-    .where(eq(users.id, userId))
-    .limit(1);
+  const [
+    userRows,
+    prefRows,
+    credRows,
+    resolved,
+    activeRows,
+    externalCountRows,
+  ] = await Promise.all([
+    db
+      .select({ id: users.id, username: users.username })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1),
+    db
+      .select()
+      .from(userPreferences)
+      .where(eq(userPreferences.userId, userId))
+      .limit(1),
+    db
+      .select({
+        scope: arenaCredentials.scope,
+        arenaUserId: arenaCredentials.arenaUserId,
+      })
+      .from(arenaCredentials)
+      .where(eq(arenaCredentials.userId, userId))
+      .limit(1),
+    options?.clientOverride
+      ? Promise.resolve(null)
+      : resolveArenaTokenForUser(userId),
+    // Query active online synced connections STRICTLY for blocks authored by `userId`
+    // inside `userId`'s own synced channels (pull_mirror + bidirectional).
+    // Omits heavy `content_md` and `arena_snapshot_json` payloads from the hot scan.
+    db
+      .select({
+        connectionId: connections.id,
+        blockId: blocks.id,
+        blockAuthorId: blocks.authorId,
+        channelId: channels.id,
+        channelOwnerId: channels.ownerId,
+        channelSlug: channels.slug,
+        channelTitle: channels.title,
+        channelBridgeSyncMode: channels.bridgeSyncMode,
+        channelProtectFromPrune: channels.protectFromPrune,
+        blockTitle: blocks.title,
+        blockType: blocks.type,
+        blockHasContentMd: sql<boolean>`${blocks.contentMd} IS NOT NULL`,
+        blockSourceUrl: blocks.sourceUrl,
+        blockLocalFilePath: blocks.localFilePath,
+        blockLocalVerifiedSha256: blocks.localVerifiedSha256,
+        blockArenaBlockId: blocks.arenaBlockId,
+        blockHasArenaSnapshot: sql<boolean>`${blocks.arenaSnapshotJson} IS NOT NULL AND ${blocks.arenaSnapshotJson}::text <> '{}' AND ${blocks.arenaSnapshotJson}::text <> 'null'`,
+        blockProtectFromPrune: blocks.protectFromPrune,
+        connectionArenaConnectionId: connections.arenaConnectionId,
+        connectionIsPinned: connections.isPinned,
+        connectionProtectFromPrune: connections.protectFromPrune,
+        connectionLocalVerifiedSha256: connections.localVerifiedSha256,
+        connectedAt: connections.connectedAt,
+      })
+      .from(connections)
+      .innerJoin(channels, eq(connections.channelId, channels.id))
+      .innerJoin(blocks, eq(connections.blockId, blocks.id))
+      .where(
+        and(
+          eq(channels.ownerId, userId),
+          eq(blocks.authorId, userId),
+          ne(channels.bridgeSyncMode, "none"),
+          isNotNull(connections.arenaConnectionId),
+          isNull(connections.onlinePrunedAt),
+          ne(connections.syncState, "archived_local_only"),
+          ne(blocks.type, "Channel")
+        )
+      )
+      .orderBy(asc(connections.connectedAt), asc(connections.id)),
+    // Count distinct external synced blocks (authored by other users) in SQL
+    db
+      .select({
+        count: sql<number>`count(distinct ${blocks.id})::int`,
+      })
+      .from(connections)
+      .innerJoin(channels, eq(connections.channelId, channels.id))
+      .innerJoin(blocks, eq(connections.blockId, blocks.id))
+      .where(
+        and(
+          ne(blocks.authorId, userId),
+          ne(channels.bridgeSyncMode, "none"),
+          isNull(connections.onlinePrunedAt),
+          ne(connections.syncState, "archived_local_only"),
+          ne(blocks.type, "Channel")
+        )
+      ),
+  ]);
 
-  const [prefRow] = await db
-    .select()
-    .from(userPreferences)
-    .where(eq(userPreferences.userId, userId))
-    .limit(1);
-
-  const [credRow] = await db
-    .select({
-      scope: arenaCredentials.scope,
-      arenaUserId: arenaCredentials.arenaUserId,
-    })
-    .from(arenaCredentials)
-    .where(eq(arenaCredentials.userId, userId))
-    .limit(1);
-
-  const resolved = await resolveArenaTokenForUser(userId);
+  const userRow = userRows[0];
+  const prefRow = prefRows[0];
+  const credRow = credRows[0];
   const client =
-    options?.clientOverride ?? createArenaV3Client({ resolved });
+    options?.clientOverride ??
+    createArenaV3Client({ resolved: resolved ?? undefined, mode: "interactive" });
 
   const autoPruneEnabled = Boolean(prefRow?.autoPruneEnabled ?? false);
   const onlineBlockCap = prefRow?.onlineBlockCap ?? DEFAULT_ONLINE_BLOCK_CAP;
@@ -769,99 +933,45 @@ async function loadUserQuotaContext(
   const lastAutoPruneAt = prefRow?.lastAutoPruneAt
     ? prefRow.lastAutoPruneAt.toISOString()
     : null;
-
-  // Query active online synced connections STRICTLY for blocks authored by `userId`
-  // inside `userId`'s own synced channels (pull_mirror + bidirectional).
-  // Blocks authored by other Are.na users collected into the user's channels never
-  // count against the user's Are.na free-tier cap and are never auto-pruned.
-  const activeRows = await db
-    .select({
-      connectionId: connections.id,
-      blockId: blocks.id,
-      blockAuthorId: blocks.authorId,
-      channelId: channels.id,
-      channelOwnerId: channels.ownerId,
-      channelSlug: channels.slug,
-      channelTitle: channels.title,
-      channelBridgeSyncMode: channels.bridgeSyncMode,
-      channelProtectFromPrune: channels.protectFromPrune,
-      blockTitle: blocks.title,
-      blockType: blocks.type,
-      blockContentMd: blocks.contentMd,
-      blockSourceUrl: blocks.sourceUrl,
-      blockLocalFilePath: blocks.localFilePath,
-      blockLocalVerifiedSha256: blocks.localVerifiedSha256,
-      blockArenaBlockId: blocks.arenaBlockId,
-      blockArenaSnapshotJson: blocks.arenaSnapshotJson,
-      blockProtectFromPrune: blocks.protectFromPrune,
-      connectionArenaConnectionId: connections.arenaConnectionId,
-      connectionIsPinned: connections.isPinned,
-      connectionProtectFromPrune: connections.protectFromPrune,
-      connectionLocalVerifiedSha256: connections.localVerifiedSha256,
-      connectedAt: connections.connectedAt,
-    })
-    .from(connections)
-    .innerJoin(channels, eq(connections.channelId, channels.id))
-    .innerJoin(blocks, eq(connections.blockId, blocks.id))
-    .where(
-      and(
-        eq(channels.ownerId, userId),
-        eq(blocks.authorId, userId),
-        ne(channels.bridgeSyncMode, "none"),
-        isNotNull(connections.arenaConnectionId),
-        isNull(connections.onlinePrunedAt),
-        ne(connections.syncState, "archived_local_only"),
-        ne(blocks.type, "Channel")
-      )
-    )
-    .orderBy(asc(connections.connectedAt), asc(connections.id));
-
-  // Count distinct external synced blocks (authored by other users) separately so
-  // Sync Settings can explain why they are excluded from the online block cap.
-  const externalRows = await db
-    .select({ blockId: blocks.id })
-    .from(connections)
-    .innerJoin(channels, eq(connections.channelId, channels.id))
-    .innerJoin(blocks, eq(connections.blockId, blocks.id))
-    .where(
-      and(
-        ne(blocks.authorId, userId),
-        ne(channels.bridgeSyncMode, "none"),
-        isNull(connections.onlinePrunedAt),
-        ne(connections.syncState, "archived_local_only"),
-        ne(blocks.type, "Channel")
-      )
-    );
-  const externalSyncedBlockCount = new Set(externalRows.map((r) => r.blockId)).size;
+  const externalSyncedBlockCount = Number(externalCountRows[0]?.count ?? 0);
 
   // Build peer-shield lookup so multi-channel blocks touching ANY shielded/pinned
   // channel or connection across the user's account are strictly excluded.
   const blockIds = Array.from(new Set(activeRows.map((r) => r.blockId)));
   const shieldedOrPinnedBlockIds = new Set<string>();
 
-  if (blockIds.length > 0) {
-    const peerRows = await db
-      .select({
-        blockId: connections.blockId,
-        isPinned: connections.isPinned,
-        connProtect: connections.protectFromPrune,
-        chanProtect: channels.protectFromPrune,
-      })
-      .from(connections)
-      .innerJoin(channels, eq(connections.channelId, channels.id))
-      .where(
-        and(
-          eq(channels.ownerId, userId),
-          inArray(connections.blockId, blockIds),
-          isNull(connections.onlinePrunedAt),
-          ne(connections.syncState, "archived_local_only")
-        )
-      );
+  const [peerRows, remoteMeBlockCount] = await Promise.all([
+    blockIds.length > 0
+      ? db
+          .select({
+            blockId: connections.blockId,
+            isPinned: connections.isPinned,
+            connProtect: connections.protectFromPrune,
+            chanProtect: channels.protectFromPrune,
+          })
+          .from(connections)
+          .innerJoin(channels, eq(connections.channelId, channels.id))
+          .where(
+            and(
+              eq(channels.ownerId, userId),
+              inArray(connections.blockId, blockIds),
+              isNull(connections.onlinePrunedAt),
+              ne(connections.syncState, "archived_local_only")
+            )
+          )
+      : Promise.resolve([]),
+    !credRow
+      ? Promise.resolve(null)
+      : options?.skipRemoteCountProbe
+        ? readCachedRemoteOnlineBlockCount(userId)
+        : fetchRemoteOnlineBlockCount(client, userId, {
+            skipCache: Boolean(options?.clientOverride),
+          }),
+  ]);
 
-    for (const peer of peerRows) {
-      if (peer.isPinned || peer.connProtect || peer.chanProtect) {
-        shieldedOrPinnedBlockIds.add(peer.blockId);
-      }
+  for (const peer of peerRows) {
+    if (peer.isPinned || peer.connProtect || peer.chanProtect) {
+      shieldedOrPinnedBlockIds.add(peer.blockId);
     }
   }
 
@@ -869,6 +979,8 @@ async function loadUserQuotaContext(
   const candidatesOrderedOldestFirst: PruneCandidateRecord[] = activeRows.map(
     (r) => ({
       ...r,
+      blockContentMd: null,
+      blockArenaSnapshotJson: null,
       ownerUsername: username,
       blockHasShieldedOrPinnedPeer:
         !r.connectionIsPinned &&
@@ -880,10 +992,6 @@ async function loadUserQuotaContext(
 
   // Count distinct authored blocks (a block connected to 3 channels counts as 1 block, not 3)
   const activeOnlineLocalCount = blockIds.length;
-  const remoteMeBlockCount =
-    credRow && !options?.skipRemoteCountProbe
-      ? await fetchRemoteOnlineBlockCount(client)
-      : null;
 
   const effectiveOnlineCount =
     remoteMeBlockCount !== null
@@ -994,15 +1102,45 @@ async function loadPruneAuditEntries(
   }));
 }
 
+async function verifyMediaPathsWithConcurrency(
+  paths: Array<string | null>,
+  concurrency = 4
+): Promise<Map<string, string | null>> {
+  const uniquePaths = Array.from(
+    new Set(paths.filter((p): p is string => Boolean(p)))
+  );
+  const results = new Map<string, string | null>();
+  if (uniquePaths.length === 0) return results;
+
+  let cursor = 0;
+  const workers = Array.from(
+    { length: Math.min(concurrency, uniquePaths.length) },
+    async () => {
+      while (cursor < uniquePaths.length) {
+        const current = uniquePaths[cursor++];
+        const sha = await verifyMediaFileSha256(current);
+        results.set(current, sha);
+      }
+    }
+  );
+  await Promise.all(workers);
+  return results;
+}
+
 /**
  * Computes the complete Quota & Auto-Pruner overview for `GET /api/sync/quota`.
+ * Relies on persisted `local_verified_sha256` for fast read-only preview (no serial disk hashing);
+ * full live disk SHA-256 verification runs during `dry-run` and `execute`.
  */
 export async function getQuotaSummaryForUser(
   userId: string,
   options?: { clientOverride?: ArenaV3Client; skipRemoteCountProbe?: boolean }
 ): Promise<QuotaSummaryResponse> {
   const ctx = await loadUserQuotaContext(userId, options);
-  const rateLimit = await ctx.client.getRateLimitTelemetry();
+  const [rateLimit, auditLog] = await Promise.all([
+    ctx.client.getRateLimitTelemetry(),
+    loadPruneAuditEntries(userId, ctx.username, 50),
+  ]);
   const { overHighWater, targetPruneCount } = computeTargetPruneCount({
     effectiveOnlineCount: ctx.effectiveOnlineCount,
     pruneHighWater: ctx.pruneHighWater,
@@ -1016,18 +1154,18 @@ export async function getQuotaSummaryForUser(
   for (const candidate of ctx.candidatesOrderedOldestFirst) {
     if (seenBlockIds.has(candidate.blockId)) continue;
 
-    // Inspect eligibility without requiring auto_prune_enabled so user can preview queue before toggling
-    const liveDiskSha =
-      nextEligibleQueue.length < 15 &&
-      requiresLocalMediaVerification(candidate.blockType)
-        ? await verifyMediaFileSha256(candidate.blockLocalFilePath)
-        : candidate.blockLocalVerifiedSha256;
+    // Fast read-only preview relies on persisted local_verified_sha256 without blocking disk SHA-256 loops
+    const previewSha = requiresLocalMediaVerification(candidate.blockType)
+      ? candidate.blockLocalFilePath
+        ? (candidate.blockLocalVerifiedSha256 ?? candidate.connectionLocalVerifiedSha256)
+        : null
+      : null;
 
     const evaluation = evaluatePruneSafetyGate({
       candidate,
       autoPruneEnabled: true,
       tokenScope: "write",
-      liveDiskSha256: liveDiskSha,
+      liveDiskSha256: previewSha,
       enforceAutoPruneEnabled: false,
       expectedAuthorId: userId,
     });
@@ -1047,8 +1185,6 @@ export async function getQuotaSummaryForUser(
       skippedProtectedCount += 1;
     }
   }
-
-  const auditLog = await loadPruneAuditEntries(userId, ctx.username, 50);
 
   return {
     connected: ctx.connected,
@@ -1095,9 +1231,18 @@ export async function runPruneDryRunForUser(
   const skippedCandidates: PruneCandidateItem[] = [];
   const seenBlockIds = new Set<string>();
 
-  // When below high-water mark, still preview up to 10 oldest eligible candidates
-  // (marked in eligibleToPrune when overHighWater, or informational preview)
+  // When below high-water mark, still preview up to 25 oldest skipped candidates
   const desiredCount = overHighWater ? targetPruneCount : 0;
+
+  // Pre-verify disk SHA-256 with bounded concurrency (4) for candidate batch
+  const previewWindowSize = overHighWater
+    ? Math.max(desiredCount * 2, 40)
+    : 30;
+  const mediaPathsToVerify = ctx.candidatesOrderedOldestFirst
+    .slice(0, previewWindowSize)
+    .filter((c) => requiresLocalMediaVerification(c.blockType))
+    .map((c) => c.blockLocalFilePath);
+  const shaCache = await verifyMediaPathsWithConcurrency(mediaPathsToVerify, 4);
 
   for (const candidate of ctx.candidatesOrderedOldestFirst) {
     if (overHighWater && eligibleToPrune.length >= desiredCount) {
@@ -1110,9 +1255,17 @@ export async function runPruneDryRunForUser(
       continue;
     }
 
-    const liveDiskSha = requiresLocalMediaVerification(candidate.blockType)
-      ? await verifyMediaFileSha256(candidate.blockLocalFilePath)
-      : null;
+    let liveDiskSha: string | null = null;
+    if (requiresLocalMediaVerification(candidate.blockType)) {
+      if (candidate.blockLocalFilePath) {
+        if (shaCache.has(candidate.blockLocalFilePath)) {
+          liveDiskSha = shaCache.get(candidate.blockLocalFilePath) ?? null;
+        } else {
+          liveDiskSha = await verifyMediaFileSha256(candidate.blockLocalFilePath);
+          shaCache.set(candidate.blockLocalFilePath, liveDiskSha);
+        }
+      }
+    }
 
     const evaluation = evaluatePruneSafetyGate({
       candidate,

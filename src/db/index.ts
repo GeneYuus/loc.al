@@ -37,7 +37,11 @@ const globalForDb = globalThis as unknown as {
 
 export function getPool(): Pool {
   if (!globalForDb.__locAlPool) {
-    globalForDb.__locAlPool = new Pool(buildPoolConfig());
+    const nextPool = new Pool(buildPoolConfig());
+    nextPool.on("error", (err) => {
+      console.error("[db:pool] unexpected idle client error:", err);
+    });
+    globalForDb.__locAlPool = nextPool;
   }
   return globalForDb.__locAlPool;
 }
@@ -47,9 +51,7 @@ export const pool: Pool = getPool();
 export const db: NodePgDatabase<typeof schema> =
   globalForDb.__locAlDb ?? drizzle(pool, { schema });
 
-if (process.env.NODE_ENV !== "production") {
-  globalForDb.__locAlDb = db;
-}
+globalForDb.__locAlDb = db;
 
 export async function checkDatabaseHealth(): Promise<{
   ok: true;

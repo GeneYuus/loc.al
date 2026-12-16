@@ -35,7 +35,7 @@ import { useVaultOverlay } from "@/components/VaultOverlayProvider";
 import { useTheme } from "@/hooks/use-theme";
 import { toMediaUrl } from "@/lib/media-url";
 import { glassPopoverUpVariants, glassPopoverVariants } from "@/lib/motion";
-import { invalidateRouteCache } from "@/lib/route-cache";
+import { invalidateRouteCache, safeReadJson } from "@/lib/route-cache";
 import {
   ARENA_THEME_METADATA,
   type ChannelVisibility,
@@ -105,6 +105,8 @@ const unreadCountCache = new Map<
 export interface TopBarShortcutsHandle {
   focusSearch: () => boolean;
   openAddBlock: () => void;
+  openNewChannel: () => void;
+  openArenaConnect: () => void;
 }
 
 export interface TopBarProps {
@@ -311,8 +313,17 @@ export function TopBar({
     void loadActivityPopover();
   }, [activityOpen, loadActivityPopover]);
 
-  // Dismiss dropdowns on click-outside or Escape
+  const anyMenuOpen =
+    searchFocused ||
+    activityOpen ||
+    profileOpen ||
+    desktopCreateOpen ||
+    mobileMenuOpen ||
+    mobileCreateOpen;
+
+  // Dismiss dropdowns on click-outside or Escape (only attached when a menu is open)
   useEffect(() => {
+    if (!anyMenuOpen) return;
     const handlePointerDown = (event: MouseEvent) => {
       const target = event.target as Node;
       if (searchBoxRef.current && !searchBoxRef.current.contains(target)) {
@@ -352,7 +363,7 @@ export function TopBar({
       document.removeEventListener("mousedown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, []);
+  }, [anyMenuOpen]);
 
   useEffect(() => {
     if (!shortcutsRef) return;
@@ -373,11 +384,33 @@ export function TopBar({
         setSearchFocused(false);
         setAddBlockOpen(true);
       },
+      openNewChannel: () => {
+        setMobileMenuOpen(false);
+        setMobileCreateOpen(false);
+        setDesktopCreateOpen(false);
+        setProfileOpen(false);
+        setActivityOpen(false);
+        setSearchFocused(false);
+        if (!authenticated) {
+          promptSignIn("create a new channel");
+          return;
+        }
+        setNewChannelOpen(true);
+      },
+      openArenaConnect: () => {
+        setMobileMenuOpen(false);
+        setMobileCreateOpen(false);
+        setDesktopCreateOpen(false);
+        setProfileOpen(false);
+        setActivityOpen(false);
+        setSearchFocused(false);
+        setArenaModalOpen(true);
+      },
     };
     return () => {
       shortcutsRef.current = null;
     };
-  }, [shortcutsRef]);
+  }, [shortcutsRef, authenticated, promptSignIn]);
 
   const handleQueryInput = (nextValue: string) => {
     if (isControlled) {
@@ -402,7 +435,9 @@ export function TopBar({
     if (onChannelCreated) {
       onChannelCreated(channel);
     } else {
-      router.push(`/${channel.ownerUsername}/${channel.slug}`);
+      router.push(
+        `/${encodeURIComponent(channel.ownerUsername)}/${encodeURIComponent(channel.slug)}`
+      );
     }
   };
 
@@ -449,6 +484,8 @@ export function TopBar({
           prev.map((item) => ({ ...item, isRead: true }))
         );
       }
+    } catch {
+      // Transient network failure while marking notifications read; keep current state
     } finally {
       setMarkingAllRead(false);
     }
@@ -456,31 +493,35 @@ export function TopBar({
 
   const handleMarkSingleRead = async (id: number) => {
     if (!authenticated) return;
-    const res = await fetch(`/api/arena/notifications/${id}/read`, {
-      method: "POST",
-    });
-    if (res.ok) {
-      const data = (await res.json().catch(() => null)) as {
-        unreadCount?: number;
-      } | null;
-      setArenaNotifications((prev) =>
-        prev.map((item) =>
-          item.id === id ? { ...item, isRead: true } : item
-        )
-      );
-      setUnreadCount((prev) => {
-        const nextCount =
-          typeof data?.unreadCount === "number"
-            ? data.unreadCount
-            : Math.max(0, prev - 1);
-        if (unreadCacheUserKey) {
-          unreadCountCache.set(unreadCacheUserKey, {
-            count: nextCount,
-            fetchedAt: Date.now(),
-          });
-        }
-        return nextCount;
+    try {
+      const res = await fetch(`/api/arena/notifications/${id}/read`, {
+        method: "POST",
       });
+      if (res.ok) {
+        const data = await safeReadJson<{
+          unreadCount?: number;
+        }>(res);
+        setArenaNotifications((prev) =>
+          prev.map((item) =>
+            item.id === id ? { ...item, isRead: true } : item
+          )
+        );
+        setUnreadCount((prev) => {
+          const nextCount =
+            typeof data?.unreadCount === "number"
+              ? data.unreadCount
+              : Math.max(0, prev - 1);
+          if (unreadCacheUserKey) {
+            unreadCountCache.set(unreadCacheUserKey, {
+              count: nextCount,
+              fetchedAt: Date.now(),
+            });
+          }
+          return nextCount;
+        });
+      }
+    } catch {
+      // Transient network failure while marking notification read
     }
   };
 
@@ -546,7 +587,7 @@ export function TopBar({
         role="menuitem"
         href="/groups"
         onClick={onNavigate}
-        className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
+        className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface lg:hidden"
       >
         <ArenaIcon name="Team" size={13} />
         <span>Are.na Groups</span>
@@ -570,7 +611,7 @@ export function TopBar({
 
       <Link
         role="menuitem"
-        href="/bridge?tab=sync"
+        href="/settings#autopilot"
         onClick={onNavigate}
         className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface/70"
       >
@@ -578,14 +619,14 @@ export function TopBar({
           className="h-3.5 w-3.5 text-arena-fg-muted"
           aria-hidden="true"
         />
-        <span>Sync Bridge</span>
+        <span>Sync Settings</span>
       </Link>
 
       <Link
         role="menuitem"
         href="/offline"
         onClick={onNavigate}
-        className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface/70"
+        className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface/70 md:hidden"
       >
         <HardDrive
           className="h-3.5 w-3.5 text-arena-fg-muted"
@@ -618,7 +659,7 @@ export function TopBar({
         role="menuitem"
         href="/notifications"
         onClick={onNavigate}
-        className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
+        className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface min-[521px]:hidden"
       >
         <span className="inline-flex items-center gap-2">
           <Bell className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
@@ -720,7 +761,7 @@ export function TopBar({
             role="menuitem"
             href="/login"
             onClick={onNavigate}
-            className="flex-1 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-2.5 py-1.5 text-center text-xs font-medium text-arena-bg transition-opacity hover:opacity-90"
+            className="flex-1 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-2.5 py-1.5 text-center text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 min-[521px]:hidden"
           >
             Sign in
           </Link>
@@ -819,7 +860,7 @@ export function TopBar({
                             {previewChannels.map((ch) => (
                               <Link
                                 key={ch.id}
-                                href={`/${ch.ownerUsername}/${ch.slug}`}
+                                href={`/${encodeURIComponent(ch.ownerUsername)}/${encodeURIComponent(ch.slug)}`}
                                 onClick={() => setSearchFocused(false)}
                                 className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs transition-colors hover:bg-arena-surface"
                               >
@@ -924,10 +965,10 @@ export function TopBar({
           {/* Right: Dedicated Sync Bridge, Offline, Groups, New +, Bell, Profile Orb */}
           <div className="flex shrink-0 items-center gap-2.5">
             <Link
-              href="/bridge?tab=sync"
+              href="/bridge"
               className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2 py-1 text-xs font-medium text-arena-fg-secondary transition-colors hover:text-arena-fg"
             >
-              <span>Sync Bridge</span>
+              <span>Bridge</span>
             </Link>
 
             <Link
@@ -1232,7 +1273,7 @@ export function TopBar({
                               {activityGroups.map((group) => (
                                 <Link
                                   key={group.id}
-                                  href={`/${group.channel.ownerUsername}/${group.channel.slug}`}
+                                  href={`/${encodeURIComponent(group.channel.ownerUsername)}/${encodeURIComponent(group.channel.slug)}`}
                                   onClick={() => setActivityOpen(false)}
                                   className="block px-3.5 py-2.5 text-xs transition-colors hover:bg-arena-surface"
                                 >
@@ -1607,6 +1648,7 @@ export function TopBar({
             invalidateRouteCache("/api/arena/feed");
             invalidateRouteCache("/api/sync");
             invalidateRouteCache("/api/blocks");
+            invalidateRouteCache("/api/users");
             router.refresh();
           }}
         />

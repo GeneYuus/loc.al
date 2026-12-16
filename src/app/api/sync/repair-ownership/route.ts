@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
 import { getOptionalSession, isAllowedCookieOrigin } from "@/lib/auth";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { repairDemoSyncedOwnership } from "@/lib/demo-store";
@@ -24,6 +25,7 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    await ensureDbAndOwner();
     const session = await getOptionalSession(request);
     if (!session) {
       return NextResponse.json(
@@ -46,10 +48,6 @@ export async function POST(request: NextRequest) {
       ...result,
     });
   } catch (error) {
-    console.error("[POST /api/sync/repair-ownership] Error:", error);
-    return NextResponse.json(
-      { error: "Failed to repair synced attribution." },
-      { status: 500 }
-    );
+    return apiErrorResponse(error);
   }
 }

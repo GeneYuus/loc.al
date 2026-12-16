@@ -128,12 +128,7 @@ export class LiquidGlassTicker implements LiquidGlassController {
   private lastTickMs: number | null = null;
   private yieldUntilMs = 0;
   private resumeTimerId: ReturnType<typeof setTimeout> | null = null;
-  private listenersAttached = false;
   private disposed = false;
-
-  private readonly handleScrollEvent = (): void => {
-    this.yieldOnTouchScroll();
-  };
 
   constructor(options: LiquidGlassTickerOptions = {}) {
     this.now =
@@ -162,27 +157,7 @@ export class LiquidGlassTicker implements LiquidGlassController {
     this.clearTimeoutFn =
       options.clearTimeoutFn ?? ((id) => globalThis.clearTimeout(id));
     this.scrollYieldMs = options.scrollYieldMs ?? SCROLL_YIELD_MS;
-
-    if (options.attachWindowListeners !== false && typeof window !== "undefined") {
-      this.attachScrollListeners();
-    }
-  }
-
-  private attachScrollListeners(): void {
-    if (this.listenersAttached || typeof window === "undefined") return;
-    const listenerOpts: AddEventListenerOptions = { passive: true };
-    window.addEventListener("scroll", this.handleScrollEvent, listenerOpts);
-    window.addEventListener("wheel", this.handleScrollEvent, listenerOpts);
-    window.addEventListener("touchmove", this.handleScrollEvent, listenerOpts);
-    this.listenersAttached = true;
-  }
-
-  private detachScrollListeners(): void {
-    if (!this.listenersAttached || typeof window === "undefined") return;
-    window.removeEventListener("scroll", this.handleScrollEvent);
-    window.removeEventListener("wheel", this.handleScrollEvent);
-    window.removeEventListener("touchmove", this.handleScrollEvent);
-    this.listenersAttached = false;
+    void options.attachWindowListeners;
   }
 
   public register(
@@ -337,7 +312,6 @@ export class LiquidGlassTicker implements LiquidGlassController {
       this.clearTimeoutFn(this.resumeTimerId);
       this.resumeTimerId = null;
     }
-    this.detachScrollListeners();
     this.surfaces.clear();
   }
 
@@ -349,10 +323,6 @@ export class LiquidGlassTicker implements LiquidGlassController {
   }
 
   private applyToSurface(state: SurfaceState): void {
-    if (state.element) {
-      state.element.style.setProperty("--glass-spot-x", `${state.currentX.toFixed(2)}%`);
-      state.element.style.setProperty("--glass-spot-y", `${state.currentY.toFixed(2)}%`);
-    }
     if (state.onApply) {
       state.onApply(state.currentX, state.currentY);
     }
@@ -385,19 +355,12 @@ export class LiquidGlassTicker implements LiquidGlassController {
   }
 }
 
-let sharedTicker: LiquidGlassTicker | null = null;
 const noopController = createNoopLiquidGlassController();
 
 /**
- * Returns the shared singleton optical ticker when the device supports fine
- * pointer + full transparency/motion; otherwise returns a zero-overhead no-op.
+ * Pass 33 retired pointer-chasing JS optical FX in favor of zero-JS pure-CSS
+ * passive optics. Always returns the zero-overhead no-op controller.
  */
 export function getLiquidGlassTicker(): LiquidGlassController {
-  if (!canRunInteractiveLiquidGlass()) {
-    return noopController;
-  }
-  if (!sharedTicker) {
-    sharedTicker = new LiquidGlassTicker();
-  }
-  return sharedTicker;
+  return noopController;
 }

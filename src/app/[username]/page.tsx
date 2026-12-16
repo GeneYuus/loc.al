@@ -1,5 +1,6 @@
 import React, { Suspense } from "react";
 import { ProfileWorkspace } from "@/components/ProfileWorkspace";
+import { safeDecodeParam } from "@/lib/url-utils";
 
 export default async function UserProfilePage({
   params,
@@ -7,6 +8,7 @@ export default async function UserProfilePage({
   params: Promise<{ username: string }>;
 }) {
   const { username } = await params;
+  const decodedUsername = safeDecodeParam(username);
   return (
     <Suspense
       fallback={
@@ -15,7 +17,7 @@ export default async function UserProfilePage({
         </div>
       }
     >
-      <ProfileWorkspace username={decodeURIComponent(username)} />
+      <ProfileWorkspace key={decodedUsername} username={decodedUsername} />
     </Suspense>
   );
 }

@@ -504,3 +504,170 @@
 - **ESLint (`npm run lint` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
 - **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
 - **Unresolved Items**: None.
+
+---
+
+## 14. Pass 30 Update — Route-Cache Integrity, Profile/User Inspection & Error Resilience
+
+### Summary of Changes
+1. **Route-Cache Hardening & Framework-Free URL Utilities (`src/lib/url-utils.ts`, `src/lib/route-cache.ts`, `src/lib/pass25.test.ts`)**:
+   - Added framework-free `safeDecodeParam` and `normalizeUsernameParam` in `src/lib/url-utils.ts` (worker-safe, zero `next/*` imports) and re-exported them from `src/lib/route-cache.ts`.
+   - Hardened `src/lib/route-cache.ts` with typed `RouteFetchError` (`status`, `dbUnavailable`, `retryAfterSeconds`, `canInspectOnBridge`), `safeReadJson`, `fetchJsonRoute(url, { signal })`, monotonic `invalidationEpoch` in `invalidateRouteCache` (clearing matching `inflightRequests` and blocking stale pre-mutation write-backs), `defaultShouldCache` / `shouldCache` gating (never caching `null`/`undefined`, error/dbUnavailable sentinels, or rejected promises), `AbortSignal` support in `fetchRouteSWR`, and pure render reads via `getCachedRoute(..., { touch?: boolean })` defaulting to `false` (explicit `{ touch: true }` inside SWR/prefetch and `src/lib/pass25.test.ts`).
+2. **Profile Cache-Shape Fix, Ownership Gate & Live Are.na User Inspection (`src/lib/profile-access.ts`, `src/lib/types.ts`, `src/lib/demo-store.ts`, `src/lib/demo-mode.ts`, `src/app/api/users/[username]/route.ts`, `src/components/ProfileWorkspace.tsx`, `src/components/ArenaHubWorkspace.tsx`)**:
+   - Removed the `ProfileFetchResult` `{ profile }` wrapper in `ProfileWorkspace.tsx` so render reads, SWR fetches, and hover prefetches (`createRoutePrefetchHandlers`) all store and read raw `ProfileResponse`.
+   - Extracted pure `computeIsViewingOwnProfile` in `src/lib/profile-access.ts` (re-exported by `ProfileWorkspace.tsx`) requiring `authenticated && authUser && data.source !== "arena_remote"` and matching username; reset stale state on `username` changes (`key={decodedUsername}` in `src/app/[username]/page.tsx`) and hid the `Following` tab on `arena-external`.
+   - Stripped leading `@` in `/api/users/[username]` and `getDemoProfile`, added live read-only Are.na API v3 fallback (`resolveRemoteArenaUserFallback` with 8s timeout, active in both PostgreSQL production and preview demo modes) returning `ProfileResponse` with `source: "arena_remote"` (or structured `429`/`404` with `canInspectOnBridge: true`), and rendered a compact remote-profile banner (`Viewing live Are.na profile · Not mirrored locally`) with `Open in Bridge` and per-channel `Mirror` actions.
+   - Added inspected user profile header card + 0-channel empty state in `ArenaHubWorkspace.tsx` and fixed fallback channel owner attribution (`ch.ownerUsername || ownerUsername`).
+   - Updated `getDemoBaseDir()` in `src/lib/demo-mode.ts` to honor both `DEMO_DATA_DIR` and `LOC_AL_DEMO_DIR` so isolated demo tests never pollute `.loc-al-demo/store.json`.
+3. **Aligned Route-Cache Callers & Auth Invalidation (`src/components/ChannelWorkspace.tsx`, `src/components/HomeWorkspace.tsx`, `src/components/OfflineVaultWorkspace.tsx`, `src/components/AuthProvider.tsx`, `src/components/BlockLightbox.tsx`, `src/components/ConnectPopover.tsx`)**:
+   - Switched SWR callers to throw `RouteFetchError` on non-2xx responses with `AbortController` / sequence guards, invalidated route cache on sign-out and user identity transitions in `AuthProvider.tsx`, and invalidated `/api/channels`, `/api/feed`, `/api/blocks`, and `/api/users` across `BlockLightbox.tsx`, `ConnectPopover.tsx`, and `TopBar.tsx` mutations.
+4. **Safe URL Decoding, Encoded Links, Error Boundaries & Client Fetch Hygiene (`src/lib/arena-bridge-parser.ts`, `src/app/[username]/page.tsx`, `src/app/[username]/following/page.tsx`, `src/app/[username]/[slug]/page.tsx`, `src/app/groups/[slug]/page.tsx`, `src/app/error.tsx`, `src/app/global-error.tsx`, `src/app/not-found.tsx`, `src/components/ChannelTableView.tsx`, `src/components/PresentationMode.tsx`, `src/components/SearchWorkspace.tsx`, `src/components/FollowingWorkspace.tsx`, `src/components/GroupDetailWorkspace.tsx`, `src/components/TopBar.tsx`, `src/components/VaultOverlayProvider.tsx`)**:
+   - Replaced bare `decodeURIComponent` with `safeDecodeParam` across dynamic App Router pages and `arena-bridge-parser.ts`.
+   - Wrapped dynamic `<Link href>` username/slug segments in `encodeURIComponent(...)` across `ProfileWorkspace`, `BlockLightbox`, `ChannelTableView`, `PresentationMode`, `SearchWorkspace`, and `TopBar`.
+   - Added Next.js App Router recovery boundaries (`src/app/error.tsx`, `src/app/global-error.tsx`, `src/app/not-found.tsx`) using `loc.al` branding and `@aredotna/tokens` styling.
+   - Replaced unguarded `try/finally` and bare `await res.json()` calls with `try/catch` + `safeReadJson` in `FollowingWorkspace`, `GroupDetailWorkspace`, `HomeWorkspace`, `SearchWorkspace`, `TopBar`, and `VaultOverlayProvider`.
+   - Removed `public/assets/aistudio/pass_30_*.md` so Pass 29's zero-prompt-leak invariant remains intact.
+5. **Regression Tests (`src/lib/pass30.test.ts`)**:
+   - Added 8 `node:test` suites covering profile cache-shape parity, non-caching of `RouteFetchError` & error sentinels, `invalidationEpoch` stale write-back prevention, pure `getCachedRoute` vs `touch: true` LRU promotion, malformed `%` sequence safety (`safeDecodeParam` + `parseArenaInput`), leading `@` stripping (`normalizeUsernameParam` + `getDemoProfile`), `computeIsViewingOwnProfile` ownership checks, and Next.js error/not-found boundaries.
+
+### Exact Verification Outputs (Pass 30)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **198 pass, 0 fail** across 27 files in `3.42s` (all 190 prior tests + 8 new tests in `src/lib/pass30.test.ts`).
+- **ESLint (`lint_applet` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
+- **Unresolved Items**: None.
+
+---
+
+## 15. Pass 31 Update — Unified Are.na-Grade Settings Hub
+
+### Summary of Changes
+1. **Are.na Settings Design Primitives & Profile API Alignment (`src/app/globals.css`, `src/app/api/profile/route.ts`)**:
+   - Added token-driven `.arena-settings-*` utilities inside `@layer components` (`arena-settings-shell`, `arena-settings-grid`, `arena-settings-rail`, `arena-settings-column`, `arena-settings-nav-item`, `arena-settings-nav-divider`, `arena-settings-section`, `arena-settings-heading`, `arena-settings-label`, `arena-settings-input`, `arena-settings-textarea`, `arena-settings-actions`, `arena-settings-btn`, `arena-settings-card`) faithfully matching Are.na's 12-column settings grid, sticky left rail with chevrons, 40px flat inputs, and hairline cards across all 4 themes (`light`, `dark`, `dawn`, `dusk`).
+   - Updated `PATCH /api/profile` to validate and persist optional `avatarPath` alongside `fullName` in both PostgreSQL and demo preview modes, returning both `{ owner, user }` keys.
+2. **Unified `/settings` Hub & Modular Section Components (`src/components/SettingsWorkspace.tsx`, `src/components/settings/*`, `src/components/DiscoveryCacheSettingsPanel.tsx`)**:
+   - Rebuilt `SettingsWorkspace.tsx` with a sticky desktop left rail (`.arena-settings-rail`), compact mobile/tablet horizontal scroll-snap pill rail (`<= 900px`), `IntersectionObserver` scroll-spy, URL `#hash` / `?section=<id>` / legacy `?tab=profile|appearance` sync, and shared SWR `/api/sync/status` + `/api/sync/quota` hydration with active-run polling.
+   - Created 6 modular section components plus shared metadata/formatters under `src/components/settings/`:
+     - `settings-types.ts`: `SETTINGS_NAV_GROUPS`, `SETTINGS_SECTION_IDS`, `isSettingsSectionId`, and relative/upcoming/duration formatters.
+     - `GeneralProfileSection.tsx` (`#general`): Display Name, read-only `@username`, optional Avatar URL, guest sign-in card, and right-aligned `Save` action.
+     - `AppearanceSplashSection.tsx` (`#appearance`): 4-theme swatches + `Twilight` (with `<QuietInfoPopover>` solar schedule) + `System`, **Default Channel View** (`Grid`/`Table`), **Grid Density** (`Comfortable`/`Compact`), and `Home Splash` card row (`Preview` + GPU-only switch).
+     - `ArenaConnectionSection.tsx` (`#arena-connection`): Connected `@handle`, OAuth/PAT scope & encrypted status, `Sync Now`, collapsible `Sync options` (`Force full re-scan`, `Pull only`, `Push only`, `Repair attribution`), and inline `Manage token` / `Disconnect` disclosure.
+     - `AutopilotChannelsSection.tsx` (`#autopilot`): Single `Are.na Sync Interval` radio group, `Auto-mirror newly created local channels` toggle (removed duplicate Auto-Prune interval), conditional `Sync Conflicts` panel, `My Synced Channels` table (with `ch.ownerUsername || ownerUsername` links), `Followed Channels` table, and compact `Recent Sync Runs` (5 rows + `Show all`).
+     - `AutoPruneQuotaSection.tsx` (`#auto-prune`): Online quota meter + tabular metric strip (`Prune @` / `Reset to` + `<QuietInfoPopover>` 4-check SHA-256 safety gate), `Enable auto-pruning`, `Online Cap`/`High-Water`/`Low-Water` inputs, single canonical `Auto-Prune Check Interval` radio group, accessible `LiquidGlassSurface` `Dry-Run Preview` modal, Archived Local-Only restore table, and `Pruned Files` link (`/offline?view=pruned`).
+     - `SystemArchiveSection.tsx` (`#system`): Hairline card links to `/tokens`, `/offline`, `/bridge`, and `Sign out`.
+   - Refactored `DiscoveryCacheSettingsPanel.tsx` (`#discovery-cache`, dynamically loaded with `ssr: false`) to use `.arena-settings-*` primitives and `safeReadJson`.
+3. **Slimmed `/bridge` & Route Compatibility (`src/components/ArenaHubWorkspace.tsx`, `src/app/bridge/page.tsx`, `src/app/settings/sync/page.tsx`)**:
+   - Removed Tab 2 (`Sync & Accounts`) and Tab 3 (`Quota & Cache`) configuration forms from `ArenaHubWorkspace.tsx`, focusing `/bridge` strictly on **Are.na Browse & Mirror** with a single `Sync Settings →` header link to `/settings#autopilot` and client `#discovery-cache` hash redirect.
+   - Added server-side redirects in `src/app/bridge/page.tsx` (`?tab=sync` -> `/settings#autopilot`; `?tab=storage` / `?tab=quota` -> `/settings#auto-prune`) and updated `src/app/settings/sync/page.tsx` -> `/settings#autopilot`.
+4. **Navigation Link Updates & Dead-Code Cleanup**:
+   - Updated `GLOBAL_CHORD_ROUTES.b` (`src/lib/global-shortcuts.ts`, `src/hooks/use-global-shortcuts.ts`) and desktop `TopBar.tsx` primary link to `/bridge`; updated sync/quota/cache status links across `TopBar.tsx` profile menu, `VaultOverlayProvider.tsx`, `OfflineVaultWorkspace.tsx` (fixing broken `/bridge?tab=quota` -> `/settings#auto-prune`), `DiscoveryFeedPanel.tsx` (`/settings#discovery-cache`), `ChannelHeader.tsx`, `NotificationsWorkspace.tsx`, `ArenaConnectModal.tsx`, `BlockCard.tsx`, `SetupWorkspace.tsx`, and `src/app/api/arena/notifications/route.ts`.
+   - Deleted orphaned `src/components/ProfileSettingsModal.tsx` and removed `public/assets/aistudio/Pass_31_*.md`.
+5. **Regression & Unit Tests (`src/lib/pass31.test.ts`, `src/lib/pass19.test.ts`, `src/lib/pass24.test.ts`, `src/lib/pass25.test.ts`, `src/lib/pass27.test.ts`, `src/lib/pass28.test.ts`)**:
+   - Updated static file inventories and redirect/chord assertions in prior pass tests to reflect the modular settings architecture and `/bridge` slimming.
+   - Added 6 `node:test` suites in `src/lib/pass31.test.ts` validating all 7 anchored sections, CSS primitives, zero duplicate auto-prune intervals, `#appearance` view/density + `/api/profile` `avatarPath`, legacy route redirects, slimmed `/bridge`, and zero stale `/bridge?tab=*` links or orphaned `ProfileSettingsModal.tsx`.
+
+### Exact Verification Outputs (Pass 31)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **204 pass, 0 fail** across 28 files in `5.59s` (all 198 prior tests + 6 new tests in `src/lib/pass31.test.ts`).
+- **ESLint (`lint_applet` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
+- **Unresolved Items**: None.
+
+---
+
+## 16. Pass 32 Update — Duplicate-Button Purge & Smooth Expanding `EditToggleModal`
+
+### Files Created / Modified
+- **Created**:
+  - `src/components/EditToggleModal.tsx`: Shared portaled modal (`createPortal` + `AnimatePresence`) built on passive `<LiquidGlassSurface variant="modal" interactiveSheen={false}>`, wired with `useModalAccessibility` (reference-counted scroll lock, focus trap, LIFO `Escape`, focus restoration), responsive desktop modal (`glassModalVariants`, `sm`/`md`/`lg`) vs. mobile `<= 520px` bottom sheet (`sheetBottomVariants`, `.arena-sheet-handle`, safe-area inset, `44px` touch targets), `layer="workspace"` (`z-[60]`) vs. `layer="nested"` (`z-[75]`), structured `sections`, optional `footer`, and inline two-step `dangerZone`.
+  - `src/lib/pass32.test.ts`: 9 `node:test` verification assertions covering `EditToggleModal`, centralized `AppChrome` modal triggers, responsive `TopBar` menu gating, Home/Discovery/Channel/Profile/Lightbox/Offline Vault cleanups, `BlockCard` semantics & hover gating, `ConnectPopover` `z-[25]` layering, mobile dock padding, and `BlockLightbox` `Escape` guard.
+- **Modified**:
+  - `src/app/globals.css`: Added GPU-composited `.arena-edit-modal-sheet` (`will-change: transform, opacity; contain: layout style paint;` with `prefers-reduced-motion` reset) and `.arena-sheet-handle`.
+  - `src/components/AppChrome.tsx` & `src/components/TopBar.tsx`: Exposed `openNewChannel()` and `openArenaConnect()` on `AppChromeContext` backed by the single `<NewChannelModal />` and `<ArenaConnectModal />` instances in `TopBar.tsx`; responsively gated desktop-duplicated profile menu links (`Are.na Groups` `lg:hidden`, `Offline View` `md:hidden`, `Notifications` & guest `Sign in` `min-[521px]:hidden`) while keeping `Sync Settings` (`/settings#autopilot`) visible on desktop alongside `Bridge` (`/bridge`).
+  - `src/components/HomeWorkspace.tsx` & `src/components/DiscoveryFeedPanel.tsx`: Deleted duplicate `<NewChannelModal />` / `<ArenaConnectModal />` mounts, removed duplicate Home header `@username · Sync` / `Connect Are.na` buttons and duplicate Discovery top/mobile `Load more` & top `Connect Are.na` buttons, wired empty-state CTAs to `openNewChannel` / `openArenaConnect`, kept `Cache settings` accessible on both desktop and mobile, and lowered `ConnectPopover` / `BridgeConnectPopover` wrappers to `z-[25]`.
+  - `src/components/ChannelHeader.tsx`, `src/components/ChannelWorkspace.tsx` & `src/components/BlockCard.tsx`: Replaced inline channel edit form, inline mirror removal confirmation, standalone `Export ▾` dropdown, and duplicate header sync link with single quiet `Edit` (owner) / `Manage` (external) triggers opening `EditToggleModal`; hid Sort `<select>` in `Table` view; lowered `ConnectPopover` wrappers to `z-[25]`; replaced nested `<Link>` inside `BlockCard` `[role="button"]` with a non-interactive `<span>`; gated hover Pin/Disconnect buttons to fine-pointer desktop (`[@media(hover:hover)_and_(pointer:fine)]:inline-flex`); added `max-[520px]:pb-[78px]` mobile dock clearance to `ChannelWorkspace`.
+  - `src/components/ProfileWorkspace.tsx`: Removed competing `New Channel` CTA, duplicate `<NewChannelModal />` mount, and persistent resting `Remove local mirror` card footers; added single `Edit Profile` button opening Profile `EditToggleModal` (Display Name via `PATCH /api/profile`, 4-theme switcher via `useTheme()` + `COLORS`, and `All Settings →` link to `/settings#general`); added `max-[520px]:pb-[78px]` mobile dock clearance.
+  - `src/components/BlockLightbox.tsx`: Replaced `···` overflow menu, duplicate `Permalink` link, inline edit/restore/push/delete forms with a single `Edit` button beside `Connect →` opening nested `EditToggleModal` (`layer="nested"`, `z-[75]` with `Details`, `Sync & Archive`, and `Delete block` Danger Zone); guarded `Escape` & arrow key listeners with `if (editModalOpen) return;`.
+  - `src/components/OfflineVaultWorkspace.tsx`: Replaced header link cluster (`Splash Screen · Sync Settings · Are.na View →`) with single `Manage` button opening `EditToggleModal` (local index summary + refresh, `/settings#autopilot` & `/settings#auto-prune` links, Open Splash Screen + startup toggle); removed redundant 3rd `Inspect` button on pruned rows.
+- **Deleted**:
+  - `public/assets/aistudio/pass_32_duplicate_button_purge_and_edit_toggle_modal_e9caf717.md` (Pass 29 prompt-leak hygiene).
+
+### Verified Exports & Routes
+- `EditToggleModal` (`src/components/EditToggleModal.tsx`), `useAppChrome().openNewChannel` & `useAppChrome().openArenaConnect` (`src/components/AppChrome.tsx`), `TopBarShortcutsHandle` (`src/components/TopBar.tsx`), and all existing routes (`/`, `/[username]`, `/[username]/[slug]`, `/block/[id]`, `/offline`, `/settings`, `/bridge`).
+
+### Exact Verification Outputs (Pass 32)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **213 pass, 0 fail** across 29 files in `6.61s` (all 204 prior tests + 9 new tests in `src/lib/pass32.test.ts`).
+- **ESLint (`lint_applet` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
+- **Unresolved Items**: None.
+
+---
+
+## 17. Pass 33 Update — Refined Passive Optical FX (Zero Mouse-Chasing) & Frontend Frame-Pacing
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/pass33.test.ts`: 9 `node:test` verification suites covering zero pointer-chasing in `LiquidGlassSurface`, retired global scroll/wheel/touchmove listeners in `liquid-glass-engine.ts`, calibrated 4-theme passive optical CSS tokens & `contain-intrinsic-size: auto 280px;` in `globals.css`, dynamic loading & `/api/channels` slimming in `HomeWorkspace`, RAF CSS-var divider drag & settled visibility-aware push-job polling in `BlockLightbox`, ID-based `React.memo` `BlockCard` callbacks & zero mount cache replays across `ChannelWorkspace`/`ProfileWorkspace`/`SearchWorkspace`, menu-gated `TopBar` document listeners, progressive `IntersectionObserver` infinite scroll + hoisted prefetch maps in `OfflineVaultWorkspace`, and visibility-aware settled `setTimeout` polling + decoupled `/api/sync/quota` fetches in `ArenaHubWorkspace` & `SettingsWorkspace`.
+- **Modified**:
+  - `src/components/LiquidGlassSurface.tsx` & `src/lib/liquid-glass-engine.ts`: Stripped `onPointerMove`/`onPointerLeave` spotlight tracking, `getBoundingClientRect()` layout reads, `useId`/ticker registration effects, and `.arena-glass-sheen-reactive` layers while preserving deprecated optional `interactiveSheen?: boolean` as a safe no-op; retired global `window` `scroll`/`wheel`/`touchmove` listener attachment and `--glass-spot-x`/`--glass-spot-y` DOM writes so `getLiquidGlassTicker()` unconditionally returns the zero-overhead `noopController`.
+  - `src/app/globals.css`: Deleted `.arena-glass-sheen-reactive*`, `--glass-spot-x/y`, and `--arena-glass-spot*` rules; replaced reactive optical variables with calibrated 4-theme (`light`, `dark`, `dawn`, `dusk`) passive optical tokens (`--arena-glass-bar-filter`, `--arena-glass-popover-filter`, `--arena-glass-modal-filter` with zero `brightness()`, `--arena-glass-rim-top`, `--arena-glass-bevel-top`, `--arena-glass-rim-bottom`, `165deg` `--arena-glass-sheen`); added `isolation: isolate; contain: paint style;` to glass surfaces; updated `.arena-block-cell` to `contain-intrinsic-size: auto 280px;`.
+  - `src/components/HomeWorkspace.tsx`: Dynamically imported `BlockLightbox` and `DiscoveryFeedPanel` via `next/dynamic(..., { ssr: false, loading: () => null })` (empty fallback per user preference); slimmed `HOME_CHANNELS_KEY` to `"/api/channels"` (omitting `?includePreviews=true`).
+  - `src/components/BlockLightbox.tsx`: Cached container right edge on `pointerdown` and updated `--sidebar-width` directly on `layoutRef.current` inside a single `requestAnimationFrame` during divider drag (zero React re-renders per pixel, committing on `pointerup`); refactored push-job polling to visibility-aware (`document.hidden`/`visibilitychange`) settled `setTimeout` with `AbortController`.
+  - `src/components/BlockCard.tsx`, `src/components/ChannelWorkspace.tsx`, `src/app/[username]/[slug]/page.tsx`, `src/components/ProfileWorkspace.tsx`, & `src/components/SearchWorkspace.tsx`: Refactored `BlockCard` callbacks (`onTogglePin`, `onDisconnect`, `onDragStart`, `onDragOver`, `onDragLeave`, `onDrop`) to accept/emit `connectionId` for stable `useCallback` identity across `React.memo` boundaries; keyed `ChannelWorkspace` by `decodedSlug` in `[username]/[slug]/page.tsx`; removed redundant mount `setTimeout` cache replays in `ChannelWorkspace` and `ProfileWorkspace` (only revalidating silently when stale); memoized search page block lists and open handlers in `SearchWorkspace`.
+  - `src/components/ArenaHubWorkspace.tsx` & `src/components/SettingsWorkspace.tsx`: Replaced overlapping `setInterval` loops with visibility-aware (`document.hidden` + `visibilitychange`) recursive settled `setTimeout` polling with `AbortController`; decoupled `/api/sync/quota` from active sync-run polling in `SettingsWorkspace` (refreshing quota on mount, `#auto-prune` activation, and sync-run completion).
+  - `src/components/OfflineVaultWorkspace.tsx`: Implemented continuous infinite scroll via `InfiniteScrollSentinel` (`IntersectionObserver`) + `useInfiniteScrollBatch` across Pruned Files (36), Local Channels (24), and Local Blocks (36) per user preference; hoisted and memoized `channelPrefetchMap` (`createRoutePrefetchHandlers`).
+  - `src/components/TopBar.tsx`: Gated global `document` `mousedown`/`keydown` listeners on `anyMenuOpen`.
+  - `src/lib/pass25.test.ts` & `src/lib/pass27.test.ts`: Updated `.arena-block-cell` (`auto 280px`) and passive optical CSS assertions to align with Pass 33.
+- **Deleted**:
+  - `public/assets/aistudio/Pass_33_Passive_Optical_Fx_And_Frontend_Frame_Pacing_c9f27fd2.md` (Pass 29 zero-prompt-leak hygiene).
+
+### Verified Exports & Routes
+- `LiquidGlassSurface` (`src/components/LiquidGlassSurface.tsx`), `getLiquidGlassTicker` & `LiquidGlassTicker` (`src/lib/liquid-glass-engine.ts`), `BlockCard` (`src/components/BlockCard.tsx`), and all existing App Router routes (`/`, `/[username]`, `/[username]/[slug]`, `/block/[id]`, `/offline`, `/settings`, `/bridge`, `/search`).
+
+### Exact Verification Outputs (Pass 33)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **222 pass, 0 fail** across 30 files in `3.54s` (all 213 prior tests + 9 new tests in `src/lib/pass33.test.ts`).
+- **ESLint (`lint_applet` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
+- **Unresolved Items**: None.
+
+---
+
+## 18. Pass 34 Update — PostgreSQL Query Speed, Pool/Migration Safety, Bridge Resilience & API Hardening
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/serializers.ts`: Shared `BLOCK_SUMMARY_COLUMNS` Drizzle column projection (`BlockSummaryRow`) omitting heavyweight `searchTsv` and `arenaSnapshotJson` columns on hot list/feed/search/export paths.
+  - `src/lib/pass34.test.ts`: 8 `node:test` verification suites covering `parseJsonBody` HTTP 400 validation, `arenaBridgeErrorResponse` 429 `Retry-After` / 503 Redis unavailable handling, `createArenaV3Fetch` interactive 429 fast-fail + `AbortSignal.timeout`, `ArenaDualBucketRateLimiter` exhaustion `ArenaRateLimitError`, media auth 60s LRU cache & invalidation, `BLOCK_SUMMARY_COLUMNS` omission of `searchTsv`/`arenaSnapshotJson`, `evaluatePruneSafetyGate` lightweight boolean flags, and structural checks for pool error handling, advisory migration lock, all 7 new indexes, `ROW_NUMBER()` preview CTEs, transactional chunked deletion, singleton Redis health ping, worker lock/shutdown hardening, and `?skipRemoteProbe=1`.
+- **Modified**:
+  - **DB Pool, Advisory Lock, Indexes & Media Auth LRU**:
+    - `src/db/index.ts`: Attached `nextPool.on("error", ...)` listener and cached `globalForDb.__locAlPool` / `__locAlDb` unconditionally in both production and development.
+    - `src/db/migrate.ts` & `src/db/schema.ts`: Added `SELECT pg_advisory_xact_lock(7420193841)` immediately after `BEGIN;` and mirrored 7 new indexes (`connections_connected_at_idx`, `blocks_created_at_idx`, `users_lower_username_idx`, `discovery_items_arena_block_id_idx`, `arena_http_cache_key_prefix_idx`, `channels_arena_slug_idx`, `connections_channel_sync_state_idx`).
+    - `src/lib/media-access.ts` & `src/app/api/media/[...key]/route.ts`: Added 60s bounded 1000-entry public-media auth LRU cache (`getCachedMediaAuth`, `setCachedMediaAuth`, `invalidateMediaAuthCache`), `If-None-Match` (`304`) fast-path before PostgreSQL, and HTTP `503` + `Retry-After: 2` on transient DB errors (never failing closed `404`); invalidated cache on channel visibility/delete, connection create/delete, and followed-channel removal.
+  - **Hot-Path Queries, Previews CTE, Search & Quota Speed**:
+    - `src/app/api/channels/route.ts` & `src/app/api/users/[username]/route.ts`: Bounded channel preview queries with parameterized `ROW_NUMBER() OVER (PARTITION BY c.channel_id ...) <= 4` SQL CTEs, parallelized queries with `Promise.all`, and batched `GROUP BY` counts.
+    - `src/app/api/channels/[slug]/route.ts`, `src/app/api/feed/route.ts`, `src/app/api/blocks/route.ts`, `src/app/api/blocks/[id]/route.ts`, `src/app/api/export/[slug]/route.ts`, `src/app/api/feed/discovery/route.ts`: Adopted `BLOCK_SUMMARY_COLUMNS`, parallelized independent queries, batched `GROUP BY` connection counts, and added optional `?page=&per=` pagination on `GET /api/channels/[slug]`.
+    - `src/app/api/sync/status/route.ts`: Parallelized independent status queries via `Promise.all`, merged `blockCounts` + `externalBlockCounts` into a single `blocks` scan, and replaced 4 correlated subqueries with 1 grouped `connections` aggregate (`FILTER (WHERE sync_state = ...)`).
+    - `src/app/api/search/route.ts`: Adopted `BLOCK_SUMMARY_COLUMNS`, parallelized queries + batched counts, removed `coalesce(..., '')` wrappers in `WHERE` predicates so raw-column `%` / `ILIKE` engages `gin_trgm_ops` indexes, and added 60s TTL (`TRIGRAM_NEGATIVE_TTL_MS = 60_000`) to the negative `pg_trgm` cache.
+    - `src/lib/quota-pruner.ts`, `src/app/api/sync/quota/route.ts`, `src/components/SettingsWorkspace.tsx`: Parallelized `loadUserQuotaContext`, replaced external block scan with `count(distinct blocks.id)::int`, omitted `contentMd`/`arenaSnapshotJson` from candidate scan (on-demand snapshot fetch when mirroring media), cached remote Are.na block-count probe for 90s in `arena_http_cache` on Settings open while skipping outbound probes via `?skipRemoteProbe=1` on routine polls, removed serial disk SHA-256 hashing from read-only `getQuotaSummaryForUser`, and bounded disk verification concurrency (4) in dry-run.
+  - **Are.na Client, Rate Limiter, Bridge Core, Queue & Worker Resilience**:
+    - `src/lib/arena-v3-client.ts`: Added `DEFAULT_ARENA_FETCH_TIMEOUT_MS` (20s), `DEFAULT_ARENA_S3_UPLOAD_TIMEOUT_MS` (60s), `composeTimeoutSignal`, and `mode?: "interactive" | "background"` (`interactive` fast-fails 429 with `maxRetries: 0`; `background` retains retry backoff).
+    - `src/lib/arena-ratelimit.ts`: Threw `ArenaRateLimitError` (429 + `Retry-After`) if `acquireSingleBucket` exhausts all 8 attempts.
+    - `src/lib/arena-bridge-core.ts`: Made `matchChannel` case-insensitive (`lower(arena_slug)` / `lower(slug)`) and `ownerSlug`-aware; passed `{ mode: "interactive" }` in `inspectArenaTarget`.
+    - `src/lib/queue.ts` & `src/worker/index.ts`: Replaced per-call `new Redis()` health checks with a reused singleton (`__locAlHealthRedis`) + 5s ping TTL (`REDIS_HEALTH_TTL_MS`) and exported `closeQueueConnections()`; configured BullMQ `Worker` with `lockDuration: 120_000`, `stalledInterval: 60_000`, `maxStalledCount: 2` and graceful shutdown awaiting `worker.close()`, `closeQueueConnections()`, and `pool.end()`.
+  - **API Hardening & Standardized Helpers**:
+    - `src/lib/api-helpers.ts`: Added `parseJsonBody<T>(request)` (-> HTTP 400 on malformed JSON) and `arenaBridgeErrorResponse(error)` (-> HTTP 429 + `Retry-After` + `retryAfterSeconds`, or HTTP 503 on Redis/DB unavailability).
+    - Standardized `parseJsonBody`, `arenaBridgeErrorResponse`, `{ mode: "interactive" }`, demo/DB guards, and write-scope checks across `channels`, `channels/[slug]`, `blocks`, `blocks/[id]`, `connections`, `comments`, `profile`, `sync/resolve`, `sync/prune/run`, `sync/repair-ownership`, `sync/followed/[id]` (transactional `db.transaction` + `<= 1000` `chunkArray` `inArray` + post-commit unlink), `feed/discovery/load-more`, `bridge/{connect,push,sync,inspect}`, and `arena/{following,groups,groups/[slug],groups/[slug]/invite,notifications,notifications/read,notifications/[id]/read,feed}`.
+- **Deleted**:
+  - `public/assets/aistudio/Pass_34_Postgres_Speed_Bridge_Resilience_And_Api_Hardening_efbd2fde.md` (Pass 29 zero-prompt-leak hygiene).
+
+### Verified Exports & Routes
+- `BLOCK_SUMMARY_COLUMNS` & `BlockSummaryRow` (`src/lib/serializers.ts`), `parseJsonBody` & `arenaBridgeErrorResponse` (`src/lib/api-helpers.ts`), `getCachedMediaAuth` / `setCachedMediaAuth` / `invalidateMediaAuthCache` (`src/lib/media-access.ts`), `closeQueueConnections` (`src/lib/queue.ts`), `DEFAULT_ARENA_FETCH_TIMEOUT_MS` / `DEFAULT_ARENA_S3_UPLOAD_TIMEOUT_MS` / `ArenaClientMode` (`src/lib/arena-v3-client.ts`), and all App Router API & worker entrypoints.
+
+### Exact Verification Outputs (Pass 34)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **230 pass, 0 fail** across 31 files in `5.02s` (all 222 prior tests + 8 new tests in `src/lib/pass34.test.ts`).
+- **ESLint (`lint_applet` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
+- **Unresolved Items**: None.

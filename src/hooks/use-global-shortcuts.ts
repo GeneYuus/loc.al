@@ -33,7 +33,7 @@ export interface UseGlobalShortcutsOptions {
  *   `g`+`h`  -> `/` (Feed)
  *   `g`+`e`  -> `/?mode=explore` (Explore)
  *   `g`+`o`  -> `/offline` (Offline View)
- *   `g`+`b`  -> `/bridge?tab=sync` (Sync Bridge)
+ *   `g`+`b`  -> `/bridge` (Are.na Browse & Mirror)
  *   `g`+`s`  -> `/settings` (Settings)
  *   `n`      -> Open AddBlockModal (when signed in)
  */

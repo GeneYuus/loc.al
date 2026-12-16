@@ -27,6 +27,7 @@ import {
   glassModalVariants,
   IOS_SPRING_SNAPPY,
 } from "@/lib/motion";
+import { safeReadJson } from "@/lib/route-cache";
 import type { SyncStatusResponse, UserPreferencesSummary } from "@/lib/types";
 import {
   GUEST_SHOW_LANDING_SPLASH_KEY,
@@ -230,7 +231,11 @@ export function VaultOverlayProvider({
 
         let nextSync: SyncStatusResponse | null = null;
         if (syncRes && syncRes.ok) {
-          nextSync = (await syncRes.json()) as SyncStatusResponse;
+          const parsedSync = await safeReadJson<SyncStatusResponse>(syncRes);
+          nextSync =
+            typeof parsedSync.connected === "boolean"
+              ? (parsedSync as SyncStatusResponse)
+              : null;
           setSyncStatus(nextSync);
         } else {
           setSyncStatus(null);
@@ -238,24 +243,24 @@ export function VaultOverlayProvider({
 
         let channelCount = 0;
         if (channelsRes && channelsRes.ok) {
-          const chData = (await channelsRes.json()) as {
+          const chData = await safeReadJson<{
             channels?: unknown[];
-          };
-          channelCount = Array.isArray(chData.channels)
+          }>(channelsRes);
+          channelCount = Array.isArray(chData?.channels)
             ? chData.channels.length
             : 0;
         }
 
         let blockCount = 0;
         if (blocksRes && blocksRes.ok) {
-          const blkData = (await blocksRes.json()) as {
+          const blkData = await safeReadJson<{
             total?: number;
             blocks?: unknown[];
-          };
+          }>(blocksRes);
           blockCount =
-            typeof blkData.total === "number"
+            typeof blkData?.total === "number"
               ? blkData.total
-              : Array.isArray(blkData.blocks)
+              : Array.isArray(blkData?.blocks)
                 ? blkData.blocks.length
                 : 0;
         }
@@ -272,6 +277,8 @@ export function VaultOverlayProvider({
           loaded: true,
         });
         summaryFetchedAtRef.current = Date.now();
+      } catch {
+        // Keep last known vault summary counts if any transient error occurs
       } finally {
         summaryInflightRef.current = null;
         setRefreshing(false);
@@ -464,7 +471,7 @@ export function VaultOverlayProvider({
                 {/* 2. Sync Bridge live status */}
                 <button
                   type="button"
-                  onClick={() => navigateAndClose("/bridge?tab=sync")}
+                  onClick={() => navigateAndClose("/settings#autopilot")}
                   className="group flex w-full cursor-pointer items-center justify-between gap-4 px-4 py-3.5 text-left transition-colors hover:bg-arena-surface/60"
                 >
                   <div className="flex min-w-0 items-start gap-3">

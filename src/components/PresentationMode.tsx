@@ -263,7 +263,7 @@ export function PresentationMode({
                     {activeBlock.linkedChannel.visibility}
                   </p>
                   <Link
-                    href={`/${activeBlock.linkedChannel.ownerUsername}/${activeBlock.linkedChannel.slug}`}
+                    href={`/${encodeURIComponent(activeBlock.linkedChannel.ownerUsername)}/${encodeURIComponent(activeBlock.linkedChannel.slug)}`}
                     className="mt-6 inline-flex items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
                   >
                     <span>Open channel</span>

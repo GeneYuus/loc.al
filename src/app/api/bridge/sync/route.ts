@@ -4,9 +4,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/db";
 import { channels } from "@/db/schema";
-import { ensureDbAndOwner } from "@/lib/api-helpers";
 import {
-  formatArenaBridgeError,
+  arenaBridgeErrorResponse,
+  ensureDbAndOwner,
+  parseJsonBody,
+} from "@/lib/api-helpers";
+import {
   inspectArenaTarget,
   isArenaWriteEnabled,
 } from "@/lib/arena-bridge";
@@ -100,11 +103,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const formatted = formatArenaBridgeError(error);
-    return NextResponse.json(
-      { error: formatted.message },
-      { status: formatted.status }
-    );
+    return arenaBridgeErrorResponse(error);
   }
 }
 
@@ -117,8 +116,9 @@ export async function POST(request: NextRequest) {
           { status: 403 }
         );
       }
-      const body = await request.json();
-      const parsed = syncChannelSchema.safeParse(body);
+      const body = await parseJsonBody(request);
+      if (!body.ok) return body.response;
+      const parsed = syncChannelSchema.safeParse(body.data);
       if (!parsed.success) {
         return NextResponse.json(
           {
@@ -188,8 +188,9 @@ export async function POST(request: NextRequest) {
       return writeAuth.response;
     }
 
-    const body = await request.json();
-    const parsed = syncChannelSchema.safeParse(body);
+    const body = await parseJsonBody(request);
+    if (!body.ok) return body.response;
+    const parsed = syncChannelSchema.safeParse(body.data);
     if (!parsed.success) {
       return NextResponse.json(
         {
@@ -250,20 +251,6 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ job }, { status: 202 });
   } catch (error) {
-    if (error instanceof RedisUnavailableError) {
-      return NextResponse.json(
-        {
-          error: error.message,
-          redisUnavailable: true,
-        },
-        { status: 503 }
-      );
-    }
-
-    const formatted = formatArenaBridgeError(error);
-    return NextResponse.json(
-      { error: formatted.message },
-      { status: formatted.status }
-    );
+    return arenaBridgeErrorResponse(error);
   }
 }

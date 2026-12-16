@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { blocks, channels, pruneAuditLog, syncRuns } from "@/db/schema";
-import { ensureDbAndOwner } from "@/lib/api-helpers";
+import { arenaBridgeErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
 import { formatArenaBridgeError } from "@/lib/arena-bridge";
 import { normalizeArenaNotification } from "@/lib/arena-mirror";
 import { createArenaV3ClientForUser } from "@/lib/arena-v3-client";
@@ -47,10 +47,12 @@ export async function GET(request: NextRequest) {
               : `Synced ${run.channelsSynced} channels · ${run.blocksPulled} blocks`,
           detail: run.errorSummary || "Completed Are.na pull sync into preview archive.",
           createdAt: run.finishedAt ?? run.startedAt,
-          href: "/bridge?tab=sync",
+          href: "/settings#autopilot",
         }));
 
-      const client = await createArenaV3ClientForUser(null);
+      const client = await createArenaV3ClientForUser(null, {
+        mode: "interactive",
+      });
       if (!client.isAuthenticated) {
         const empty: NotificationsResponse = {
           connected: false,
@@ -98,11 +100,7 @@ export async function GET(request: NextRequest) {
       };
       return NextResponse.json(payload);
     } catch (error) {
-      const formatted = formatArenaBridgeError(error);
-      return NextResponse.json(
-        { error: formatted.message },
-        { status: formatted.status }
-      );
+      return arenaBridgeErrorResponse(error);
     }
   }
 
@@ -149,7 +147,7 @@ export async function GET(request: NextRequest) {
           "Pull sync and browsing work normally. Upgrade to a Write token to push local edits or enable auto-pruning.",
         createdAt:
           session.arenaConnection?.lastVerifiedAt ?? new Date().toISOString(),
-        href: "/bridge?tab=sync",
+        href: "/settings#autopilot",
       });
     }
 
@@ -190,7 +188,7 @@ export async function GET(request: NextRequest) {
             run.errorSummary?.trim() ||
             "A scheduled or manual sync run encountered an error.",
           createdAt: finished,
-          href: "/bridge?tab=sync",
+          href: "/settings#autopilot",
         });
       } else if (run.status === "completed") {
         systemNotifications.push({
@@ -200,7 +198,7 @@ export async function GET(request: NextRequest) {
           title: `Sync completed (${run.direction})`,
           detail: `${run.channelsSynced} ch · ${run.blocksPulled} pulled · ${run.blocksPushed} pushed · ${run.mediaArchived} media verified`,
           createdAt: finished,
-          href: "/bridge?tab=sync",
+          href: "/settings#autopilot",
         });
       }
     }
@@ -215,7 +213,7 @@ export async function GET(request: NextRequest) {
           : `Archived block locally & freed online slot`,
         detail: `${entry.blockTitle || "Untitled block"} in ${entry.channelTitle} (${entry.onlineCountBefore} → ${entry.onlineCountAfter} online)`,
         createdAt: (entry.restoredAt ?? entry.prunedAt).toISOString(),
-        href: "/bridge?tab=storage",
+        href: "/settings#auto-prune",
       });
     }
 
@@ -224,7 +222,9 @@ export async function GET(request: NextRequest) {
         new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
 
-    const client = await createArenaV3ClientForUser(userId);
+    const client = await createArenaV3ClientForUser(userId, {
+      mode: "interactive",
+    });
     if (!client.isAuthenticated) {
       const payload: NotificationsResponse = {
         connected: false,
@@ -295,10 +295,6 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json(payload);
   } catch (error) {
-    const formatted = formatArenaBridgeError(error);
-    return NextResponse.json(
-      { error: formatted.message },
-      { status: formatted.status }
-    );
+    return arenaBridgeErrorResponse(error);
   }
 }

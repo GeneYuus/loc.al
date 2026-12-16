@@ -34,6 +34,8 @@ interface AppChromeContextValue {
   registerChannelCreatedHandler: (
     handler: (channel: ChannelSummary) => void
   ) => () => void;
+  openNewChannel: () => void;
+  openArenaConnect: () => void;
 }
 
 const AppChromeContext = createContext<AppChromeContextValue | null>(null);
@@ -46,6 +48,8 @@ export function useAppChrome(): AppChromeContextValue {
       setSearchBinding: () => {},
       setDefaultChannelId: () => {},
       registerChannelCreatedHandler: () => () => {},
+      openNewChannel: () => {},
+      openArenaConnect: () => {},
     };
   }
   return ctx;
@@ -152,6 +156,14 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
     topBarShortcutsRef.current?.openAddBlock();
   }, []);
 
+  const openNewChannel = useCallback(() => {
+    topBarShortcutsRef.current?.openNewChannel();
+  }, []);
+
+  const openArenaConnect = useCallback(() => {
+    topBarShortcutsRef.current?.openArenaConnect();
+  }, []);
+
   useGlobalShortcuts({
     onNavigate: handleShortcutNavigate,
     onFocusSearch: handleShortcutFocusSearch,
@@ -197,6 +209,8 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
       setSearchBinding,
       setDefaultChannelId,
       registerChannelCreatedHandler,
+      openNewChannel,
+      openArenaConnect,
     }),
     [
       searchBinding,
@@ -205,6 +219,8 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
       dispatchChannelCreated,
       setSearchBinding,
       registerChannelCreatedHandler,
+      openNewChannel,
+      openArenaConnect,
     ]
   );
 

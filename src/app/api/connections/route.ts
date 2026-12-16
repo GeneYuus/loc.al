@@ -7,6 +7,7 @@ import {
   apiErrorResponse,
   ensureDbAndOwner,
   isValidUuid,
+  parseJsonBody,
 } from "@/lib/api-helpers";
 import {
   canConnectToChannel,
@@ -24,6 +25,7 @@ import {
   getDemoBlockDetail,
   updateDemoConnection,
 } from "@/lib/demo-store";
+import { invalidateMediaAuthCache } from "@/lib/media-access";
 import { scheduleDebouncedUserPush } from "@/lib/queue";
 
 export const runtime = "nodejs";
@@ -181,8 +183,9 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     if (isDemoModeEnabled()) {
-      const json = await request.json();
-      const parsed = createConnectionSchema.safeParse(json);
+      const body = await parseJsonBody(request);
+      if (!body.ok) return body.response;
+      const parsed = createConnectionSchema.safeParse(body.data);
       if (!parsed.success) {
         return NextResponse.json(
           {
@@ -245,8 +248,9 @@ export async function POST(request: NextRequest) {
     }
     const owner = writeAuth.actor;
 
-    const json = await request.json();
-    const parsed = createConnectionSchema.safeParse(json);
+    const body = await parseJsonBody(request);
+    if (!body.ok) return body.response;
+    const parsed = createConnectionSchema.safeParse(body.data);
 
     if (!parsed.success) {
       return NextResponse.json(
@@ -365,6 +369,8 @@ export async function POST(request: NextRequest) {
       .set({ updatedAt: new Date() })
       .where(eq(channels.id, channelId));
 
+    invalidateMediaAuthCache();
+
     return NextResponse.json(
       {
         connection: {
@@ -382,8 +388,9 @@ export async function POST(request: NextRequest) {
 export async function PATCH(request: NextRequest) {
   try {
     if (isDemoModeEnabled()) {
-      const json = await request.json();
-      const parsed = patchConnectionSchema.safeParse(json);
+      const body = await parseJsonBody(request);
+      if (!body.ok) return body.response;
+      const parsed = patchConnectionSchema.safeParse(body.data);
       if (!parsed.success) {
         return NextResponse.json(
           {
@@ -432,8 +439,9 @@ export async function PATCH(request: NextRequest) {
       return writeAuth.response;
     }
 
-    const json = await request.json();
-    const parsed = patchConnectionSchema.safeParse(json);
+    const body = await parseJsonBody(request);
+    if (!body.ok) return body.response;
+    const parsed = patchConnectionSchema.safeParse(body.data);
 
     if (!parsed.success) {
       return NextResponse.json(
@@ -713,6 +721,8 @@ export async function DELETE(request: NextRequest) {
       .update(channels)
       .set({ updatedAt: new Date() })
       .where(eq(channels.id, deleted.channelId));
+
+    invalidateMediaAuthCache();
 
     return NextResponse.json({
       deleted: true,

@@ -40,7 +40,8 @@ export function isDemoModeEnabled(): boolean {
  * Returns the base directory for the local demo fallback store and media files.
  */
 export function getDemoBaseDir(): string {
-  const custom = process.env.DEMO_DATA_DIR?.trim();
+  const custom =
+    process.env.DEMO_DATA_DIR?.trim() || process.env.LOC_AL_DEMO_DIR?.trim();
   if (custom) {
     return path.resolve(custom);
   }

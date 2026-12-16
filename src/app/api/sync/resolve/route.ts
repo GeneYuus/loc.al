@@ -8,7 +8,11 @@ import {
   channels,
   connections,
 } from "@/db/schema";
-import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
+import {
+  apiErrorResponse,
+  ensureDbAndOwner,
+  parseJsonBody,
+} from "@/lib/api-helpers";
 import {
   canMutateOwnedResource,
   getOptionalSession,
@@ -56,8 +60,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const json = await request.json();
-    const parsed = resolveActionSchema.safeParse(json);
+    const body = await parseJsonBody(request);
+    if (!body.ok) return body.response;
+    const parsed = resolveActionSchema.safeParse(body.data);
     if (!parsed.success) {
       return NextResponse.json(
         { error: parsed.error.issues[0]?.message ?? "Invalid sync action." },

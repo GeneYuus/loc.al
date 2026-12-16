@@ -363,6 +363,14 @@ const STARTUP_DDL_STATEMENTS: readonly string[] = [
   `ALTER TABLE channels ADD COLUMN IF NOT EXISTS local_added_at TIMESTAMPTZ NOT NULL DEFAULT NOW();`,
   `ALTER TABLE blocks ADD COLUMN IF NOT EXISTS local_added_at TIMESTAMPTZ NOT NULL DEFAULT NOW();`,
   `ALTER TABLE connections ADD COLUMN IF NOT EXISTS local_added_at TIMESTAMPTZ NOT NULL DEFAULT NOW();`,
+
+  `CREATE INDEX IF NOT EXISTS connections_connected_at_idx ON connections(connected_at DESC);`,
+  `CREATE INDEX IF NOT EXISTS blocks_created_at_idx ON blocks(created_at DESC);`,
+  `CREATE INDEX IF NOT EXISTS users_lower_username_idx ON users(lower(username));`,
+  `CREATE INDEX IF NOT EXISTS discovery_items_arena_block_id_idx ON discovery_items(arena_block_id);`,
+  `CREATE INDEX IF NOT EXISTS arena_http_cache_key_prefix_idx ON arena_http_cache(cache_key text_pattern_ops);`,
+  `CREATE INDEX IF NOT EXISTS channels_arena_slug_idx ON channels(arena_slug);`,
+  `CREATE INDEX IF NOT EXISTS connections_channel_sync_state_idx ON connections(channel_id, sync_state);`,
 ];
 
 /**
@@ -432,6 +440,7 @@ export async function runStartupMigration(): Promise<User> {
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
+        await client.query("SELECT pg_advisory_xact_lock(7420193841)");
         for (const statement of STARTUP_DDL_STATEMENTS) {
           await client.query(statement);
         }

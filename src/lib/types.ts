@@ -417,7 +417,15 @@ export interface FeedResponse {
 }
 
 export interface ProfileResponse {
-  user: UserSummary & { createdAt: string };
+  source?: "local" | "arena_remote";
+  user: UserSummary & {
+    createdAt: string;
+    avatarUrl?: string | null;
+    bio?: string | null;
+    arenaUrl?: string | null;
+    followerCount?: number;
+    followingCount?: number;
+  };
   channels: ChannelSummary[];
   blocks: BlockSummary[];
   collectedBlocks?: BlockSummary[];

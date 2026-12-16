@@ -8,6 +8,7 @@ import { useAuth } from "@/components/AuthProvider";
 import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
 import { useKeyboardListNavigation } from "@/hooks/use-keyboard-list-navigation";
 import { glassPopoverVariants } from "@/lib/motion";
+import { invalidateRouteCache, safeReadJson } from "@/lib/route-cache";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type { ChannelSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -173,7 +174,7 @@ export function ConnectPopover({
             return;
           }
           if (!res.ok) {
-            const payload = (await res.json()) as { error?: string };
+            const payload = await safeReadJson<{ error?: string }>(res);
             setError(payload.error ?? "Failed to disconnect.");
             return;
           }
@@ -198,7 +199,7 @@ export function ConnectPopover({
             return;
           }
           if (!res.ok) {
-            const payload = (await res.json()) as { error?: string };
+            const payload = await safeReadJson<{ error?: string }>(res);
             setError(payload.error ?? "Failed to nest channel.");
             return;
           }
@@ -215,12 +216,16 @@ export function ConnectPopover({
             return;
           }
           if (!res.ok) {
-            const payload = (await res.json()) as { error?: string };
+            const payload = await safeReadJson<{ error?: string }>(res);
             setError(payload.error ?? "Failed to connect.");
             return;
           }
           setConnectedIds((prev) => new Set(prev).add(channel.id));
         }
+        invalidateRouteCache("/api/channels");
+        invalidateRouteCache("/api/feed");
+        invalidateRouteCache("/api/blocks");
+        invalidateRouteCache("/api/users");
         onConnectionsChanged?.();
       } catch {
         setError("Network error while updating connection.");
@@ -265,10 +270,10 @@ export function ConnectPopover({
         promptSignIn("create a channel and connect");
         return;
       }
-      const createData = (await createRes.json()) as {
+      const createData = await safeReadJson<{
         channel?: ChannelSummary;
         error?: string;
-      };
+      }>(createRes);
       if (!createRes.ok || !createData.channel) {
         setError(createData.error ?? "Failed to create channel.");
         return;
@@ -295,9 +300,13 @@ export function ConnectPopover({
         setChannels((prev) => [newChannel, ...prev]);
         setConnectedIds((prev) => new Set(prev).add(newChannel.id));
         setQuery("");
+        invalidateRouteCache("/api/channels");
+        invalidateRouteCache("/api/feed");
+        invalidateRouteCache("/api/blocks");
+        invalidateRouteCache("/api/users");
         onConnectionsChanged?.();
       } else {
-        const errPayload = (await connRes.json()) as { error?: string };
+        const errPayload = await safeReadJson<{ error?: string }>(connRes);
         setError(errPayload.error ?? "Channel created, but connect failed.");
       }
     } catch {

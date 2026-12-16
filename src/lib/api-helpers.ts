@@ -1,6 +1,28 @@
 import { NextResponse } from "next/server";
+import { formatArenaBridgeError } from "./arena-bridge-core";
 
 export { ensureDbAndOwner, isValidUuid, slugifyTitle } from "./db-bootstrap";
+
+/**
+ * Safely parses a JSON request body, returning a clean HTTP 400 response
+ * on malformed JSON instead of throwing an unhandled SyntaxError (500).
+ */
+export async function parseJsonBody<T = unknown>(
+  request: Request
+): Promise<{ ok: true; data: T } | { ok: false; response: NextResponse }> {
+  try {
+    const data = (await request.json()) as T;
+    return { ok: true, data };
+  } catch {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: "Invalid JSON request body." },
+        { status: 400 }
+      ),
+    };
+  }
+}
 
 /**
  * Redacts connection strings and credentials from runtime error messages.
@@ -88,4 +110,56 @@ export function apiErrorResponse(error: unknown, fallbackStatus?: number) {
   );
 }
 
+/**
+ * Standardized error formatter for Are.na & Bridge API routes.
+ * Always forwards `retryAfterSeconds` and the `Retry-After` HTTP header on 429,
+ * surfaces Redis/DB unavailability as HTTP 503, and maps Are.na SDK errors cleanly.
+ */
+export function arenaBridgeErrorResponse(error: unknown): NextResponse {
+  if (
+    error instanceof Error &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "REDIS_UNAVAILABLE"
+  ) {
+    return NextResponse.json(
+      {
+        error: error.message,
+        redisUnavailable: true,
+      },
+      { status: 503 }
+    );
+  }
+
+  const sanitized = sanitizeServerError(error);
+  if (sanitized.isDbUnavailable) {
+    return NextResponse.json(
+      {
+        error: sanitized.message,
+        dbUnavailable: true,
+      },
+      { status: 503 }
+    );
+  }
+
+  const formatted = formatArenaBridgeError(error);
+  const headers: Record<string, string> = {};
+  const body: Record<string, unknown> = {
+    error: formatted.message,
+  };
+
+  if (formatted.status === 429) {
+    const retryAfterSeconds = Math.max(1, formatted.retryAfterSeconds ?? 60);
+    body.retryAfterSeconds = retryAfterSeconds;
+    headers["Retry-After"] = String(retryAfterSeconds);
+  } else if (formatted.retryAfterSeconds !== undefined) {
+    body.retryAfterSeconds = formatted.retryAfterSeconds;
+  }
+
+  return NextResponse.json(body, {
+    status: formatted.status,
+    ...(Object.keys(headers).length > 0 ? { headers } : {}),
+  });
+}
+
 export { isSafeHttpUrl, toMediaUrl } from "./media-url";
+

@@ -476,7 +476,7 @@ describe("Pass 19 — Followed-Channel Mirror Pause/Resume & Remove Preserving C
 });
 
 describe("Pass 19 — Unified Hub Routing Hygiene", () => {
-  it("contains zero /settings/sync references in UI components and redirects /settings/sync to /bridge?tab=sync", async () => {
+  it("contains zero /settings/sync references in UI components and redirects /settings/sync to /settings#autopilot", async () => {
     const componentsDir = path.join(process.cwd(), "src", "components");
     const files = await fs.readdir(componentsDir);
     for (const file of files) {
@@ -493,6 +493,6 @@ describe("Pass 19 — Unified Hub Routing Hygiene", () => {
       path.join(process.cwd(), "src", "app", "settings", "sync", "page.tsx"),
       "utf8"
     );
-    assert.equal(redirectPage.includes('redirect("/bridge?tab=sync")'), true);
+    assert.equal(redirectPage.includes('redirect("/settings#autopilot")'), true);
   });
 });

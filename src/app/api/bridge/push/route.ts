@@ -3,14 +3,17 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/db";
 import { blocks } from "@/db/schema";
-import { ensureDbAndOwner } from "@/lib/api-helpers";
-import { formatArenaBridgeError } from "@/lib/arena-bridge";
+import {
+  arenaBridgeErrorResponse,
+  ensureDbAndOwner,
+  parseJsonBody,
+} from "@/lib/api-helpers";
 import {
   requireWriteActor,
   resolveArenaTokenForUser,
   visibleBlockSql,
 } from "@/lib/auth";
-import { enqueuePushToArena, RedisUnavailableError } from "@/lib/queue";
+import { enqueuePushToArena } from "@/lib/queue";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -46,8 +49,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const body = await request.json();
-    const parsed = pushBlockSchema.safeParse(body);
+    const body = await parseJsonBody(request);
+    if (!body.ok) return body.response;
+    const parsed = pushBlockSchema.safeParse(body.data);
     if (!parsed.success) {
       return NextResponse.json(
         {
@@ -84,20 +88,6 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ job }, { status: 202 });
   } catch (error) {
-    if (error instanceof RedisUnavailableError) {
-      return NextResponse.json(
-        {
-          error: error.message,
-          redisUnavailable: true,
-        },
-        { status: 503 }
-      );
-    }
-
-    const formatted = formatArenaBridgeError(error);
-    return NextResponse.json(
-      { error: formatted.message },
-      { status: formatted.status }
-    );
+    return arenaBridgeErrorResponse(error);
   }
 }

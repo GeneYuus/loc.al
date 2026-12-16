@@ -4,7 +4,6 @@ import { z } from "zod";
 import { db } from "@/db";
 import {
   arenaCredentials,
-  blocks,
   channels,
   connections,
   userPreferences,
@@ -13,6 +12,7 @@ import {
 import {
   apiErrorResponse,
   ensureDbAndOwner,
+  parseJsonBody,
   slugifyTitle,
 } from "@/lib/api-helpers";
 import {
@@ -132,65 +132,132 @@ export async function GET(request: NextRequest) {
         localAddedAt: channels.localAddedAt,
         createdAt: channels.createdAt,
         updatedAt: channels.updatedAt,
-        blockCount: sql<number>`coalesce((select count(*)::int from connections c where c.channel_id = ${channels.id}), 0)`,
       })
       .from(channels)
       .innerJoin(users, eq(channels.ownerId, users.id))
       .where(conditions.length > 0 ? and(...conditions) : undefined)
       .orderBy(desc(channels.updatedAt), desc(channels.createdAt));
 
+    const channelIds = rows.map((r) => r.id);
+    const blockCountMap = new Map<string, number>();
     const previewsByChannel = new Map<string, BlockSummary[]>();
 
-    if (includePreviews && rows.length > 0) {
-      const channelIds = rows.map((r) => r.id);
-      const previewRows = await db
+    if (channelIds.length > 0) {
+      const countQuery = db
         .select({
           channelId: connections.channelId,
-          block: blocks,
-          authorUsername: users.username,
-          authorFullName: users.fullName,
+          count: sql<number>`count(*)::int`,
         })
         .from(connections)
-        .innerJoin(blocks, eq(connections.blockId, blocks.id))
-        .innerJoin(users, eq(blocks.authorId, users.id))
         .where(inArray(connections.channelId, channelIds))
-        .orderBy(
-          desc(connections.isPinned),
-          connections.position,
-          desc(connections.connectedAt)
-        );
+        .groupBy(connections.channelId);
 
-      for (const pr of previewRows) {
-        const list = previewsByChannel.get(pr.channelId) ?? [];
-        if (list.length >= 4) continue;
-        list.push({
-          id: pr.block.id,
-          authorId: pr.block.authorId,
-          authorUsername: pr.authorUsername,
-          authorFullName: pr.authorFullName,
-          type: pr.block.type,
-          origin: pr.block.origin,
-          title: pr.block.title,
-          descriptionMd: pr.block.descriptionMd,
-          contentMd: pr.block.contentMd,
-          sourceUrl: pr.block.sourceUrl,
-          embedHtml: pr.block.embedHtml,
-          altText: pr.block.altText,
-          localFilePath: pr.block.localFilePath,
-          thumbFilePath: pr.block.thumbFilePath,
-          mimeType: pr.block.mimeType,
-          fileSizeBytes: pr.block.fileSizeBytes,
-          width: pr.block.width,
-          height: pr.block.height,
-          linkedChannelId: pr.block.linkedChannelId,
-          linkedChannel: null,
-          arenaBlockId: pr.block.arenaBlockId,
-          arenaSourceUrl: pr.block.arenaSourceUrl,
-          localAddedAt: pr.block.localAddedAt.toISOString(),
-          createdAt: pr.block.createdAt.toISOString(),
-          updatedAt: pr.block.updatedAt.toISOString(),
-        });
-        previewsByChannel.set(pr.channelId, list);
+      const previewQuery = includePreviews
+        ? db.execute<{
+            channel_id: string;
+            id: string;
+            author_id: string;
+            author_username: string;
+            author_full_name: string | null;
+            type: BlockSummary["type"];
+            origin: BlockSummary["origin"];
+            title: string | null;
+            thumb_file_path: string | null;
+            local_file_path: string | null;
+            source_url: string | null;
+            content_md: string | null;
+            local_added_at: Date | string;
+            created_at: Date | string;
+            updated_at: Date | string;
+          }>(sql`
+            WITH ranked AS (
+              SELECT
+                c.channel_id,
+                c.block_id,
+                ROW_NUMBER() OVER (
+                  PARTITION BY c.channel_id
+                  ORDER BY c.is_pinned DESC, c.position ASC, c.connected_at DESC
+                ) AS rn
+              FROM connections c
+              WHERE c.channel_id IN (${sql.join(
+                channelIds.map((id) => sql`${id}::uuid`),
+                sql`, `
+              )})
+            )
+            SELECT
+              r.channel_id,
+              b.id,
+              b.author_id,
+              u.username AS author_username,
+              u.full_name AS author_full_name,
+              b.type,
+              b.origin,
+              b.title,
+              b.thumb_file_path,
+              b.local_file_path,
+              b.source_url,
+              left(b.content_md, 400) AS content_md,
+              b.local_added_at,
+              b.created_at,
+              b.updated_at
+            FROM ranked r
+            INNER JOIN blocks b ON b.id = r.block_id
+            INNER JOIN users u ON u.id = b.author_id
+            WHERE r.rn <= 4
+            ORDER BY r.channel_id, r.rn ASC
+          `)
+        : Promise.resolve(null);
+
+      const [countRows, previewResult] = await Promise.all([
+        countQuery,
+        previewQuery,
+      ]);
+
+      for (const cr of countRows) {
+        blockCountMap.set(cr.channelId, Number(cr.count ?? 0));
+      }
+
+      if (previewResult) {
+        for (const pr of previewResult.rows) {
+          const list = previewsByChannel.get(pr.channel_id) ?? [];
+          list.push({
+            id: pr.id,
+            authorId: pr.author_id,
+            authorUsername: pr.author_username,
+            authorFullName: pr.author_full_name,
+            type: pr.type,
+            origin: pr.origin,
+            title: pr.title,
+            descriptionMd: null,
+            contentMd: pr.content_md,
+            sourceUrl: pr.source_url,
+            embedHtml: null,
+            altText: null,
+            localFilePath: pr.local_file_path,
+            thumbFilePath: pr.thumb_file_path,
+            mimeType: null,
+            fileSizeBytes: null,
+            width: null,
+            height: null,
+            linkedChannelId: null,
+            linkedChannel: null,
+            arenaBlockId: null,
+            arenaSourceUrl: null,
+            localAddedAt:
+              pr.local_added_at instanceof Date
+                ? pr.local_added_at.toISOString()
+                : new Date(pr.local_added_at).toISOString(),
+            createdAt:
+              pr.created_at instanceof Date
+                ? pr.created_at.toISOString()
+                : new Date(pr.created_at).toISOString(),
+            updatedAt:
+              pr.updated_at instanceof Date
+                ? pr.updated_at.toISOString()
+                : new Date(pr.updated_at).toISOString(),
+          });
+          previewsByChannel.set(pr.channel_id, list);
+        }
       }
     }
 
@@ -211,7 +278,7 @@ export async function GET(request: NextRequest) {
       localAddedAt: row.localAddedAt.toISOString(),
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
-      blockCount: Number(row.blockCount ?? 0),
+      blockCount: blockCountMap.get(row.id) ?? 0,
       isOwnChannel: viewerId ? row.ownerId === viewerId : false,
       previewBlocks: includePreviews
         ? (previewsByChannel.get(row.id) ?? [])
@@ -239,8 +306,9 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     if (isDemoModeEnabled()) {
-      const json = await request.json();
-      const parsed = createChannelSchema.safeParse(json);
+      const bodyResult = await parseJsonBody(request);
+      if (!bodyResult.ok) return bodyResult.response;
+      const parsed = createChannelSchema.safeParse(bodyResult.data);
       if (!parsed.success) {
         return NextResponse.json(
           { error: parsed.error.issues[0]?.message ?? "Invalid channel payload." },
@@ -262,8 +330,11 @@ export async function POST(request: NextRequest) {
     }
     const { actor, corsHeaders } = writeAuth;
 
-    const json = await request.json();
-    const parsed = createChannelSchema.safeParse(json);
+    const bodyResult = await parseJsonBody(request);
+    if (!bodyResult.ok) {
+      return applyCorsHeaders(bodyResult.response, corsHeaders);
+    }
+    const parsed = createChannelSchema.safeParse(bodyResult.data);
 
     if (!parsed.success) {
       return applyCorsHeaders(

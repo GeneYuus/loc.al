@@ -173,47 +173,45 @@ describe("Pass 27: Native Lagless iOS Liquid Frosted Glass Engine", () => {
     assert.equal(createNoopLiquidGlassController().isNoop, true);
   });
 
-  it("globals.css defines 4-theme --arena-blend, calibrated backdrop filters, reactive sheen, accessibility disablement, and zero blur on grid cells", () => {
+  it("globals.css defines 4-theme --arena-blend, calibrated passive backdrop filters, directional rims/sheen, accessibility disablement, and zero blur on grid cells", () => {
     const css = readSource("src/app/globals.css");
 
-    // Verify 4-theme optical blend & calibrated modal/bar filters
+    // Verify 4-theme optical blend & calibrated Pass 33 single-pass filters (zero brightness())
     const lightBlock = extractCssBlock(css, '[data-theme="light"]');
     const darkBlock = extractCssBlock(css, '[data-theme="dark"]');
     const dawnBlock = extractCssBlock(css, '[data-theme="dawn"]');
     const duskBlock = extractCssBlock(css, '[data-theme="dusk"]');
 
     assert.match(lightBlock, /--arena-blend:\s*multiply;/);
-    assert.match(lightBlock, /blur\(24px\)\s+saturate\(190%\)\s+brightness\(1\.03\)/);
-    assert.match(lightBlock, /blur\(20px\)\s+saturate\(180%\)/);
+    assert.match(lightBlock, /--arena-glass-bar-filter:\s*blur\(14px\)\s+saturate\(140%\);/);
+    assert.match(lightBlock, /--arena-glass-popover-filter:\s*blur\(16px\)\s+saturate\(145%\);/);
+    assert.match(lightBlock, /--arena-glass-modal-filter:\s*blur\(18px\)\s+saturate\(150%\);/);
 
     assert.match(dawnBlock, /--arena-blend:\s*multiply;/);
-    assert.match(dawnBlock, /blur\(24px\)\s+saturate\(190%\)\s+brightness\(1\.03\)/);
-    assert.match(dawnBlock, /blur\(20px\)\s+saturate\(180%\)/);
+    assert.match(dawnBlock, /--arena-glass-bar-filter:\s*blur\(14px\)\s+saturate\(140%\);/);
+    assert.match(dawnBlock, /--arena-glass-popover-filter:\s*blur\(16px\)\s+saturate\(145%\);/);
+    assert.match(dawnBlock, /--arena-glass-modal-filter:\s*blur\(18px\)\s+saturate\(150%\);/);
 
     assert.match(darkBlock, /--arena-blend:\s*screen;/);
-    assert.match(darkBlock, /blur\(24px\)\s+saturate\(185%\)\s+brightness\(0\.94\)/);
-    assert.match(darkBlock, /blur\(20px\)\s+saturate\(175%\)/);
+    assert.match(darkBlock, /--arena-glass-bar-filter:\s*blur\(14px\)\s+saturate\(135%\);/);
+    assert.match(darkBlock, /--arena-glass-popover-filter:\s*blur\(16px\)\s+saturate\(145%\);/);
+    assert.match(darkBlock, /--arena-glass-modal-filter:\s*blur\(18px\)\s+saturate\(145%\);/);
 
     assert.match(duskBlock, /--arena-blend:\s*screen;/);
-    assert.match(duskBlock, /blur\(24px\)\s+saturate\(185%\)\s+brightness\(0\.94\)/);
-    assert.match(duskBlock, /blur\(20px\)\s+saturate\(175%\)/);
+    assert.match(duskBlock, /--arena-glass-bar-filter:\s*blur\(14px\)\s+saturate\(135%\);/);
+    assert.match(duskBlock, /--arena-glass-popover-filter:\s*blur\(16px\)\s+saturate\(145%\);/);
+    assert.match(duskBlock, /--arena-glass-modal-filter:\s*blur\(18px\)\s+saturate\(145%\);/);
 
-    // Reactive whisper-subtle specular catchlight & media guards
-    assert.match(css, /\.arena-glass-sheen-reactive::before/);
-    assert.match(css, /var\(--glass-spot-x\)\s+var\(--glass-spot-y\)/);
-    assert.match(css, /@media\s*\(hover:\s*hover\)\s*and\s*\(pointer:\s*fine\)/);
-
-    const reducedMotionBlock = extractCssBlock(css, "@media (prefers-reduced-motion: reduce)");
-    assert.match(reducedMotionBlock, /\.arena-glass-sheen-reactive::before[\s\S]*display:\s*none;/);
+    // Pure-CSS passive optical FX (Pass 33 retired pointer-chasing reactive sheen)
+    assert.doesNotMatch(css, /\.arena-glass-sheen-reactive/);
+    assert.doesNotMatch(css, /--glass-spot-x/);
 
     const reducedTransparencyBlock = extractCssBlock(
       css,
       "@media (prefers-reduced-transparency: reduce)"
     );
-    assert.match(
-      reducedTransparencyBlock,
-      /\.arena-glass-sheen-reactive::before[\s\S]*display:\s*none;/
-    );
+    assert.match(reducedTransparencyBlock, /backdrop-filter:\s*none;/);
+    assert.match(reducedTransparencyBlock, /background-color:\s*var\(--arena-bg\);/);
 
     // Strict Canvas vs Chrome boundary: zero backdrop-filter on archival grid cells/tiles
     const blockCellCss = extractCssBlock(css, ".arena-block-cell {");
@@ -232,8 +230,8 @@ describe("Pass 27: Native Lagless iOS Liquid Frosted Glass Engine", () => {
       "src/components/AddBlockModal.tsx",
       "src/components/NewChannelModal.tsx",
       "src/components/ArenaConnectModal.tsx",
-      "src/components/ProfileSettingsModal.tsx",
       "src/components/GuestAuthPromptModal.tsx",
+      "src/components/settings/AutoPruneQuotaSection.tsx",
       "src/components/ConnectPopover.tsx",
       "src/components/BridgeConnectPopover.tsx",
     ];

@@ -4,10 +4,8 @@ import type {
   Group as ArenaGroup,
   User as ArenaUser,
 } from "@aredotna/sdk";
-import {
-  formatArenaBridgeError,
-  normalizeRemoteChannel,
-} from "@/lib/arena-bridge";
+import { arenaBridgeErrorResponse } from "@/lib/api-helpers";
+import { normalizeRemoteChannel } from "@/lib/arena-bridge";
 import {
   normalizeArenaGroup,
   normalizeArenaUser,
@@ -77,7 +75,9 @@ export async function GET(request: NextRequest) {
 
   try {
     const session = demoMode ? null : await getOptionalSession(request);
-    const client = await createArenaV3ClientForUser(session?.user.id ?? null);
+    const client = await createArenaV3ClientForUser(session?.user.id ?? null, {
+      mode: "interactive",
+    });
 
     let targetRef: string | number | null = requestedUsername;
     let targetUsername = requestedUsername;
@@ -155,10 +155,6 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json(payload);
   } catch (error) {
-    const formatted = formatArenaBridgeError(error);
-    return NextResponse.json(
-      { error: formatted.message },
-      { status: formatted.status }
-    );
+    return arenaBridgeErrorResponse(error);
   }
 }

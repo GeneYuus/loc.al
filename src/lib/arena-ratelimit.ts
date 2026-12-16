@@ -1,3 +1,4 @@
+import { ArenaRateLimitError } from "@aredotna/sdk";
 import Redis from "ioredis";
 import type {
   ArenaRateLimitBucketName,
@@ -608,6 +609,8 @@ export class ArenaDualBucketRateLimiter {
     const bucketKey = `${prefix}:tb:${bucket}`;
     const pauseKey = `${prefix}:pause:${bucket}`;
 
+    let lastWaitMs = 0;
+
     for (let attempt = 0; attempt < 8; attempt++) {
       const now = this.nowFn();
       const capacity = Math.max(
@@ -642,8 +645,23 @@ export class ArenaDualBucketRateLimiter {
         return;
       }
 
-      await this.sleepFn(Math.min(waitMs, 15_000));
+      lastWaitMs = waitMs;
+      if (attempt < 7) {
+        await this.sleepFn(Math.min(waitMs, 15_000));
+      }
     }
+
+    const retryAfterSeconds = Math.max(1, Math.ceil((lastWaitMs || 5_000) / 1000));
+    throw new ArenaRateLimitError(
+      `Are.na ${bucket} rate-limit bucket exhausted after retries. Retry in ${retryAfterSeconds}s.`,
+      {
+        status: 429,
+        response: new Response(null, {
+          status: 429,
+          headers: { "Retry-After": String(retryAfterSeconds) },
+        }),
+      }
+    );
   }
 
   /**

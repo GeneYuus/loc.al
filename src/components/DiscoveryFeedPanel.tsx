@@ -1,10 +1,10 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Check, CheckCircle2, Plus, RefreshCw, X } from "lucide-react";
+import { Check, CheckCircle2, Plus, X } from "lucide-react";
+import { useAppChrome } from "@/components/AppChrome";
 import { useAuth } from "@/components/AuthProvider";
 import { BlockLightbox } from "@/components/BlockLightbox";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
@@ -32,12 +32,6 @@ import type {
   DiscoveryLoadMoreResponse,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
-
-const ArenaConnectModal = dynamic(
-  () =>
-    import("@/components/ArenaConnectModal").then((m) => m.ArenaConnectModal),
-  { ssr: false }
-);
 
 export type ExploreViewFilter = "all" | "channels" | "blocks";
 export type ExploreSortMode = "recent" | "random";
@@ -325,6 +319,7 @@ export function DiscoveryFeedPanel({
   const router = useRouter();
   const searchParams = useSearchParams();
   const { openBlockModal } = useLightboxNav();
+  const { openArenaConnect } = useAppChrome();
   const { authenticated, arenaConnection, promptSignIn } = useAuth();
 
   const rawView = searchParams.get("view");
@@ -405,7 +400,6 @@ export function DiscoveryFeedPanel({
   const [activeLightboxIndex, setActiveLightboxIndex] = useState<number | null>(
     null
   );
-  const [connectModalOpen, setConnectModalOpen] = useState(false);
 
   const sentinelRef = useRef<HTMLDivElement>(null);
   const arenaConnected = Boolean(authenticated && arenaConnection?.connected);
@@ -922,32 +916,8 @@ export function DiscoveryFeedPanel({
               />
               <span>Include my blocks</span>
             </label>
-            {arenaConnected ? (
-              arenaHasMore && (
-                <button
-                  type="button"
-                  disabled={arenaLoading}
-                  onClick={() => void handleLoadMoreFromArena()}
-                  className="inline-flex cursor-pointer items-center gap-1.5 text-arena-fg-secondary transition-colors hover:text-arena-fg disabled:opacity-50"
-                >
-                  <RefreshCw
-                    className={cn("h-3 w-3", arenaLoading && "animate-spin")}
-                    aria-hidden="true"
-                  />
-                  <span>{arenaLoading ? "Loading Are.na..." : "Load more"}</span>
-                </button>
-              )
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConnectModalOpen(true)}
-                className="cursor-pointer text-arena-fg-secondary transition-colors hover:text-arena-fg hover:underline underline-offset-4"
-              >
-                Connect Are.na
-              </button>
-            )}
             <Link
-              href="/bridge?tab=storage#discovery-cache"
+              href="/settings#discovery-cache"
               className="text-arena-fg-muted transition-colors hover:text-arena-fg"
             >
               Cache settings
@@ -1043,20 +1013,12 @@ export function DiscoveryFeedPanel({
               />
               <span>Include my blocks</span>
             </label>
-            {arenaConnected && arenaHasMore && (
-              <button
-                type="button"
-                disabled={arenaLoading}
-                onClick={() => void handleLoadMoreFromArena()}
-                className="inline-flex cursor-pointer items-center gap-1 text-arena-fg-secondary hover:text-arena-fg disabled:opacity-50"
-              >
-                <RefreshCw
-                  className={cn("h-3 w-3", arenaLoading && "animate-spin")}
-                  aria-hidden="true"
-                />
-                <span>{arenaLoading ? "Loading..." : "Load more"}</span>
-              </button>
-            )}
+            <Link
+              href="/settings#discovery-cache"
+              className="text-arena-fg-muted transition-colors hover:text-arena-fg"
+            >
+              Cache settings
+            </Link>
           </div>
         </div>
       </section>
@@ -1112,7 +1074,7 @@ export function DiscoveryFeedPanel({
             ) : (
               <button
                 type="button"
-                onClick={() => setConnectModalOpen(true)}
+                onClick={openArenaConnect}
                 className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 font-medium text-arena-bg"
               >
                 Connect Are.na
@@ -1377,17 +1339,6 @@ export function DiscoveryFeedPanel({
               ...prev,
               [activeItem.id]: { localBlockId: newBlockId },
             }));
-            onVaultUpdated?.();
-          }}
-        />
-      )}
-
-      {connectModalOpen && (
-        <ArenaConnectModal
-          open={connectModalOpen}
-          onClose={() => setConnectModalOpen(false)}
-          onSynced={() => {
-            setReloadTick((t) => t + 1);
             onVaultUpdated?.();
           }}
         />

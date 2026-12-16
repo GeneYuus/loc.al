@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { formatArenaBridgeError } from "@/lib/arena-bridge";
+import { arenaBridgeErrorResponse } from "@/lib/api-helpers";
 import { normalizeArenaGroup } from "@/lib/arena-mirror";
 import { createArenaV3ClientForUser } from "@/lib/arena-v3-client";
 import { getOptionalSession } from "@/lib/auth";
@@ -49,7 +49,9 @@ export async function GET(request: NextRequest) {
       resolvedUsername = session.arenaConnection?.arenaUsername ?? null;
     }
 
-    const client = await createArenaV3ClientForUser(actorUserId);
+    const client = await createArenaV3ClientForUser(actorUserId, {
+      mode: "interactive",
+    });
     if (!client.isAuthenticated) {
       const empty: ArenaGroupsListResponse = {
         connected: false,
@@ -85,10 +87,6 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json(payload);
   } catch (error) {
-    const formatted = formatArenaBridgeError(error);
-    return NextResponse.json(
-      { error: formatted.message },
-      { status: formatted.status }
-    );
+    return arenaBridgeErrorResponse(error);
   }
 }

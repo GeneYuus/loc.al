@@ -1,15 +1,17 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
-import dynamic from "next/dynamic";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowRight, Download, ExternalLink, Pencil, RefreshCw } from "lucide-react";
 import { useChromeChannelCreated } from "@/components/AppChrome";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
+import { useAuth } from "@/components/AuthProvider";
 import { BlockCard } from "@/components/BlockCard";
+import { EditToggleModal } from "@/components/EditToggleModal";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { PaginationBar } from "@/components/PaginationBar";
+import { useTheme } from "@/hooks/use-theme";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import { subscribeBlockCreatedEvent } from "@/lib/create-flow";
 import { toMediaUrl } from "@/lib/media-url";
@@ -22,21 +24,30 @@ import {
 import {
   channelRouteKey,
   createRoutePrefetchHandlers,
+  fetchJsonRoute,
   fetchRouteSWR,
   getCachedRoute,
   invalidateRouteCache,
   profileRouteKey,
+  ROUTE_CACHE_DEFAULT_STALE_MS,
+  RouteFetchError,
+  safeReadJson,
 } from "@/lib/route-cache";
-import type { ChannelVisibility } from "@/lib/tokens";
+import { computeIsViewingOwnProfile } from "@/lib/profile-access";
+import {
+  ARENA_THEME_METADATA,
+  COLORS,
+  type ArenaThemeMode,
+  type ChannelVisibility,
+} from "@/lib/tokens";
 import type {
   BlockOrigin,
+  BlockSummary,
   ChannelSummary,
   ProfileResponse,
   ProfileSortMode,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
-
-import { useAuth } from "@/components/AuthProvider";
 
 type ProfileTab = "channels" | "blocks" | "collected";
 type VisibilityFilter = "all" | ChannelVisibility;
@@ -60,16 +71,14 @@ const VISIBILITY_BORDER: Record<ChannelVisibility, string> = {
   private: "border-arena-private-border",
 };
 
-const NewChannelModal = dynamic(
-  () => import("@/components/NewChannelModal").then((m) => m.NewChannelModal),
-  { ssr: false }
-);
+const QUICK_THEME_MODES: readonly ArenaThemeMode[] = [
+  "light",
+  "dawn",
+  "dusk",
+  "dark",
+];
 
-interface ProfileFetchResult {
-  profile?: ProfileResponse;
-  error?: string;
-  dbUnavailable?: boolean;
-}
+export { computeIsViewingOwnProfile };
 
 export interface ProfileWorkspaceProps {
   username: string;
@@ -80,7 +89,9 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const { openBlockModal } = useLightboxNav();
-  const { user: authUser, authenticated } = useAuth();
+  const { themePreference, setTheme } = useTheme();
+  const { user: authUser, authenticated, promptSignIn, refreshAuth } =
+    useAuth();
 
   const rawTab = searchParams.get("tab");
   const activeTab: ProfileTab =
@@ -122,76 +133,189 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
     return params.toString();
   }, [sort, visibility, origin]);
 
-  const routeKey = profileRouteKey(username, queryString);
-  const initialCached = getCachedRoute<ProfileFetchResult>(routeKey);
+  const normalizedHandle = username.trim().replace(/^@+/, "");
+  const routeKey = profileRouteKey(normalizedHandle || username, queryString);
+  const initialCached = getCachedRoute<ProfileResponse>(routeKey, {
+    touch: false,
+  });
+  const initialProfile =
+    initialCached?.data && initialCached.data.user ? initialCached.data : null;
 
-  const [data, setData] = useState<ProfileResponse | null>(
-    initialCached?.data.profile ?? null
-  );
+  const [data, setData] = useState<ProfileResponse | null>(initialProfile);
   const [loadedKey, setLoadedKey] = useState<string | null>(
-    initialCached?.data.profile ? `${routeKey}|0` : null
+    initialProfile ? `${routeKey}|0` : null
   );
+  const [prevRouteKey, setPrevRouteKey] = useState(routeKey);
   const [reloadTick, setReloadTick] = useState(0);
   const [dbUnavailable, setDbUnavailable] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [newChannelOpen, setNewChannelOpen] = useState(false);
-  const [confirmRemoveMirrorId, setConfirmRemoveMirrorId] = useState<string | null>(null);
-  const [removingMirrorId, setRemovingMirrorId] = useState<string | null>(null);
+  const [canInspectOnBridge, setCanInspectOnBridge] = useState(false);
+  const [editProfileOpen, setEditProfileOpen] = useState(false);
+  const [displayNameDraft, setDisplayNameDraft] = useState("");
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [editProfileError, setEditProfileError] = useState<string | null>(null);
+  const displayNameInputRef = useRef<HTMLInputElement>(null);
+  const [mirroringChannelId, setMirroringChannelId] = useState<string | null>(null);
   const [mirrorActionNotice, setMirrorActionNotice] = useState<string | null>(null);
   const [mirrorActionError, setMirrorActionError] = useState<string | null>(null);
+
+  if (prevRouteKey !== routeKey) {
+    setPrevRouteKey(routeKey);
+    const nextCached = getCachedRoute<ProfileResponse>(routeKey, {
+      touch: false,
+    });
+    const nextProfile =
+      nextCached?.data && nextCached.data.user ? nextCached.data : null;
+    if (nextProfile) {
+      setData(nextProfile);
+      setLoadedKey(`${routeKey}|${reloadTick}`);
+      setError(null);
+      setDbUnavailable(false);
+      setCanInspectOnBridge(false);
+    }
+  }
+
+  // Reset per-user view state cleanly whenever username changes without remounting
+  const prevUsernameRef = useRef(username);
+  useEffect(() => {
+    if (prevUsernameRef.current !== username) {
+      prevUsernameRef.current = username;
+      const nextCached = getCachedRoute<ProfileResponse>(routeKey, {
+        touch: false,
+      });
+      const nextProfile =
+        nextCached?.data && nextCached.data.user ? nextCached.data : null;
+      setData(nextProfile);
+      setLoadedKey(nextProfile ? `${routeKey}|${reloadTick}` : null);
+      setError(null);
+      setDbUnavailable(false);
+      setCanInspectOnBridge(false);
+      setMirrorActionNotice(null);
+      setMirrorActionError(null);
+      setEditProfileOpen(false);
+    }
+  }, [username, routeKey, reloadTick]);
 
   const requestKey = `${routeKey}|${reloadTick}`;
   const loading = loadedKey !== requestKey;
 
   const reload = useCallback(() => {
-    invalidateRouteCache(`/api/users/${encodeURIComponent(username)}`);
+    invalidateRouteCache(`/api/users/${encodeURIComponent(normalizedHandle || username)}`);
     setReloadTick((t) => t + 1);
-  }, [username]);
+  }, [normalizedHandle, username]);
 
-  const handleRemoveExternalMirror = useCallback(async (channel: ChannelSummary) => {
-    setRemovingMirrorId(channel.id);
-    setMirrorActionError(null);
-    setMirrorActionNotice(null);
-    try {
-      const res = await fetch(
-        `/api/sync/followed/${encodeURIComponent(channel.id)}`,
-        { method: "DELETE" }
-      );
-      const payload = (await res.json().catch(() => ({}))) as {
-        removed?: boolean;
-        removedChannelTitle?: string;
-        removedOrphanBlocks?: number;
-        preservedCollectedBlocks?: number;
-        removedMediaFiles?: number;
-        freedBytes?: number;
-        error?: string;
-      };
-      if (!res.ok) {
-        setMirrorActionError(
-          payload.error ?? "Unable to remove local channel mirror."
-        );
+  const handleMirrorRemoteChannel = useCallback(
+    async (channel: ChannelSummary) => {
+      if (!authenticated) {
+        promptSignIn("mirror Are.na channels");
         return;
       }
-      setConfirmRemoveMirrorId(null);
-      const freedLabel =
-        payload.freedBytes && payload.freedBytes > 0
-          ? `, ${(payload.freedBytes / (1024 * 1024)).toFixed(payload.freedBytes >= 1024 * 1024 ? 1 : 2)} MB disk freed`
-          : "";
-      setMirrorActionNotice(
-        `Removed local mirror “${payload.removedChannelTitle || channel.title}” (${payload.removedOrphanBlocks ?? 0} uncollected blocks cleared${freedLabel}; ${payload.preservedCollectedBlocks ?? 0} collected blocks preserved; Are.na untouched).`
-      );
-      invalidateRouteCache("/api/channels");
-      invalidateRouteCache("/api/feed");
-      invalidateRouteCache("/api/users");
-      invalidateRouteCache("/api/blocks");
-      invalidateRouteCache("/api/sync");
-      reload();
-    } catch {
-      setMirrorActionError("Network error while removing local mirror.");
-    } finally {
-      setRemovingMirrorId(null);
+      setMirroringChannelId(channel.id);
+      setMirrorActionError(null);
+      setMirrorActionNotice(null);
+      try {
+        const channelSlug = channel.arenaSlug || channel.slug;
+        const channelInput = channel.ownerUsername
+          ? `${channel.ownerUsername}/${channelSlug}`
+          : channelSlug;
+        const res = await fetch("/api/bridge/sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            channelInput,
+            syncMode: "pull_mirror",
+          }),
+        });
+        const payload = await safeReadJson<{
+          jobId?: string;
+          channelTitle?: string;
+          error?: string;
+        }>(res);
+        if (!res.ok) {
+          setMirrorActionError(
+            payload.error ?? "Unable to queue channel mirror."
+          );
+          return;
+        }
+        setMirrorActionNotice(
+          `Mirroring “${payload.channelTitle || channel.title}” into loc.al.`
+        );
+        invalidateRouteCache("/api/channels");
+        invalidateRouteCache("/api/feed");
+        invalidateRouteCache("/api/users");
+        invalidateRouteCache("/api/sync");
+      } catch {
+        setMirrorActionError("Network error while queueing channel mirror.");
+      } finally {
+        setMirroringChannelId(null);
+      }
+    },
+    [authenticated, promptSignIn]
+  );
+
+  const handleOpenEditProfile = useCallback(() => {
+    setDisplayNameDraft(data?.user.fullName || data?.user.username || "");
+    setEditProfileError(null);
+    setEditProfileOpen(true);
+  }, [data?.user.fullName, data?.user.username]);
+
+  const handleSaveProfile = useCallback(async () => {
+    const trimmed = displayNameDraft.trim();
+    if (!trimmed) {
+      setEditProfileError("Display name cannot be empty.");
+      return;
     }
-  }, [reload]);
+    setSavingProfile(true);
+    setEditProfileError(null);
+    try {
+      const res = await fetch("/api/profile", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fullName: trimmed }),
+      });
+      const payload = await safeReadJson<{
+        owner?: { fullName?: string | null };
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        setEditProfileError(payload.error ?? "Unable to update profile.");
+        return;
+      }
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              user: {
+                ...prev.user,
+                fullName: payload.owner?.fullName ?? trimmed,
+              },
+            }
+          : prev
+      );
+      invalidateRouteCache("/api/users");
+      invalidateRouteCache("/api/profile");
+      void refreshAuth();
+      setEditProfileOpen(false);
+    } catch {
+      setEditProfileError("Network error while updating profile.");
+    } finally {
+      setSavingProfile(false);
+    }
+  }, [displayNameDraft, refreshAuth]);
+
+  const handleSelectQuickTheme = useCallback(
+    (mode: ArenaThemeMode) => {
+      setTheme(mode);
+      if (authenticated) {
+        void fetch("/api/preferences", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ theme: mode }),
+        }).catch(() => undefined);
+      }
+    },
+    [authenticated, setTheme]
+  );
 
   useEffect(() => {
     return subscribeBlockCreatedEvent(() => {
@@ -201,76 +325,77 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     const currentKey = `${routeKey}|${reloadTick}`;
 
-    const applyResult = (result: ProfileFetchResult) => {
-      if (cancelled) return;
-      if (result.dbUnavailable) {
-        setDbUnavailable(true);
-        setError(result.error ?? "PostgreSQL 17 is not connected.");
-        setData(null);
-      } else if (!result.profile) {
-        setDbUnavailable(false);
-        setError(result.error ?? "Profile not found.");
-        setData(null);
-      } else {
-        setDbUnavailable(false);
-        setError(null);
-        setData(result.profile);
-      }
+    const applyProfile = (profile: ProfileResponse) => {
+      if (cancelled || !profile?.user) return;
+      setDbUnavailable(false);
+      setError(null);
+      setCanInspectOnBridge(false);
+      setData(profile);
       setLoadedKey(currentKey);
     };
 
-    const fetcher = async (): Promise<ProfileFetchResult> => {
-      const res = await fetch(routeKey, { cache: "no-store" });
-      const json = (await res.json()) as Partial<ProfileResponse> & {
-        error?: string;
-        dbUnavailable?: boolean;
-      };
-      if (res.status === 503 || json.dbUnavailable) {
-        return {
-          dbUnavailable: true,
-          error: json.error ?? "PostgreSQL 17 is not connected.",
-        };
+    const fetcher = async (): Promise<ProfileResponse> => {
+      const payload = await fetchJsonRoute<ProfileResponse>(routeKey, {
+        signal: controller.signal,
+      });
+      if (!payload || !payload.user) {
+        throw new RouteFetchError("Profile not found.", {
+          status: 404,
+          canInspectOnBridge: true,
+        });
       }
-      if (!res.ok || !json.user) {
-        return { error: json.error ?? "Profile not found." };
-      }
-      return { profile: json as ProfileResponse };
+      return payload;
     };
 
-    const cached = getCachedRoute<ProfileFetchResult>(routeKey);
-    if (cached?.data.profile && reloadTick === 0) {
-      const timer = window.setTimeout(() => {
-        applyResult(cached.data);
-      }, 0);
-      void fetchRouteSWR(routeKey, fetcher, {
-        onUpdate: applyResult,
-      }).catch(() => undefined);
+    const cached = getCachedRoute<ProfileResponse>(routeKey, { touch: true });
+    if (cached?.data?.user && reloadTick === 0) {
+      if (Date.now() - cached.fetchedAt >= ROUTE_CACHE_DEFAULT_STALE_MS) {
+        void fetchRouteSWR<ProfileResponse>(routeKey, fetcher, {
+          signal: controller.signal,
+          onUpdate: applyProfile,
+        }).catch(() => undefined);
+      }
 
       return () => {
         cancelled = true;
-        window.clearTimeout(timer);
+        controller.abort();
       };
     }
 
-    fetchRouteSWR(routeKey, fetcher, {
+    fetchRouteSWR<ProfileResponse>(routeKey, fetcher, {
       force: reloadTick > 0,
-      onUpdate: applyResult,
+      signal: controller.signal,
+      onUpdate: applyProfile,
     })
-      .then((result) => {
-        applyResult(result);
+      .then((profile) => {
+        applyProfile(profile);
       })
-      .catch(() => {
-        if (!cancelled) {
-          setError("Unable to load user profile.");
-          setData(null);
-          setLoadedKey(currentKey);
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (err instanceof RouteFetchError) {
+          setDbUnavailable(err.dbUnavailable);
+          setError(err.message);
+          setCanInspectOnBridge(Boolean(err.canInspectOnBridge));
+        } else {
+          setDbUnavailable(false);
+          setError(
+            err instanceof Error && err.message
+              ? err.message
+              : "Unable to load user profile."
+          );
+          setCanInspectOnBridge(true);
         }
+        setData(null);
+        setLoadedKey(currentKey);
       });
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [routeKey, reloadTick]);
 
@@ -279,7 +404,9 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
       invalidateRouteCache("/api/channels");
       invalidateRouteCache("/api/feed");
       invalidateRouteCache("/api/users");
-      router.push(`/${channel.ownerUsername}/${channel.slug}`);
+      router.push(
+        `/${encodeURIComponent(channel.ownerUsername)}/${encodeURIComponent(channel.slug)}`
+      );
     },
     [router]
   );
@@ -301,6 +428,20 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
   const collectedCount =
     data?.counts.collectedBlocks ?? collectedBlocks.length;
 
+  const handleOpenAuthoredBlock = useCallback(
+    (b: BlockSummary) => {
+      openBlockModal(b.id, blockIds, reload, b);
+    },
+    [blockIds, openBlockModal, reload]
+  );
+
+  const handleOpenCollectedBlock = useCallback(
+    (b: BlockSummary) => {
+      openBlockModal(b.id, collectedBlockIds, reload, b);
+    },
+    [collectedBlockIds, openBlockModal, reload]
+  );
+
   useEffect(() => {
     if (data?.blocks?.length) seedBlockPreviews(data.blocks);
     if (data?.collectedBlocks?.length) seedBlockPreviews(data.collectedBlocks);
@@ -320,16 +461,18 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
     [collectedBlocks, currentPage]
   );
 
-  const isViewingOwnProfile = Boolean(
-    data &&
-      (authUser
-        ? authUser.username.toLowerCase() === data.user.username.toLowerCase()
-        : data.user.isLocalOwner)
+  const isRemoteArenaProfile = data?.source === "arena_remote";
+  const isViewingOwnProfile = computeIsViewingOwnProfile(
+    authenticated,
+    authUser,
+    data
   );
+  const showFollowingTab =
+    Boolean(data) && data?.user.username.toLowerCase() !== "arena-external";
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <main className="mx-auto max-w-[1440px] px-[65px] py-[35px] max-[520px]:p-[15px]">
+      <main className="mx-auto max-w-[1440px] px-[65px] py-[35px] max-[520px]:p-[15px] max-[520px]:pb-[78px]">
         {loading && !data ? (
           <p className="py-16 text-center text-sm text-arena-fg-muted">
             Loading profile...
@@ -342,7 +485,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
             <p className="mt-2 text-sm text-arena-fg-secondary">
               {error ?? "This user profile could not be found."}
             </p>
-            <div className="mt-6 flex items-center gap-3">
+            <div className="mt-6 flex flex-wrap items-center gap-3">
               <button
                 type="button"
                 onClick={reload}
@@ -351,6 +494,14 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Retry</span>
               </button>
+              {canInspectOnBridge && normalizedHandle && (
+                <Link
+                  href={`/bridge?q=${encodeURIComponent(`@${normalizedHandle}`)}`}
+                  className="rounded-[3px] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
+                >
+                  Open in Bridge
+                </Link>
+              )}
               <Link
                 href="/"
                 className="rounded-[3px] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
@@ -361,6 +512,35 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
           </section>
         ) : (
           <>
+            {/* Live Read-Only Remote Are.na Banner */}
+            {isRemoteArenaProfile && (
+              <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-[3px] border border-arena-border bg-arena-surface px-4 py-2.5 text-xs">
+                <span className="text-arena-fg-secondary">
+                  Viewing live Are.na profile · Not mirrored locally
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link
+                    href={`/bridge?q=${encodeURIComponent(`@${data.user.username}`)}`}
+                    className="inline-flex items-center gap-1 rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1 font-medium text-arena-fg hover:border-arena-border-strong"
+                  >
+                    <span>Open in Bridge</span>
+                    <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                  </Link>
+                  {data.user.arenaUrl && (
+                    <a
+                      href={data.user.arenaUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1 text-arena-fg-muted hover:border-arena-border-strong hover:text-arena-fg"
+                    >
+                      <span>Are.na</span>
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Profile Header */}
             <section className="border-b border-arena-surface pb-8">
               <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
@@ -371,11 +551,35 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                   <h1 className="arena-wrap-anywhere text-balance text-2xl font-medium tracking-tight text-arena-fg md:text-4xl">
                     {data.user.fullName || data.user.username}
                   </h1>
+                  {data.user.bio && (
+                    <p className="max-w-2xl text-xs leading-relaxed text-arena-fg-secondary">
+                      {data.user.bio}
+                    </p>
+                  )}
                   <p className="text-xs text-arena-fg-muted">
                     <span className="arena-mono-axis">{data.counts.channels}</span>{" "}
-                    {data.counts.channels === 1 ? "channel" : "channels"} ·{" "}
-                    <span className="arena-mono-axis">{data.counts.blocks}</span>{" "}
-                    {data.counts.blocks === 1 ? "block" : "blocks"}
+                    {data.counts.channels === 1 ? "channel" : "channels"}
+                    {!isRemoteArenaProfile && (
+                      <>
+                        {" "}
+                        ·{" "}
+                        <span className="arena-mono-axis">
+                          {data.counts.blocks}
+                        </span>{" "}
+                        {data.counts.blocks === 1 ? "block" : "blocks"}
+                      </>
+                    )}
+                    {isRemoteArenaProfile &&
+                      typeof data.user.followerCount === "number" && (
+                        <>
+                          {" "}
+                          ·{" "}
+                          <span className="arena-mono-axis">
+                            {data.user.followerCount}
+                          </span>{" "}
+                          followers
+                        </>
+                      )}
                     {collectedCount > 0 && (
                       <>
                         {" "}
@@ -389,11 +593,13 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                 {isViewingOwnProfile && (
                   <button
                     type="button"
-                    onClick={() => setNewChannelOpen(true)}
-                    className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 self-start rounded-[3px] border border-arena-fg bg-arena-fg px-3.5 py-2 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 md:self-auto"
+                    onClick={handleOpenEditProfile}
+                    aria-haspopup="dialog"
+                    aria-expanded={editProfileOpen}
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 self-start rounded-[3px] border border-arena-border bg-arena-bg px-3.5 py-2 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg md:self-auto"
                   >
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>New Channel</span>
+                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Edit Profile</span>
                   </button>
                 )}
               </div>
@@ -412,16 +618,20 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                         id: "channels",
                         label: `Channels (${data.counts.channels})`,
                       },
-                      {
-                        id: "blocks",
-                        label: isViewingOwnProfile
-                          ? `My Blocks (${data.counts.blocks})`
-                          : `Blocks (${data.counts.blocks})`,
-                      },
-                      {
-                        id: "collected",
-                        label: `Collected (${collectedCount})`,
-                      },
+                      ...(isRemoteArenaProfile
+                        ? []
+                        : [
+                            {
+                              id: "blocks" as const,
+                              label: isViewingOwnProfile
+                                ? `My Blocks (${data.counts.blocks})`
+                                : `Blocks (${data.counts.blocks})`,
+                            },
+                            {
+                              id: "collected" as const,
+                              label: `Collected (${collectedCount})`,
+                            },
+                          ]),
                     ] as const
                   ).map((tab) => (
                     <button
@@ -445,12 +655,14 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                       {tab.label}
                     </button>
                   ))}
-                  <Link
-                    href={`/${encodeURIComponent(data.user.username)}/following`}
-                    className="whitespace-nowrap rounded-[2px] border border-transparent px-3 py-1 text-xs font-medium text-arena-fg-muted transition-colors hover:text-arena-fg"
-                  >
-                    Following
-                  </Link>
+                  {showFollowingTab && (
+                    <Link
+                      href={`/${encodeURIComponent(data.user.username)}/following`}
+                      className="whitespace-nowrap rounded-[2px] border border-transparent px-3 py-1 text-xs font-medium text-arena-fg-muted transition-colors hover:text-arena-fg"
+                    >
+                      Following
+                    </Link>
+                  )}
                 </div>
 
                 {/* Sort & Filter Controls */}
@@ -509,44 +721,46 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                   )}
 
                   {/* Origin Filter */}
-                  <div
-                    role="group"
-                    aria-label="Filter by origin"
-                    className="inline-flex items-center gap-1 rounded-[3px] border border-arena-border bg-arena-surface p-1"
-                  >
-                    {(
-                      [
-                        { id: "all", label: "All" },
-                        { id: "local", label: "Local" },
-                        { id: "arena_bridged", label: "Are.na" },
-                      ] as const
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() =>
-                          updateUrlParams({
-                            origin: opt.id === "all" ? null : opt.id,
-                            page: null,
-                          })
-                        }
-                        className={cn(
-                          "cursor-pointer whitespace-nowrap rounded-[2px] px-2.5 py-1 text-xs transition-colors",
-                          origin === opt.id
-                            ? "border border-arena-border bg-arena-bg font-medium text-arena-fg"
-                            : "border border-transparent text-arena-fg-muted hover:text-arena-fg"
-                        )}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
+                  {!isRemoteArenaProfile && (
+                    <div
+                      role="group"
+                      aria-label="Filter by origin"
+                      className="inline-flex items-center gap-1 rounded-[3px] border border-arena-border bg-arena-surface p-1"
+                    >
+                      {(
+                        [
+                          { id: "all", label: "All" },
+                          { id: "local", label: "Local" },
+                          { id: "arena_bridged", label: "Are.na" },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() =>
+                            updateUrlParams({
+                              origin: opt.id === "all" ? null : opt.id,
+                              page: null,
+                            })
+                          }
+                          className={cn(
+                            "cursor-pointer whitespace-nowrap rounded-[2px] px-2.5 py-1 text-xs transition-colors",
+                            origin === opt.id
+                              ? "border border-arena-border bg-arena-bg font-medium text-arena-fg"
+                              : "border border-transparent text-arena-fg-muted hover:text-arena-fg"
+                          )}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             </section>
 
             {/* Body */}
-            {activeTab === "channels" ? (
+            {activeTab === "channels" || isRemoteArenaProfile ? (
               <section aria-label="Profile channels" className="pt-8">
                 {mirrorActionNotice && (
                   <p
@@ -567,19 +781,20 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                 {data.channels.length === 0 ? (
                   <div className="rounded-[3px] border border-arena-border bg-arena-surface px-6 py-12 text-center">
                     <p className="text-sm text-arena-fg-secondary">
-                      No channels match these filters.
+                      {isRemoteArenaProfile
+                        ? "No public channels on Are.na."
+                        : "No channels match these filters."}
                     </p>
                   </div>
                 ) : (
                   <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
                     {paginatedChannels.items.map((channel) => {
-                      const canRemoveMirror =
-                        !data.user.isLocalOwner &&
-                        channel.isOwnChannel === false &&
-                        authenticated &&
-                        Boolean(channel.arenaChannelId);
-                      const confirming = confirmRemoveMirrorId === channel.id;
-                      const busy = removingMirrorId === channel.id;
+                      const mirroring = mirroringChannelId === channel.id;
+                      const channelHref = isRemoteArenaProfile
+                        ? `/bridge?q=${encodeURIComponent(
+                            `${channel.ownerUsername}/${channel.arenaSlug || channel.slug}`
+                          )}`
+                        : `/${encodeURIComponent(channel.ownerUsername)}/${encodeURIComponent(channel.slug)}`;
 
                       return (
                         <div
@@ -590,10 +805,12 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                           )}
                         >
                           <Link
-                            href={`/${channel.ownerUsername}/${channel.slug}`}
-                            {...createRoutePrefetchHandlers(
-                              channelRouteKey(channel.slug)
-                            )}
+                            href={channelHref}
+                            {...(isRemoteArenaProfile
+                              ? {}
+                              : createRoutePrefetchHandlers(
+                                  channelRouteKey(channel.slug)
+                                ))}
                             className="flex min-w-0 flex-1 flex-col justify-between p-5"
                           >
                             <div className="min-w-0 space-y-1.5">
@@ -641,107 +858,78 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                               )}
                             </div>
 
-                            {/* 4-slot preview strip */}
-                            <div className="mt-4 grid grid-cols-4 gap-2">
-                              {[0, 1, 2, 3].map((slot) => {
-                                const preview = channel.previewBlocks?.[slot];
-                                const thumbUrl = preview
-                                  ? toMediaUrl(
-                                      preview.thumbFilePath ||
-                                        preview.localFilePath
-                                    )
-                                  : null;
-
-                                return (
-                                  <div
-                                    key={slot}
-                                    className="flex aspect-square items-center justify-center overflow-hidden rounded-[2px] border border-arena-border bg-arena-surface"
-                                  >
-                                    {preview ? (
-                                      thumbUrl ? (
-                                        // eslint-disable-next-line @next/next/no-img-element
-                                        <img
-                                          src={thumbUrl}
-                                          alt={preview.title || preview.type}
-                                          loading="lazy"
-                                          decoding="async"
-                                          referrerPolicy="no-referrer"
-                                          className="h-full w-full object-cover"
-                                        />
-                                      ) : (
-                                        <span className="line-clamp-3 p-1.5 text-[10px] leading-tight text-arena-fg-muted">
-                                          {preview.title ||
-                                            preview.contentMd ||
-                                            preview.type}
-                                        </span>
+                            {/* 4-slot preview strip (local mirrored channels) */}
+                            {!isRemoteArenaProfile && (
+                              <div className="mt-4 grid grid-cols-4 gap-2">
+                                {[0, 1, 2, 3].map((slot) => {
+                                  const preview = channel.previewBlocks?.[slot];
+                                  const thumbUrl = preview
+                                    ? toMediaUrl(
+                                        preview.thumbFilePath ||
+                                          preview.localFilePath
                                       )
-                                    ) : (
-                                      <span
-                                        aria-hidden="true"
-                                        className="text-arena-fg-subtle opacity-30"
-                                      >
-                                        ·
-                                      </span>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
+                                    : null;
+
+                                  return (
+                                    <div
+                                      key={slot}
+                                      className="flex aspect-square items-center justify-center overflow-hidden rounded-[2px] border border-arena-border bg-arena-surface"
+                                    >
+                                      {preview ? (
+                                        thumbUrl ? (
+                                          // eslint-disable-next-line @next/next/no-img-element
+                                          <img
+                                            src={thumbUrl}
+                                            alt={preview.title || preview.type}
+                                            loading="lazy"
+                                            decoding="async"
+                                            referrerPolicy="no-referrer"
+                                            className="h-full w-full object-cover"
+                                          />
+                                        ) : (
+                                          <span className="line-clamp-3 p-1.5 text-[10px] leading-tight text-arena-fg-muted">
+                                            {preview.title ||
+                                              preview.contentMd ||
+                                              preview.type}
+                                          </span>
+                                        )
+                                      ) : (
+                                        <span
+                                          aria-hidden="true"
+                                          className="text-arena-fg-subtle opacity-30"
+                                        >
+                                          ·
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
                           </Link>
 
-                          {canRemoveMirror && (
-                            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-arena-border/70 px-5 py-2.5 text-[11px]">
-                              {confirming ? (
-                                <>
-                                  <span className="text-arena-fg-muted">
-                                    Local only · Are.na untouched
-                                  </span>
-                                  <div className="flex items-center gap-2">
-                                    <button
-                                      type="button"
-                                      disabled={busy}
-                                      onClick={() =>
-                                        void handleRemoveExternalMirror(channel)
-                                      }
-                                      className="cursor-pointer font-medium text-arena-private-fg hover:underline disabled:opacity-50"
-                                    >
-                                      {busy ? "Removing…" : "Confirm remove"}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={busy}
-                                      onClick={() =>
-                                        setConfirmRemoveMirrorId(null)
-                                      }
-                                      className="cursor-pointer text-arena-fg-muted hover:text-arena-fg"
-                                    >
-                                      Cancel
-                                    </button>
-                                  </div>
-                                </>
-                              ) : (
-                                <>
-                                  <span className="text-arena-fg-muted">
-                                    Read-only local mirror
-                                  </span>
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() =>
-                                      setConfirmRemoveMirrorId(channel.id)
-                                    }
-                                    className="inline-flex cursor-pointer items-center gap-1 text-arena-fg-muted transition-colors hover:text-arena-private-fg hover:underline disabled:opacity-50"
-                                  >
-                                    <Trash2
-                                      className="h-3 w-3"
-                                      aria-hidden="true"
-                                    />
-                                    <span>Remove local mirror</span>
-                                  </button>
-                                </>
-                              )}
+                          {isRemoteArenaProfile && (
+                            <div className="flex items-center justify-between gap-2 border-t border-arena-border/70 px-5 py-2.5 text-[11px]">
+                              <span className="text-arena-fg-muted">
+                                Remote Are.na channel
+                              </span>
+                              <button
+                                type="button"
+                                disabled={mirroring}
+                                onClick={() =>
+                                  void handleMirrorRemoteChannel(channel)
+                                }
+                                className="inline-flex cursor-pointer items-center gap-1 rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1 font-medium text-arena-fg transition-colors hover:border-arena-border-strong disabled:opacity-50"
+                              >
+                                <Download
+                                  className="h-3 w-3"
+                                  aria-hidden="true"
+                                />
+                                <span>{mirroring ? "Mirroring…" : "Mirror"}</span>
+                              </button>
                             </div>
                           )}
+
                         </div>
                       );
                     })}
@@ -788,9 +976,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                           key={block.id}
                           block={block}
                           priority={idx < 4}
-                          onOpen={(b) =>
-                            openBlockModal(b.id, blockIds, reload, b)
-                          }
+                          onOpen={handleOpenAuthoredBlock}
                           onConnectionsChanged={reload}
                         />
                       ))}
@@ -836,9 +1022,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                           key={block.id}
                           block={block}
                           priority={idx < 4}
-                          onOpen={(b) =>
-                            openBlockModal(b.id, collectedBlockIds, reload, b)
-                          }
+                          onOpen={handleOpenCollectedBlock}
                           onConnectionsChanged={reload}
                         />
                       ))}
@@ -868,11 +1052,114 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
         )}
       </main>
 
-      {newChannelOpen && (
-        <NewChannelModal
-          open={newChannelOpen}
-          onClose={() => setNewChannelOpen(false)}
-          onCreated={handleChannelCreated}
+      {isViewingOwnProfile && data && (
+        <EditToggleModal
+          open={editProfileOpen}
+          onClose={() => setEditProfileOpen(false)}
+          title="Edit Profile"
+          subtitle={`@${data.user.username}`}
+          icon={<Pencil className="h-3.5 w-3.5" />}
+          layer="workspace"
+          size="md"
+          error={editProfileError}
+          initialFocusRef={displayNameInputRef}
+          sections={[
+            {
+              id: "display-name",
+              label: "Display Name",
+              content: (
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="profile-edit-display-name"
+                    className="block text-xs font-medium text-arena-fg-secondary"
+                  >
+                    Name shown on channels &amp; blocks
+                  </label>
+                  <input
+                    ref={displayNameInputRef}
+                    id="profile-edit-display-name"
+                    type="text"
+                    value={displayNameDraft}
+                    onChange={(e) => setDisplayNameDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleSaveProfile();
+                      }
+                    }}
+                    className="w-full min-h-[38px] max-[520px]:min-h-[44px] rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2 text-sm text-arena-fg focus:border-arena-focus focus:outline-none"
+                  />
+                </div>
+              ),
+            },
+            {
+              id: "appearance",
+              label: "Appearance",
+              description: "Quickly switch between loc.al archival themes.",
+              content: (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {QUICK_THEME_MODES.map((mode) => {
+                      const active = themePreference === mode;
+                      const meta = ARENA_THEME_METADATA.find(
+                        (item) => item.id === mode
+                      );
+                      const swatchBg = String(COLORS[mode].background);
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => handleSelectQuickTheme(mode)}
+                          aria-pressed={active}
+                          className={cn(
+                            "flex min-h-[40px] max-[520px]:min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-[var(--arena-radius-1)] border px-2.5 py-2 text-xs font-medium transition-colors",
+                            active
+                              ? "border-arena-fg bg-arena-fg text-arena-bg"
+                              : "border-arena-border bg-arena-bg text-arena-fg-muted hover:border-arena-border-strong hover:text-arena-fg"
+                          )}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="h-2.5 w-2.5 shrink-0 rounded-full border border-current/30"
+                            style={{ backgroundColor: swatchBg }}
+                          />
+                          <span>{meta?.label ?? mode}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex justify-end">
+                    <Link
+                      href="/settings#general"
+                      onClick={() => setEditProfileOpen(false)}
+                      className="text-xs font-medium text-arena-fg-muted transition-colors hover:text-arena-fg hover:underline"
+                    >
+                      All Settings →
+                    </Link>
+                  </div>
+                </div>
+              ),
+            },
+          ]}
+          footer={
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditProfileOpen(false)}
+                className="inline-flex min-h-[34px] max-[520px]:min-h-[44px] max-[520px]:flex-1 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingProfile}
+                onClick={() => void handleSaveProfile()}
+                className="inline-flex min-h-[34px] max-[520px]:min-h-[44px] max-[520px]:flex-1 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:opacity-60"
+              >
+                {savingProfile ? "Saving…" : "Save changes"}
+              </button>
+            </div>
+          }
         />
       )}
     </div>

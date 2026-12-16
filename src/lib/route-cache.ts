@@ -1,14 +1,58 @@
 /**
  * Client-side Stale-While-Revalidate (SWR) route cache with bounded LRU eviction,
- * single-flight request deduplication, prefix invalidation, and pointer-intent prefetch.
+ * single-flight request deduplication, epoch-guarded prefix invalidation,
+ * error non-caching, AbortSignal support, and pointer-intent prefetch.
  *
  * Mirrors the 0ms instant-render architecture of `src/lib/block-cache.ts` for page routes.
  */
+
+export { normalizeUsernameParam, safeDecodeParam } from "@/lib/url-utils";
 
 export const ROUTE_CACHE_MAX_ENTRIES = 64;
 export const ROUTE_CACHE_DEFAULT_STALE_MS = 30_000;
 export const ROUTE_CACHE_DEFAULT_MAX_AGE_MS = 300_000;
 export const ROUTE_PREFETCH_DEBOUNCE_MS = 80;
+
+export class RouteFetchError extends Error {
+  readonly status: number;
+  readonly dbUnavailable: boolean;
+  readonly retryAfterSeconds?: number;
+  readonly canInspectOnBridge?: boolean;
+
+  constructor(
+    message: string,
+    options: {
+      status: number;
+      dbUnavailable?: boolean;
+      retryAfterSeconds?: number;
+      canInspectOnBridge?: boolean;
+    }
+  ) {
+    super(message);
+    this.name = "RouteFetchError";
+    this.status = options.status;
+    this.dbUnavailable = Boolean(options.dbUnavailable);
+    this.retryAfterSeconds = options.retryAfterSeconds;
+    this.canInspectOnBridge = options.canInspectOnBridge;
+  }
+}
+
+/**
+ * Safely parses JSON from a Fetch Response without throwing on empty or malformed bodies.
+ */
+export async function safeReadJson<T = Record<string, unknown>>(
+  res: Response
+): Promise<Partial<T>> {
+  try {
+    const parsed: unknown = await res.json();
+    if (parsed && typeof parsed === "object") {
+      return parsed as Partial<T>;
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
 
 export interface RouteCacheEntry<T> {
   data: T;
@@ -18,6 +62,11 @@ export interface RouteCacheEntry<T> {
 export interface RouteCacheReadOptions {
   maxAgeMs?: number;
   now?: number;
+  /**
+   * Defaults to `false` so render-time cache reads remain pure and never mutate
+   * LRU Map ordering during React render. Pass `true` inside effects / SWR.
+   */
+  touch?: boolean;
 }
 
 export interface FetchRouteSWROptions<T> {
@@ -25,6 +74,8 @@ export interface FetchRouteSWROptions<T> {
   maxAgeMs?: number;
   force?: boolean;
   now?: number;
+  signal?: AbortSignal;
+  shouldCache?: (data: T) => boolean;
   onUpdate?: (data: T) => void;
 }
 
@@ -40,6 +91,15 @@ interface InternalEntry {
 const routeCache = new Map<string, InternalEntry>();
 const inflightRequests = new Map<string, Promise<unknown>>();
 let maxCacheEntries = ROUTE_CACHE_MAX_ENTRIES;
+let invalidationEpoch = 0;
+
+export function defaultShouldCache(data: unknown): boolean {
+  if (data === null || data === undefined) return false;
+  if (typeof data === "object" && ("error" in data || "dbUnavailable" in data)) {
+    return false;
+  }
+  return true;
+}
 
 /**
  * Allows tests to inspect or configure the bounded LRU cap.
@@ -63,6 +123,10 @@ export function getRouteCacheSize(): number {
   return routeCache.size;
 }
 
+export function getRouteCacheEpoch(): number {
+  return invalidationEpoch;
+}
+
 function touchEntry(key: string, entry: InternalEntry): void {
   routeCache.delete(key);
   routeCache.set(key, entry);
@@ -70,7 +134,8 @@ function touchEntry(key: string, entry: InternalEntry): void {
 
 /**
  * Synchronously reads a cached route payload if present and within `maxAgeMs`.
- * Promotes the entry to most-recently-used on hit.
+ * By default (`touch: false`), reads are pure and do not mutate LRU Map order
+ * during React render; pass `{ touch: true }` from effects / SWR to promote LRU.
  */
 export function getCachedRoute<T>(
   key: string,
@@ -83,11 +148,15 @@ export function getCachedRoute<T>(
   const now = options?.now ?? Date.now();
   const maxAgeMs = options?.maxAgeMs ?? ROUTE_CACHE_DEFAULT_MAX_AGE_MS;
   if (now - entry.fetchedAt > maxAgeMs) {
-    routeCache.delete(key);
+    if (options?.touch) {
+      routeCache.delete(key);
+    }
     return null;
   }
 
-  touchEntry(key, entry);
+  if (options?.touch) {
+    touchEntry(key, entry);
+  }
   return {
     data: entry.data as T,
     fetchedAt: entry.fetchedAt,
@@ -118,7 +187,10 @@ export function setCachedRoute<T>(
 function runSingleFlight<T>(
   key: string,
   fetcher: () => Promise<T>,
-  options?: { force?: boolean }
+  options?: {
+    force?: boolean;
+    shouldCache?: (data: T) => boolean;
+  }
 ): Promise<T> {
   if (!options?.force) {
     const existing = inflightRequests.get(key);
@@ -127,10 +199,15 @@ function runSingleFlight<T>(
     }
   }
 
+  const startEpoch = invalidationEpoch;
+  const shouldCache = options?.shouldCache ?? defaultShouldCache;
+
   const promise = Promise.resolve()
     .then(() => fetcher())
     .then((data) => {
-      setCachedRoute(key, data);
+      if (invalidationEpoch === startEpoch && shouldCache(data)) {
+        setCachedRoute(key, data);
+      }
       return data;
     })
     .finally(() => {
@@ -148,7 +225,8 @@ function runSingleFlight<T>(
  * - Fresh hit (age <= staleMs, !force): returns cached data immediately with 0 network calls.
  * - Stale hit (staleMs < age <= maxAgeMs, !force): returns cached data immediately AND
  *   revalidates in the background, invoking `onUpdate(fresh)` once fresh data arrives.
- * - Miss / expired / force: awaits a single-flight network fetch and caches the result.
+ * - Miss / expired / force: awaits a single-flight network fetch and caches the result
+ *   only if no invalidation occurred mid-flight and `shouldCache(data)` returns `true`.
  */
 export async function fetchRouteSWR<T>(
   key: string,
@@ -159,15 +237,20 @@ export async function fetchRouteSWR<T>(
   const maxAgeMs = options?.maxAgeMs ?? ROUTE_CACHE_DEFAULT_MAX_AGE_MS;
   const now = options?.now ?? Date.now();
   const force = options?.force === true;
+  const signal = options?.signal;
+  const shouldCache = options?.shouldCache ?? defaultShouldCache;
 
   if (!force) {
-    const cached = getCachedRoute<T>(key, { maxAgeMs, now });
+    const cached = getCachedRoute<T>(key, { maxAgeMs, now, touch: true });
     if (cached) {
       const age = now - cached.fetchedAt;
-      if (age > staleMs) {
-        void runSingleFlight(key, fetcher)
+      if (age > staleMs && !signal?.aborted) {
+        const bgStartEpoch = invalidationEpoch;
+        void runSingleFlight(key, fetcher, { shouldCache })
           .then((fresh) => {
-            options?.onUpdate?.(fresh);
+            if (!signal?.aborted && invalidationEpoch === bgStartEpoch) {
+              options?.onUpdate?.(fresh);
+            }
           })
           .catch(() => {
             // Keep stale cached view intact on background refresh error
@@ -177,7 +260,7 @@ export async function fetchRouteSWR<T>(
     }
   }
 
-  return runSingleFlight(key, fetcher, { force });
+  return runSingleFlight(key, fetcher, { force, shouldCache });
 }
 
 /**
@@ -187,24 +270,30 @@ export async function fetchRouteSWR<T>(
 export function prefetchRoute<T>(
   key: string,
   fetcher: () => Promise<T>,
-  options?: { staleMs?: number; maxAgeMs?: number }
+  options?: { staleMs?: number; maxAgeMs?: number; shouldCache?: (data: T) => boolean }
 ): Promise<T | null> {
   if (!key) return Promise.resolve(null);
   const staleMs = options?.staleMs ?? ROUTE_CACHE_DEFAULT_STALE_MS;
   const maxAgeMs = options?.maxAgeMs ?? ROUTE_CACHE_DEFAULT_MAX_AGE_MS;
-  const cached = getCachedRoute<T>(key, { maxAgeMs });
+  const cached = getCachedRoute<T>(key, { maxAgeMs, touch: true });
   if (cached && Date.now() - cached.fetchedAt <= staleMs) {
     return Promise.resolve(cached.data);
   }
-  return runSingleFlight(key, fetcher).catch(() => null);
+  return runSingleFlight(key, fetcher, { shouldCache: options?.shouldCache }).catch(
+    () => null
+  );
 }
 
 /**
- * Invalidates all cached entries matching `prefix` (or clears the entire cache when omitted).
+ * Invalidates all cached entries matching `prefix` (or clears the entire cache when omitted)
+ * and advances the monotonic `invalidationEpoch` so any in-flight fetches started prior to
+ * invalidation cannot write stale pre-mutation data back into the cache.
  */
 export function invalidateRouteCache(prefix?: string): void {
+  invalidationEpoch += 1;
   if (!prefix) {
     routeCache.clear();
+    inflightRequests.clear();
     return;
   }
   for (const key of Array.from(routeCache.keys())) {
@@ -212,23 +301,58 @@ export function invalidateRouteCache(prefix?: string): void {
       routeCache.delete(key);
     }
   }
+  for (const key of Array.from(inflightRequests.keys())) {
+    if (key.startsWith(prefix)) {
+      inflightRequests.delete(key);
+    }
+  }
 }
 
 /**
  * Shared JSON fetcher for route-cache SWR & hover prefetching.
+ * Throws `RouteFetchError` on any non-2xx response so errors are never cached.
  */
-export async function fetchJsonRoute<T>(url: string): Promise<T> {
-  const res = await fetch(url, { cache: "no-store" });
-  const payload = (await res.json().catch(() => null)) as
-    | (T & { error?: string })
-    | null;
-  if (!res.ok || !payload) {
-    throw new Error(
-      (payload && typeof payload.error === "string" && payload.error) ||
-        `Request failed (${res.status})`
+export async function fetchJsonRoute<T>(
+  url: string,
+  options?: { signal?: AbortSignal }
+): Promise<T> {
+  const res = await fetch(url, {
+    cache: "no-store",
+    signal: options?.signal,
+  });
+  const body = await safeReadJson<
+    T & {
+      error?: string;
+      dbUnavailable?: boolean;
+      retryAfterSeconds?: number;
+      canInspectOnBridge?: boolean;
+    }
+  >(res);
+
+  if (!res.ok) {
+    const retryHeader = res.headers.get("retry-after");
+    const headerRetrySec =
+      retryHeader && /^\d+$/.test(retryHeader.trim())
+        ? Number(retryHeader.trim())
+        : undefined;
+    const retryAfterSeconds =
+      typeof body.retryAfterSeconds === "number"
+        ? body.retryAfterSeconds
+        : headerRetrySec;
+
+    throw new RouteFetchError(
+      (typeof body.error === "string" && body.error) ||
+        `Request failed (${res.status})`,
+      {
+        status: res.status,
+        dbUnavailable: res.status === 503 || Boolean(body.dbUnavailable),
+        retryAfterSeconds,
+        canInspectOnBridge: Boolean(body.canInspectOnBridge),
+      }
     );
   }
-  return payload as T;
+
+  return body as T;
 }
 
 const pendingPrefetchTimers = new Map<string, ReturnType<typeof setTimeout>>();

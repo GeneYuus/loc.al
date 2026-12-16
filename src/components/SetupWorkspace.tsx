@@ -801,10 +801,10 @@ export function SetupWorkspace() {
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <Link
-                          href="/bridge?tab=sync"
+                          href="/settings#autopilot"
                           className="rounded-[3px] border border-arena-fg bg-arena-fg px-3 py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90"
                         >
-                          Open Are.na Hub
+                          Sync Settings
                         </Link>
                         <button
                           type="button"

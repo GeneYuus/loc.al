@@ -317,7 +317,7 @@ export function ChannelTableView({
                       )}
                       {block.type === "Channel" && block.linkedChannel ? (
                         <Link
-                          href={`/${block.linkedChannel.ownerUsername}/${block.linkedChannel.slug}`}
+                          href={`/${encodeURIComponent(block.linkedChannel.ownerUsername)}/${encodeURIComponent(block.linkedChannel.slug)}`}
                           className="truncate font-medium text-arena-fg hover:underline"
                         >
                           {getDisplayTitle(block)}

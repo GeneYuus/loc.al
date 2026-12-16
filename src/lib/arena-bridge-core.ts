@@ -613,14 +613,20 @@ async function inspectLocalVaultTarget(params: {
   };
 
   const matchChannel = async (
-    slugOrId: string | number
+    slugOrId: string | number,
+    ownerSlug?: string | null
   ): Promise<BridgeInspectResponse | null> => {
+    const normalizedSlug =
+      typeof slugOrId === "string" ? slugOrId.trim().toLowerCase() : null;
     const condition =
       typeof slugOrId === "number"
         ? eq(channels.arenaChannelId, slugOrId)
-        : or(eq(channels.arenaSlug, slugOrId), eq(channels.slug, slugOrId));
+        : or(
+            sql`lower(${channels.arenaSlug}) = ${normalizedSlug}`,
+            sql`lower(${channels.slug}) = ${normalizedSlug}`
+          );
 
-    const [chRow] = await db
+    const chRows = await db
       .select({
         channel: channels,
         ownerUsername: users.username,
@@ -630,14 +636,24 @@ async function inspectLocalVaultTarget(params: {
       .from(channels)
       .innerJoin(users, eq(channels.ownerId, users.id))
       .where(condition)
-      .limit(1);
+      .limit(10);
 
-    if (
-      !chRow ||
-      typeof chRow.channel.arenaChannelId !== "number" ||
-      !chRow.channel.lastSyncedAt ||
-      !canSeeChannel(chRow.channel)
-    ) {
+    const visibleMatches = chRows.filter(
+      (row) =>
+        typeof row.channel.arenaChannelId === "number" &&
+        Boolean(row.channel.lastSyncedAt) &&
+        canSeeChannel(row.channel)
+    );
+
+    const normalizedOwner = ownerSlug?.trim().toLowerCase() || null;
+    const chRow =
+      (normalizedOwner
+        ? visibleMatches.find(
+            (row) => row.ownerUsername.toLowerCase() === normalizedOwner
+          )
+        : undefined) ?? visibleMatches[0];
+
+    if (!chRow || typeof chRow.channel.arenaChannelId !== "number" || !chRow.channel.lastSyncedAt) {
       return null;
     }
 
@@ -709,7 +725,7 @@ async function inspectLocalVaultTarget(params: {
     return matchBlock(parsed.blockId);
   }
   if (parsed.kind === "channel") {
-    return matchChannel(parsed.slug);
+    return matchChannel(parsed.slug, parsed.ownerSlug);
   }
   if (parsed.kind === "numeric") {
     return (await matchBlock(parsed.id)) ?? (await matchChannel(parsed.id));
@@ -758,7 +774,9 @@ export async function inspectArenaTarget(
 
   const client =
     options?.clientOverride ??
-    (await createArenaV3ClientForUser(options?.actorUserId ?? null));
+    (await createArenaV3ClientForUser(options?.actorUserId ?? null, {
+      mode: "interactive",
+    }));
   const writeEnabled = client.writeEnabled;
 
   if (parsed.kind === "block") {

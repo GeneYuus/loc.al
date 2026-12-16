@@ -7,6 +7,7 @@ import {
   apiErrorResponse,
   ensureDbAndOwner,
   isValidUuid,
+  parseJsonBody,
 } from "@/lib/api-helpers";
 import {
   canEditOwnedResource,
@@ -95,8 +96,9 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     if (isDemoModeEnabled()) {
-      const json = await request.json();
-      const parsed = createCommentSchema.safeParse(json);
+      const body = await parseJsonBody(request);
+      if (!body.ok) return body.response;
+      const parsed = createCommentSchema.safeParse(body.data);
       if (!parsed.success) {
         return NextResponse.json(
           {
@@ -119,8 +121,9 @@ export async function POST(request: NextRequest) {
     }
     const owner = writeAuth.actor;
 
-    const json = await request.json();
-    const parsed = createCommentSchema.safeParse(json);
+    const body = await parseJsonBody(request);
+    if (!body.ok) return body.response;
+    const parsed = createCommentSchema.safeParse(body.data);
 
     if (!parsed.success) {
       return NextResponse.json(

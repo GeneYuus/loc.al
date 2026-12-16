@@ -1,14 +1,8 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import {
-  HardDrive,
-  RefreshCw,
-  Rss,
-  Save,
-  SlidersHorizontal,
-  Trash2,
-} from "lucide-react";
+import { HardDrive, RefreshCw, Rss, Trash2 } from "lucide-react";
+import { safeReadJson } from "@/lib/route-cache";
 import type { DiscoveryCacheStatsResponse } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -50,7 +44,6 @@ export function DiscoveryCacheSettingsPanel({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // Editable draft overrides (null means fall back to loaded stats)
   const [halfLifeDraft, setHalfLifeDraft] = useState<number | null>(null);
   const [maxGbDraft, setMaxGbDraft] = useState<string | null>(null);
   const [minifluxEnabledDraft, setMinifluxEnabledDraft] = useState<
@@ -74,16 +67,16 @@ export function DiscoveryCacheSettingsPanel({
 
     fetch("/api/discovery/cache", { cache: "no-store" })
       .then(async (res) => {
-        const data = (await res.json()) as DiscoveryCacheStatsResponse & {
-          error?: string;
-        };
+        const data = await safeReadJson<
+          DiscoveryCacheStatsResponse & { error?: string }
+        >(res);
         if (cancelled) return;
-        if (!res.ok) {
+        if (!res.ok || typeof data.usedBytes !== "number") {
           setError(data.error ?? "Unable to load Discovery cache stats.");
           return;
         }
         setError(null);
-        setStats(data);
+        setStats(data as DiscoveryCacheStatsResponse);
       })
       .catch(() => {
         if (!cancelled) {
@@ -139,14 +132,14 @@ export function DiscoveryCacheSettingsPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const data = (await res.json()) as DiscoveryCacheStatsResponse & {
-        error?: string;
-      };
-      if (!res.ok) {
+      const data = await safeReadJson<
+        DiscoveryCacheStatsResponse & { error?: string }
+      >(res);
+      if (!res.ok || typeof data.usedBytes !== "number") {
         setError(data.error ?? "Unable to save Discovery settings.");
         return;
       }
-      setStats(data);
+      setStats(data as DiscoveryCacheStatsResponse);
       setHalfLifeDraft(null);
       setMaxGbDraft(null);
       setMinifluxEnabledDraft(null);
@@ -171,7 +164,7 @@ export function DiscoveryCacheSettingsPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "run_gc" }),
       });
-      const data = (await res.json()) as {
+      const data = await safeReadJson<{
         gcResult?: {
           evictedItems: number;
           deletedFiles: number;
@@ -180,15 +173,15 @@ export function DiscoveryCacheSettingsPanel({
         };
         stats?: DiscoveryCacheStatsResponse;
         error?: string;
-      };
+      }>(res);
       if (!res.ok) {
-        setError(data.error ?? "LRU garbage collection failed.");
+        setError(data?.error ?? "LRU garbage collection failed.");
         return;
       }
-      if (data.stats) setStats(data.stats);
-      if (data.gcResult?.triggered) {
+      if (data?.stats) setStats(data.stats);
+      if (data?.gcResult?.triggered) {
         setNotice(
-          `Evicted ${data.gcResult.evictedItems} ephemeral items and freed ${formatBytes(data.gcResult.reclaimedBytes)}. Permanent vault untouched.`
+          `Evicted ${data.gcResult.evictedItems} ephemeral items and freed ${formatBytes(data.gcResult.reclaimedBytes)}.`
         );
       } else {
         setNotice(
@@ -212,7 +205,7 @@ export function DiscoveryCacheSettingsPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "sync_miniflux" }),
       });
-      const data = (await res.json()) as {
+      const data = await safeReadJson<{
         result?: {
           fetched: number;
           cached: number;
@@ -220,13 +213,13 @@ export function DiscoveryCacheSettingsPanel({
         };
         stats?: DiscoveryCacheStatsResponse;
         error?: string;
-      };
+      }>(res);
       if (!res.ok) {
-        setError(data.error ?? "Miniflux sync failed.");
+        setError(data?.error ?? "Miniflux sync failed.");
         return;
       }
-      if (data.stats) setStats(data.stats);
-      if (data.result && !data.result.skipped) {
+      if (data?.stats) setStats(data.stats);
+      if (data?.result && !data.result.skipped) {
         setNotice(
           `Synced ${data.result.cached} Miniflux RSS ${data.result.cached === 1 ? "entry" : "entries"} into ephemeral Discovery cache.`
         );
@@ -248,19 +241,18 @@ export function DiscoveryCacheSettingsPanel({
       const res = await fetch("/api/discovery/cache/clear", {
         method: "POST",
       });
-      const data = (await res.json()) as {
+      const data = await safeReadJson<{
         clearedRows?: number;
         clearedBytes?: number;
-        notice?: string;
         error?: string;
-      };
+      }>(res);
       if (!res.ok) {
-        setError(data.error ?? "Unable to clear ephemeral Discovery cache.");
+        setError(data?.error ?? "Unable to clear ephemeral Discovery cache.");
         return;
       }
       setConfirmClearOpen(false);
       setNotice(
-        `Cleared ${data.clearedRows ?? 0} ephemeral items (${formatBytes(data.clearedBytes ?? 0)}). Permanent vault blocks and /data/media/sha256/ were not touched.`
+        `Cleared ${data?.clearedRows ?? 0} ephemeral items (${formatBytes(data?.clearedBytes ?? 0)}). Permanent vault files were untouched.`
       );
       setReloadTick((t) => t + 1);
     } catch {
@@ -272,59 +264,30 @@ export function DiscoveryCacheSettingsPanel({
 
   const pct = Math.min(100, Math.max(0, stats?.percentUsed ?? 0));
 
-  return (
-    <section
-      id="discovery-cache"
-      className={cn(
-        "space-y-6",
-        embedded
-          ? "border-t border-arena-border pt-8"
-          : "rounded-[3px] border border-arena-border bg-arena-surface p-5 sm:p-6"
-      )}
-    >
-      <div className="flex flex-col justify-between gap-3 border-b border-arena-surface pb-4 sm:flex-row sm:items-end">
-        <div className="flex items-center gap-2">
-          <SlidersHorizontal className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
-          <h2 className="text-sm font-medium text-arena-fg">
-            Discovery Cache
-          </h2>
-        </div>
-
+  const body = (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="arena-settings-heading">Discovery Cache &amp; RSS</h2>
         <button
           type="button"
           onClick={() => setReloadTick((t) => t + 1)}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 self-start rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg hover:border-arena-border-strong sm:self-auto"
+          className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-arena-fg-muted hover:text-arena-fg"
         >
           <RefreshCw
             className={cn("h-3.5 w-3.5", loading && "animate-spin")}
             aria-hidden="true"
           />
-          <span>Refresh Stats</span>
+          <span>Refresh</span>
         </button>
       </div>
 
-      {notice && (
-        <div className="rounded-[3px] border border-arena-open-border bg-arena-open-bg px-4 py-2.5 text-xs text-arena-open-fg">
-          {notice}
-        </div>
-      )}
-
-      {error && (
-        <div
-          role="alert"
-          className="rounded-[3px] border border-arena-private-border bg-arena-private-bg px-4 py-2.5 text-xs text-arena-private-fg"
-        >
-          {error}
-        </div>
-      )}
-
-      {/* Disk Usage Meter */}
-      <div className="space-y-3 rounded-[3px] border border-arena-border bg-arena-bg p-4">
+      {/* Ephemeral Disk Meter */}
+      <div className="space-y-2">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <div className="flex items-center gap-2 text-xs font-medium text-arena-fg">
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-arena-fg">
             <HardDrive className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
-            <span>Ephemeral Cache Disk Usage</span>
-          </div>
+            <span>Ephemeral Cache</span>
+          </span>
           <span className="arena-mono-axis text-xs text-arena-fg">
             {formatBytes(stats?.usedBytes ?? 0)} /{" "}
             {formatBytes(stats?.maxBytes ?? 10 * 1024 * 1024 * 1024)} (
@@ -332,7 +295,7 @@ export function DiscoveryCacheSettingsPanel({
           </span>
         </div>
 
-        <div className="relative h-2 w-full overflow-hidden rounded-[2px] border border-arena-border bg-arena-surface">
+        <div className="relative h-1.5 w-full overflow-hidden bg-arena-surface">
           <div
             className={cn(
               "h-full transition-all",
@@ -344,7 +307,6 @@ export function DiscoveryCacheSettingsPanel({
             )}
             style={{ width: `${pct}%` }}
           />
-          {/* 95% Auto-GC Hysteresis Trigger Tick */}
           <div
             title="95% LRU Auto-GC trigger"
             className="pointer-events-none absolute inset-y-0 left-[95%] w-px bg-arena-private-fg"
@@ -354,45 +316,42 @@ export function DiscoveryCacheSettingsPanel({
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-arena-fg-muted">
           <div className="flex flex-wrap items-center gap-3">
             <span>
-              Total cached:{" "}
+              Total:{" "}
               <span className="arena-mono-axis text-arena-fg">
                 {stats?.itemCount ?? 0}
               </span>
             </span>
             <span>
-              Are.na cache:{" "}
+              Are.na:{" "}
               <span className="arena-mono-axis text-arena-fg">
                 {stats?.countsBySource.arena_view_cache ?? 0}
               </span>
             </span>
             <span>
-              Miniflux RSS:{" "}
+              Miniflux:{" "}
               <span className="arena-mono-axis text-arena-fg">
                 {stats?.countsBySource.miniflux_rss ?? 0}
               </span>
             </span>
             <span>
-              Local folder:{" "}
+              Local:{" "}
               <span className="arena-mono-axis text-arena-fg">
                 {stats?.countsBySource.local_folder ?? 0}
               </span>
             </span>
           </div>
-          <span className="arena-mono-axis">
-            GC trigger: 95% → target: 85%
-          </span>
+          <span className="arena-mono-axis">GC 95% → 85%</span>
         </div>
       </div>
 
-      {/* Tuning & Miniflux Settings Form */}
+      {/* Tuning & Miniflux Form */}
       <form onSubmit={handleSaveSettings} className="space-y-5">
-        <div className="grid gap-4 md:grid-cols-2">
-          {/* Recency Half-Life Slider */}
-          <div className="space-y-2 rounded-[3px] border border-arena-border bg-arena-bg p-4">
-            <div className="flex items-center justify-between gap-2">
+        <div className="grid gap-5 sm:grid-cols-2">
+          <div className="space-y-2">
+            <div className="flex items-baseline justify-between gap-2 border-b border-arena-gray-2 pb-1.5">
               <label
                 htmlFor="discovery-half-life"
-                className="text-xs font-medium text-arena-fg"
+                className="text-xs text-arena-fg-muted"
               >
                 Recency Half-Life
               </label>
@@ -411,47 +370,41 @@ export function DiscoveryCacheSettingsPanel({
               className="w-full accent-current"
             />
             <div className="flex justify-between text-[10px] text-arena-fg-subtle">
-              <span>3d (freshness first)</span>
-              <span>14d (balanced)</span>
-              <span>90d (deep archive)</span>
+              <span>3d fresh</span>
+              <span>14d balanced</span>
+              <span>90d archive</span>
             </div>
           </div>
 
-          {/* Ephemeral Disk Cap */}
-          <div className="space-y-2 rounded-[3px] border border-arena-border bg-arena-bg p-4">
+          <div className="space-y-2">
             <label
               htmlFor="discovery-cache-cap"
-              className="block text-xs font-medium text-arena-fg"
+              className="arena-settings-label"
             >
               Ephemeral Cache Cap (GB)
             </label>
-            <div className="flex items-center gap-2">
-              <input
-                id="discovery-cache-cap"
-                type="number"
-                min={1}
-                max={500}
-                step={1}
-                value={effectiveMaxGb}
-                onChange={(e) => setMaxGbDraft(e.target.value)}
-                className="w-28 rounded-[3px] border border-arena-border bg-arena-surface px-3 py-1.5 text-xs text-arena-fg focus:border-arena-focus focus:bg-arena-bg focus:outline-none"
-              />
-              <span className="text-xs text-arena-fg-muted">
-                GB max · <span className="arena-mono-axis">discovery-cache/</span>
-              </span>
-            </div>
+            <input
+              id="discovery-cache-cap"
+              type="number"
+              min={1}
+              max={500}
+              step={1}
+              value={effectiveMaxGb}
+              onChange={(e) => setMaxGbDraft(e.target.value)}
+              className="arena-settings-input arena-mono-axis"
+            />
           </div>
         </div>
 
-        {/* Optional Miniflux RSS Integration */}
-        <div className="space-y-4 rounded-[3px] border border-arena-border bg-arena-bg p-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        {/* Miniflux RSS */}
+        <div className="space-y-4 border-t border-arena-border pt-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-medium text-arena-fg">
               <Rss className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
               <span>Miniflux RSS</span>
             </div>
 
-            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-arena-fg">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-arena-fg">
               <input
                 type="checkbox"
                 checked={effectiveMinifluxEnabled}
@@ -462,30 +415,30 @@ export function DiscoveryCacheSettingsPanel({
             </label>
           </div>
 
-          <div className="grid gap-3 md:grid-cols-2">
-            <div className="space-y-1">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-2">
               <label
                 htmlFor="miniflux-url-override"
-                className="block text-[11px] font-medium text-arena-fg-secondary"
+                className="arena-settings-label"
               >
-                Miniflux Base URL (optional Settings override)
+                Miniflux Base URL (optional)
               </label>
               <input
                 id="miniflux-url-override"
                 type="url"
                 value={effectiveMinifluxUrl}
                 onChange={(e) => setMinifluxUrlDraft(e.target.value)}
-                placeholder="http://miniflux:8080 (defaults to MINIFLUX_URL env)"
-                className="w-full rounded-[3px] border border-arena-border bg-arena-surface px-3 py-1.5 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:bg-arena-bg focus:outline-none"
+                placeholder="http://miniflux:8080"
+                className="arena-settings-input"
               />
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-2">
               <label
                 htmlFor="miniflux-api-key"
-                className="block text-[11px] font-medium text-arena-fg-secondary"
+                className="arena-settings-label"
               >
-                Miniflux API Key (encrypted at rest; optional override)
+                Miniflux API Key (encrypted)
               </label>
               <input
                 id="miniflux-api-key"
@@ -498,10 +451,10 @@ export function DiscoveryCacheSettingsPanel({
                 }}
                 placeholder={
                   stats?.minifluxHasUserApiKey
-                    ? "•••••••• (stored encrypted — enter new key to replace)"
-                    : "Leave blank to use server MINIFLUX_API_KEY env"
+                    ? "•••••••• (stored encrypted)"
+                    : "Leave blank for MINIFLUX_API_KEY env"
                 }
-                className="w-full rounded-[3px] border border-arena-border bg-arena-surface px-3 py-1.5 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:bg-arena-bg focus:outline-none"
+                className="arena-settings-input"
               />
             </div>
           </div>
@@ -509,12 +462,12 @@ export function DiscoveryCacheSettingsPanel({
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-arena-fg-muted">
             <div className="flex flex-wrap items-center gap-3">
               <span>
-                Config source:{" "}
+                Source:{" "}
                 <span className="arena-mono-axis text-arena-fg">
                   {stats?.minifluxHasUserApiKey || stats?.minifluxCustomUrl
-                    ? "Settings override"
+                    ? "Settings"
                     : stats?.minifluxHasEnvApiKey
-                      ? "Server env (MINIFLUX_URL)"
+                      ? "Server env"
                       : "Not configured"}
                 </span>
               </span>
@@ -532,7 +485,7 @@ export function DiscoveryCacheSettingsPanel({
                     onChange={(e) => setClearStoredKey(e.target.checked)}
                     className="h-3 w-3 accent-current"
                   />
-                  <span>Clear stored key override</span>
+                  <span>Clear stored key</span>
                 </label>
               )}
             </div>
@@ -545,7 +498,7 @@ export function DiscoveryCacheSettingsPanel({
                 !stats?.minifluxConfigured
               }
               onClick={() => void handleSyncMiniflux()}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-border bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg hover:border-arena-border-strong disabled:cursor-not-allowed disabled:opacity-45"
+              className="arena-settings-btn border border-arena-border bg-arena-bg text-arena-fg hover:border-arena-border-strong"
             >
               <RefreshCw
                 className={cn(
@@ -554,53 +507,55 @@ export function DiscoveryCacheSettingsPanel({
                 )}
                 aria-hidden="true"
               />
-              <span>
-                {syncingMiniflux ? "Syncing RSS..." : "Sync Miniflux Now"}
-              </span>
+              <span>{syncingMiniflux ? "Syncing…" : "Sync Miniflux"}</span>
             </button>
           </div>
         </div>
 
-        {/* Save + Maintenance Bar */}
+        {notice && <p className="text-xs text-arena-open-fg">{notice}</p>}
+        {error && (
+          <p role="alert" className="text-xs text-arena-private-fg">
+            {error}
+          </p>
+        )}
+
+        {/* Maintenance & Save */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={runningGc}
               onClick={() => void handleRunGc()}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg hover:border-arena-border-strong disabled:opacity-50"
+              className="arena-settings-btn border border-arena-border bg-arena-bg text-arena-fg hover:border-arena-border-strong"
             >
-              <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{runningGc ? "Running GC..." : "Run LRU GC Now"}</span>
+              <span>{runningGc ? "Running GC…" : "Run LRU GC"}</span>
             </button>
 
             {!confirmClearOpen ? (
               <button
                 type="button"
                 onClick={() => setConfirmClearOpen(true)}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-private-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-private-fg hover:bg-arena-private-bg"
+                className="arena-settings-btn border border-arena-private-border bg-arena-bg text-arena-private-fg hover:bg-arena-private-bg"
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Clear Ephemeral Cache</span>
               </button>
             ) : (
-              <div className="inline-flex items-center gap-1.5 rounded-[3px] border border-arena-private-border bg-arena-private-bg px-2.5 py-1 text-xs">
-                <span className="text-arena-private-fg">
-                  Purge ephemeral cache only?
-                </span>
+              <div className="inline-flex items-center gap-2 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-3 py-1.5 text-xs">
+                <span className="text-arena-private-fg">Purge cache?</span>
                 <button
                   type="button"
                   disabled={clearingCache}
                   onClick={() => void handleClearCache()}
-                  className="cursor-pointer rounded-[2px] border border-arena-private-border bg-arena-bg px-2 py-0.5 font-medium text-arena-private-fg disabled:opacity-50"
+                  className="cursor-pointer font-medium text-arena-private-fg hover:underline disabled:opacity-50"
                 >
-                  {clearingCache ? "Clearing..." : "Confirm"}
+                  {clearingCache ? "Clearing…" : "Confirm"}
                 </button>
                 <button
                   type="button"
                   disabled={clearingCache}
                   onClick={() => setConfirmClearOpen(false)}
-                  className="cursor-pointer px-1.5 py-0.5 text-arena-fg-muted hover:text-arena-fg"
+                  className="cursor-pointer text-arena-fg-muted hover:text-arena-fg"
                 >
                   Cancel
                 </button>
@@ -611,13 +566,22 @@ export function DiscoveryCacheSettingsPanel({
           <button
             type="submit"
             disabled={saving}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-1.5 text-xs font-medium text-arena-bg disabled:opacity-50"
+            className="arena-settings-btn border border-arena-fg bg-arena-fg text-arena-bg"
           >
-            <Save className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{saving ? "Saving..." : "Save Discovery Settings"}</span>
+            {saving ? "Saving…" : "Save"}
           </button>
         </div>
       </form>
+    </div>
+  );
+
+  if (embedded) {
+    return body;
+  }
+
+  return (
+    <section id="discovery-cache" className="arena-settings-section">
+      {body}
     </section>
   );
 }
