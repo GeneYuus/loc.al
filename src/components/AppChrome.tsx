@@ -11,6 +11,7 @@ import React, {
 } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/components/AuthProvider";
+import { SyncToastProvider } from "@/components/SyncToastProvider";
 import { TopBar, type TopBarShortcutsHandle } from "@/components/TopBar";
 import { useGlobalShortcuts } from "@/hooks/use-global-shortcuts";
 import type { ChannelSummary } from "@/lib/types";
@@ -236,6 +237,7 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
         }
       />
       {children}
+      <SyncToastProvider />
     </AppChromeContext.Provider>
   );
 }

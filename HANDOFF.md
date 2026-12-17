@@ -859,5 +859,68 @@
 - **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
 - **Unresolved Items**: None.
 
+---
+
+## 27. Pass 42 Update — Immediate Are.na Write-Through Sync & Subtle Sync Confirmation Toast
+
+### Files Created / Modified / Deleted
+- **Created**:
+  - `src/lib/sync-toast.ts`: Client-only pub/sub event bus (`emitArenaSyncToast`, `subscribeArenaSyncToast`, `resetArenaSyncToastBus`) ignoring empty payloads and deduplicating rapid identical sync toasts within `400ms`.
+  - `src/components/SyncToastProvider.tsx`: Whisper-subtle `.arena-liquid-glass-pill` toast mounted once in `AppChrome.tsx` at `z-[76]` (`role="status" aria-live="polite"`, desktop bottom-right / mobile top-center above dock clearance, max 2 stacked pills, `2.6s` auto-dismiss / `4.2s` for errors, `prefers-reduced-motion` safe GPU `opacity`/`y` transitions, and `"Saved locally"` gated strictly to authenticated Are.na `write`-scoped users).
+  - `src/lib/pass42.test.ts`: 4 `node:test` suites verifying owned channel `bidirectional` defaults/upgrades (preserving `"none"` opt-outs and external `"pull_mirror"`), PAT/OAuth channel upgrades on `write` scope, immediate 8s interactive write-through helpers + fallback across connect/disconnect/bridge/block/channel routes and worker `preSyncedConnections`, deduplicated toast event bus, and `SyncToastProvider` mounting + caller wiring.
+- **Modified**:
+  - `src/lib/types.ts`: Added shared `ArenaSyncFeedback` interface (`status`, `action`, `channelTitle?`, `reason?`).
+  - `src/lib/sync-engine.ts`: Added `INTERACTIVE_WRITE_THROUGH_TIMEOUT_MS = 8_000`, `resolveOwnedChannelBridgeSyncMode`, and `upgradeOwnedPullMirrorChannelsToBidirectional`; updated `runUserPullSync` to default newly pulled owned channels to `"bidirectional"` and upgrade existing owned `"pull_mirror"` channels when `write` scope is active (preserving `"none"` opt-outs and external `"pull_mirror"` channels); added interactive write-through helpers (`writeThroughConnectToArena`, `writeThroughBridgeConnectToArena`, `writeThroughDisconnectFromArena`, `writeThroughCreateBlockToArena`, `writeThroughUpdateBlockToArena`, `writeThroughUpdateChannelToArena`).
+  - `src/app/api/auth/arena/pat/route.ts` & `src/app/api/auth/arena/callback/route.ts`: Automatically upgrade existing owned `pull_mirror` Are.na channels to `bidirectional` when saving a verified `write`-scoped token.
+  - `src/app/api/connections/route.ts`: Wired immediate write-through connect (`POST`) and disconnect (`DELETE`, calling `client.connections.delete` with idempotent 404 handling) gated to owned channels, returning `arenaSync` feedback.
+  - `src/app/api/bridge/connect/route.ts`, `src/lib/queue.ts`, & `src/worker/index.ts`: Wired immediate remote connection creation on owned bidirectional channels during `POST /api/bridge/connect`, forwarding `preSyncedConnections` to `bridge-block` so the worker marks those connections `"synced"` without redundant pushes.
+  - `src/app/api/blocks/route.ts`, `src/app/api/blocks/[id]/route.ts`, & `src/app/api/channels/[slug]/route.ts`: Wired immediate interactive write-through for text/link/channel block creation and block/channel metadata edits (with clean background queue fallback for file uploads, unmirrored channels, or transient errors) and returned structured `arenaSync` feedback.
+  - `src/components/AppChrome.tsx`: Mounted `<SyncToastProvider />` once in the root chrome shell.
+  - `src/components/ConnectPopover.tsx`, `src/components/BridgeConnectPopover.tsx`, `src/components/AddBlockCard.tsx`, `src/components/AddBlockModal.tsx`, `src/components/BlockLightbox.tsx`, `src/components/ChannelHeader.tsx`, & `src/components/ChannelWorkspace.tsx`: Wired `emitArenaSyncToast(data.arenaSync)` across all own-content mutation handlers.
+- **Deleted**:
+  - `public/assets/aistudio/pass_42_immediate_arena_sync_and_tiny_sync_toast_bf28e29b.md`: Cleaned up prompt attachment to preserve Pass 29's zero-leaked-prompt invariant.
+
+### Exact Verification Outputs (Pass 42)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **271 pass, 0 fail** across 39 files in `10.19s` (all 267 prior tests + 4 new tests in `src/lib/pass42.test.ts`).
+- **ESLint (`lint_applet` / `npm run lint` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
+- **Unresolved Items**: None.
+
+---
+
+## 28. Pass 43 Update — Fast, Reliable Channel Media Uploads (Toast Progress Bar, AVIF/HEIC Fix & Minimal Are.na Hover Actions)
+
+### Commit Message
+`feat(media): concurrent uploads with toast progress, avif/heic fix and minimal hover overlay`
+
+### Files Created / Modified / Deleted
+- **Created**:
+  - `src/lib/upload-queue.ts`: Client-safe upload utilities exporting `CLIENT_MAX_UPLOAD_BYTES` (`50 MB`), `DEFAULT_UPLOAD_CONCURRENCY` (`3`), `ACCEPTED_UPLOAD_FILE_TYPES`, `validateUploadFile()`, `parseApiJsonSafe()` (gracefully handles non-JSON reverse-proxy `413`/`502`/`504` responses), `runBoundedQueue()` (bounded concurrency with per-item fault isolation), and `computeUploadProgress()` (with immediate `8%` initial floor clamped to `0–100`).
+  - `src/components/UploadProgressToast.tsx`: Non-blocking floating `.arena-liquid-glass-pill` toast at `z-[77]` (`pointer-events-none` outer wrapper, mobile dock clearance `bottom-[calc(4.75rem+env(safe-area-inset-bottom))]`, `role="status"`, `aria-live="polite"`, crisp 1-line status + dismiss trigger + `h-[2px]` smooth hairline progress bar).
+  - `src/components/BlockCardActionMenu.tsx`: Compact `.arena-liquid-glass-menu` top-right overflow dropdown (`Open source`, `Pin block`/`Unpin block`, `Disconnect`) with outside-click and `Escape` dismissal, keeping `BlockCard.tsx` 100% pure canvas.
+  - `src/lib/pass43.test.ts`: 4 `node:test` suites verifying ISO BMFF brand classification (AVIF, HEIC/HEIF, M4A, MOV, MP4) + WebM/WAV/OGG/FLAC magic bytes + `MAX_UPLOAD_MB` resolution, EXIF orientation-6 JPEG dimension swap + WebP thumbnail generation, bounded queue concurrency cap of `3` + partial failure isolation + progress clamping + file validation + non-JSON `413` parsing, and source invariants across `POST /api/blocks`, `ChannelWorkspace.tsx`, `UploadProgressToast.tsx`, `BlockCard.tsx`, and `BlockCardActionMenu.tsx`.
+- **Modified**:
+  - `src/lib/storage.ts`: Expanded `AllowedMimeType` (`image/avif`, `image/heic`, `video/webm`, `video/quicktime`, `audio/mp4`, `audio/wav`, `audio/ogg`, `audio/flac`), exported `detectIsoBmffType()`, `resolveMaxUploadBytes()`, and `MAX_UPLOAD_BYTES`, added WebM/WAV/OGG/FLAC magic-byte detection, and optimized `storeMediaBuffer()` to a single Sharp instance with EXIF orientation `5–8` dimension swapping and `webp({ quality: 80, effort: 3 })` thumbnailing.
+  - `src/app/api/blocks/route.ts`: Added pre-buffer empty-file (`400`) and `MAX_UPLOAD_BYTES` (`413`) upload guards, and called `invalidateMediaAuthCache()` on both `localFilePath` and `thumbFilePath` after persistence.
+  - `src/app/api/media/[...key]/route.ts`: Added `MIME_BY_EXT` entries for `.avif`, `.heic`, `.webm`, `.mov`, `.m4a`, `.wav`, `.ogg`, and `.flac`.
+  - `src/components/ChannelWorkspace.tsx`: Added `dragDepthRef` (`0 ↔ 1` entry/leave tracking with zero `setIsFileDragging(true)` in `handleCanvasDragOver`) plus `window` `drop`/`dragend`/`blur` cleanup, unified concurrent file uploads with immediate `UploadProgressToast` feedback, deduplicated `handleBlockAdded`, coalesced route-cache invalidation + Pass 42 `emitArenaSyncToast` once per batch, delegated `AddBlockCard` uploads via `onUploadFiles`, and passed `connectedAt={conn.connectedAt}` to `BlockCard`.
+  - `src/components/AddBlockCard.tsx`: Added `onUploadFiles` delegation to `ChannelWorkspace` (eliminating duplicate serial loops and stuck-veil `stopPropagation` drag-over conflicts), upgraded fallback uploads to `runBoundedQueue` + `parseApiJsonSafe` + `validateUploadFile`, and expanded `<input type="file" accept="...">`.
+  - `src/components/AddBlockModal.tsx`: Upgraded multi-file submission to `validateUploadFile`, `runBoundedQueue(..., 3, ...)`, and `parseApiJsonSafe`, removing succeeded files from `queuedFiles` on partial failure so only failed files remain ready to retry, and expanded `<input type="file" accept="...">`.
+  - `src/components/BlockCard.tsx` & `src/app/globals.css`: Replaced boxed top hover action strip with full-tile dark gradient scrim (`inset-0 z-20`), borderless top-left `GripVertical` (only when `draggable`), borderless top-right `MoreHorizontal` overflow trigger, bottom-center borderless `Connect →` + `Added by {author}` + relative timestamp (`connectedAt || block.createdAt`), and added `.arena-liquid-glass-menu` utility with reduced-motion/transparency fallbacks.
+  - `src/lib/pass37.test.ts`: Updated `BlockCard` hover overlay regex to `pointer-events-none absolute inset-0 z-20`.
+  - `.env.example`: Documented optional `MAX_UPLOAD_MB="50"`.
+- **Deleted**:
+  - `public/assets/aistudio/pass_43_fast_reliable_channel_media_uploads_d8157bbe.md`: Cleaned up prompt attachment to preserve Pass 29's zero-leaked-prompt invariant.
+
+### Exact Verification Outputs (Pass 43)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **275 pass, 0 fail** across 40 files (all 271 prior tests + 4 new tests in `src/lib/pass43.test.ts`).
+- **ESLint (`lint_applet` / `npm run lint` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
+- **Unresolved Items**: None.
+
+
+
 
 

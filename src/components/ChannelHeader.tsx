@@ -17,8 +17,10 @@ import {
   type EditToggleModalSection,
 } from "@/components/EditToggleModal";
 import { MarkdownProse } from "@/components/MarkdownProse";
+import { emitArenaSyncToast } from "@/lib/sync-toast";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
+  ArenaSyncFeedback,
   BridgeSyncMode,
   ChannelDetail,
   ChannelSortMode,
@@ -125,12 +127,14 @@ export function ChannelHeader({
       );
       const payload = (await response.json()) as {
         channel?: ChannelSummary;
+        arenaSync?: ArenaSyncFeedback;
         error?: string;
       };
       if (!response.ok || !payload.channel) {
         setError(payload.error ?? "Failed to update channel.");
         return;
       }
+      emitArenaSyncToast(payload.arenaSync);
       onChannelUpdated(payload.channel);
       setModalOpen(false);
     } catch {

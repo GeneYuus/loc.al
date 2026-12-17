@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { RefreshCw, Upload, X } from "lucide-react";
+import { RefreshCw, Upload } from "lucide-react";
 import { AddBlockCard } from "@/components/AddBlockCard";
 import { useChromeChannelContext } from "@/components/AppChrome";
 import { useAuth } from "@/components/AuthProvider";
@@ -16,6 +16,10 @@ import {
   useInfiniteScrollBatch,
 } from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
+import {
+  UploadProgressToast,
+  type UploadToastState,
+} from "@/components/UploadProgressToast";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import { subscribeBlockCreatedEvent } from "@/lib/create-flow";
 import {
@@ -32,7 +36,9 @@ import {
   RouteFetchError,
   setCachedRoute,
 } from "@/lib/route-cache";
+import { emitArenaSyncToast } from "@/lib/sync-toast";
 import type {
+  ArenaSyncFeedback,
   BlockSummary,
   ChannelDetail,
   ChannelSortMode,
@@ -40,6 +46,16 @@ import type {
   ChannelViewMode,
   ConnectionWithBlock,
 } from "@/lib/types";
+import {
+  DEFAULT_UPLOAD_CONCURRENCY,
+  parseApiJsonSafe,
+  runBoundedQueue,
+  validateUploadFile,
+} from "@/lib/upload-queue";
+
+function hasDraggedFiles(dt: DataTransfer | null | undefined): boolean {
+  return Boolean(dt && Array.from(dt.types).includes("Files"));
+}
 
 export interface ChannelWorkspaceProps {
   username: string;
@@ -102,10 +118,11 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
   const [error, setError] = useState<string | null>(null);
   const [dbUnavailable, setDbUnavailable] = useState(false);
 
-  // Drag-and-drop file upload overlay
+  // Drag-and-drop file upload overlay + non-blocking progress toast
   const [isFileDragging, setIsFileDragging] = useState(false);
-  const [uploadingFiles, setUploadingFiles] = useState(false);
-  const [uploadFeedback, setUploadFeedback] = useState<string | null>(null);
+  const dragDepthRef = useRef(0);
+  const [uploadToast, setUploadToast] = useState<UploadToastState | null>(null);
+  const uploadToastTimerRef = useRef<number | null>(null);
 
   // Drag-to-reorder block state (active when sortMode === 'manual')
   const [draggedConnectionId, setDraggedConnectionId] = useState<string | null>(
@@ -311,22 +328,37 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     }
   };
 
-  const handleBlockAdded = (conn: ConnectionWithBlock) => {
-    invalidateRouteCache("/api/channels");
-    invalidateRouteCache("/api/feed");
-    invalidateRouteCache("/api/blocks");
-    invalidateRouteCache("/api/users");
-    setChannel((prev) => {
-      if (!prev) return prev;
-      const next = {
-        ...prev,
-        blockCount: prev.blockCount + 1,
-        connections: [conn, ...prev.connections],
-      };
-      setCachedRoute(channelRouteKey(slug), { channel: next });
-      return next;
-    });
-  };
+  const handleBlockAdded = useCallback(
+    (
+      conn: ConnectionWithBlock,
+      options?: { skipCacheInvalidation?: boolean }
+    ) => {
+      if (!options?.skipCacheInvalidation) {
+        invalidateRouteCache("/api/channels");
+        invalidateRouteCache("/api/feed");
+        invalidateRouteCache("/api/blocks");
+        invalidateRouteCache("/api/users");
+      }
+      setChannel((prev) => {
+        if (!prev) return prev;
+        if (
+          prev.connections.some(
+            (existing) => existing.connectionId === conn.connectionId
+          )
+        ) {
+          return prev;
+        }
+        const next = {
+          ...prev,
+          blockCount: prev.blockCount + 1,
+          connections: [conn, ...prev.connections],
+        };
+        setCachedRoute(channelRouteKey(slug), { channel: next });
+        return next;
+      });
+    },
+    [slug]
+  );
 
   const isOwnChannel = channel?.isOwnChannel !== false;
   const connectionsRef = useRef<ConnectionWithBlock[]>(connections);
@@ -360,6 +392,10 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
         return;
       }
       if (res.ok) {
+        const payload = (await res.json().catch(() => ({}))) as {
+          arenaSync?: ArenaSyncFeedback;
+        };
+        emitArenaSyncToast(payload.arenaSync);
         invalidateRouteCache("/api/channels");
         invalidateRouteCache("/api/feed");
         invalidateRouteCache("/api/users");
@@ -559,81 +595,242 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     [handleReorderDrop, isOwnChannel, sortMode]
   );
 
-  // Full-channel drag-and-drop file upload handlers
-  const handleCanvasDragOver = (e: React.DragEvent) => {
-    if (!isOwnChannel) return;
-    if (e.dataTransfer.types.includes("Files")) {
-      e.preventDefault();
+  const dismissUploadToast = useCallback(() => {
+    if (uploadToastTimerRef.current !== null) {
+      window.clearTimeout(uploadToastTimerRef.current);
+      uploadToastTimerRef.current = null;
+    }
+    setUploadToast(null);
+  }, []);
+
+  // Guarantee the full-screen drop veil never gets stuck on drop/dragend/blur
+  useEffect(() => {
+    const resetDragState = () => {
+      dragDepthRef.current = 0;
+      setIsFileDragging(false);
+    };
+    window.addEventListener("drop", resetDragState);
+    window.addEventListener("dragend", resetDragState);
+    window.addEventListener("blur", resetDragState);
+    return () => {
+      window.removeEventListener("drop", resetDragState);
+      window.removeEventListener("dragend", resetDragState);
+      window.removeEventListener("blur", resetDragState);
+      if (uploadToastTimerRef.current !== null) {
+        window.clearTimeout(uploadToastTimerRef.current);
+        uploadToastTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleUploadFiles = useCallback(
+    async (files: FileList | File[]) => {
+      dragDepthRef.current = 0;
+      setIsFileDragging(false);
+
+      const currentChannel = channelRef.current;
+      const droppedFiles = Array.from(files);
+      if (!isOwnChannel || droppedFiles.length === 0 || !currentChannel) {
+        return;
+      }
+
+      if (!authenticated) {
+        promptSignIn("upload files to this channel");
+        return;
+      }
+
+      if (uploadToastTimerRef.current !== null) {
+        window.clearTimeout(uploadToastTimerRef.current);
+        uploadToastTimerRef.current = null;
+      }
+
+      const total = droppedFiles.length;
+      setUploadToast({
+        active: true,
+        total,
+        completed: 0,
+        failed: 0,
+        currentFileName: droppedFiles[0]?.name ?? null,
+        errorMessage: null,
+      });
+
+      let completedCount = 0;
+      let failedCount = 0;
+      let firstError: string | null = null;
+      let lastArenaSync: ArenaSyncFeedback | null = null;
+      let authRequired = false;
+
+      await runBoundedQueue(
+        droppedFiles,
+        DEFAULT_UPLOAD_CONCURRENCY,
+        async (file) => {
+          const validationError = validateUploadFile(file);
+          if (validationError) {
+            failedCount += 1;
+            if (!firstError) firstError = validationError;
+            setUploadToast((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    failed: failedCount,
+                    currentFileName: file.name,
+                    errorMessage: firstError,
+                  }
+                : prev
+            );
+            return;
+          }
+
+          const formData = new FormData();
+          formData.append("file", file);
+          formData.append("channelId", currentChannel.id);
+
+          try {
+            const res = await fetch("/api/blocks", {
+              method: "POST",
+              body: formData,
+            });
+            if (res.status === 401) {
+              authRequired = true;
+              failedCount += 1;
+              return;
+            }
+            const parsed = await parseApiJsonSafe<{
+              connection?: ConnectionWithBlock;
+              arenaSync?: ArenaSyncFeedback;
+              error?: string;
+            }>(res);
+            if (parsed.ok && parsed.data?.connection) {
+              completedCount += 1;
+              if (parsed.data.arenaSync) {
+                lastArenaSync = parsed.data.arenaSync;
+              }
+              handleBlockAdded(parsed.data.connection, {
+                skipCacheInvalidation: true,
+              });
+              setUploadToast((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      completed: completedCount,
+                      currentFileName: file.name,
+                    }
+                  : prev
+              );
+            } else {
+              failedCount += 1;
+              if (!firstError) {
+                firstError =
+                  parsed.error ?? `Failed to upload ${file.name}.`;
+              }
+              setUploadToast((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      failed: failedCount,
+                      currentFileName: file.name,
+                      errorMessage: firstError,
+                    }
+                  : prev
+              );
+            }
+          } catch {
+            failedCount += 1;
+            if (!firstError) {
+              firstError = `Network error uploading ${file.name}.`;
+            }
+            setUploadToast((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    failed: failedCount,
+                    currentFileName: file.name,
+                    errorMessage: firstError,
+                  }
+                : prev
+            );
+          }
+        }
+      );
+
+      if (authRequired) {
+        setUploadToast(null);
+        promptSignIn("upload files to this channel");
+        return;
+      }
+
+      if (completedCount > 0) {
+        invalidateRouteCache("/api/channels");
+        invalidateRouteCache("/api/feed");
+        invalidateRouteCache("/api/blocks");
+        invalidateRouteCache("/api/users");
+        emitArenaSyncToast(lastArenaSync);
+      }
+
+      setUploadToast({
+        active: false,
+        total,
+        completed: completedCount,
+        failed: failedCount,
+        currentFileName: null,
+        errorMessage: firstError,
+      });
+
+      if (failedCount === 0 && completedCount > 0) {
+        uploadToastTimerRef.current = window.setTimeout(() => {
+          uploadToastTimerRef.current = null;
+          setUploadToast(null);
+        }, 2200);
+      }
+    },
+    [authenticated, handleBlockAdded, isOwnChannel, promptSignIn]
+  );
+
+  // Full-channel drag-and-drop file upload handlers (zero 60Hz setState in dragover)
+  const handleCanvasDragEnter = (e: React.DragEvent) => {
+    if (!isOwnChannel || !hasDraggedFiles(e.dataTransfer)) return;
+    dragDepthRef.current += 1;
+    if (dragDepthRef.current === 1) {
       setIsFileDragging(true);
     }
   };
 
+  const handleCanvasDragOver = (e: React.DragEvent) => {
+    if (!isOwnChannel || !hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  };
+
   const handleCanvasDragLeave = (e: React.DragEvent) => {
-    if (e.currentTarget === e.target) {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
       setIsFileDragging(false);
     }
   };
 
-  const handleCanvasDrop = async (e: React.DragEvent) => {
-    if (!isOwnChannel || !e.dataTransfer.files || e.dataTransfer.files.length === 0 || !channel) {
-      setIsFileDragging(false);
+  const handleCanvasDrop = (e: React.DragEvent) => {
+    dragDepthRef.current = 0;
+    setIsFileDragging(false);
+    if (
+      !isOwnChannel ||
+      !e.dataTransfer.files ||
+      e.dataTransfer.files.length === 0 ||
+      !channel
+    ) {
       return;
     }
     e.preventDefault();
-    setIsFileDragging(false);
-    if (!authenticated) {
-      promptSignIn("upload files to this channel");
-      return;
-    }
-    setUploadingFiles(true);
-    setUploadFeedback(null);
-
-    const droppedFiles = Array.from(e.dataTransfer.files);
-    let uploadedCount = 0;
-    let lastErr: string | null = null;
-
-    for (const file of droppedFiles) {
-      const formData = new FormData();
-      formData.append("file", file);
-      formData.append("channelId", channel.id);
-
-      try {
-        const res = await fetch("/api/blocks", {
-          method: "POST",
-          body: formData,
-        });
-        const data = (await res.json()) as {
-          connection?: ConnectionWithBlock;
-          error?: string;
-        };
-        if (res.ok && data.connection) {
-          handleBlockAdded(data.connection);
-          uploadedCount++;
-        } else {
-          lastErr = data.error ?? `Failed to upload ${file.name}`;
-        }
-      } catch {
-        lastErr = `Network error uploading ${file.name}`;
-      }
-    }
-
-    setUploadingFiles(false);
-    if (lastErr) {
-      setUploadFeedback(lastErr);
-    } else if (uploadedCount > 0) {
-      setUploadFeedback(
-        `Added ${uploadedCount} ${uploadedCount === 1 ? "file" : "files"} to channel.`
-      );
-      window.setTimeout(() => setUploadFeedback(null), 2600);
-    }
+    void handleUploadFiles(e.dataTransfer.files);
   };
 
   return (
     <div
       className="relative min-h-screen bg-arena-bg text-arena-fg"
+      onDragEnter={handleCanvasDragEnter}
       onDragOver={handleCanvasDragOver}
       onDragLeave={handleCanvasDragLeave}
-      onDrop={(e) => void handleCanvasDrop(e)}
+      onDrop={handleCanvasDrop}
     >
       {/* Drag-and-drop Upload Veil */}
       {isFileDragging && (
@@ -644,11 +841,13 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
               Drop files to upload to {channel?.title ?? "this channel"}
             </p>
             <p className="text-xs text-arena-fg-muted">
-              PNG, JPEG, WebP, GIF, SVG, PDF, MP4, MP3, TXT, Markdown
+              PNG, JPEG, WebP, GIF, AVIF, HEIC, SVG, PDF, MP4, WebM, MOV, MP3, M4A, WAV, OGG, FLAC, TXT, Markdown
             </p>
           </div>
         </div>
       )}
+
+      <UploadProgressToast state={uploadToast} onDismiss={dismissUploadToast} />
 
       <main className="arena-page-shell max-[520px]:pb-[86px]">
         {loading ? (
@@ -700,29 +899,6 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
               }}
             />
 
-            {(uploadingFiles || uploadFeedback) && (
-              <div
-                role="status"
-                className="mt-5 flex items-center justify-between rounded-[3px] border border-arena-border bg-arena-surface px-4 py-2.5 text-xs text-arena-fg-secondary"
-              >
-                <span>
-                  {uploadingFiles
-                    ? "Uploading files to /data/media..."
-                    : uploadFeedback}
-                </span>
-                {uploadFeedback && (
-                  <button
-                    type="button"
-                    onClick={() => setUploadFeedback(null)}
-                    aria-label="Dismiss notification"
-                    className="cursor-pointer text-arena-fg-muted hover:text-arena-fg"
-                  >
-                    <X className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-            )}
-
             {/* VIEW 1: GRID */}
             {viewMode === "grid" && (
               <section className="pt-8" aria-label="Channel block grid">
@@ -731,6 +907,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
                     <AddBlockCard
                       channelId={channel.id}
                       onBlockAdded={handleBlockAdded}
+                      onUploadFiles={(files) => void handleUploadFiles(files)}
                     />
                   )}
 
@@ -739,6 +916,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
                       key={conn.connectionId}
                       connectionId={conn.connectionId}
                       block={conn.block}
+                      connectedAt={conn.connectedAt}
                       priority={idx < 4}
                       isPinned={conn.isPinned}
                       draggable={isOwnChannel && sortMode === "manual"}

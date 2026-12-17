@@ -33,10 +33,12 @@ import {
   getDemoChannelDetail,
   listDemoBlocks,
 } from "@/lib/demo-store";
+import { invalidateMediaAuthCache } from "@/lib/media-access";
 import { scheduleDebouncedUserPush } from "@/lib/queue";
 import { SsrfBlockedError, scrapeUrl } from "@/lib/scraper";
 import { BLOCK_SUMMARY_COLUMNS } from "@/lib/serializers";
-import { storeMediaBuffer } from "@/lib/storage";
+import { MAX_UPLOAD_BYTES, storeMediaBuffer } from "@/lib/storage";
+import { writeThroughCreateBlockToArena } from "@/lib/sync-engine";
 import type {
   BlockSummary,
   BlockType,
@@ -327,6 +329,12 @@ export async function POST(request: NextRequest) {
             { status: 400 }
           );
         }
+        if (fileEntry.size === 0) {
+          return NextResponse.json(
+            { error: "Cannot upload an empty file." },
+            { status: 400 }
+          );
+        }
         if (fileEntry.size > DEMO_MAX_UPLOAD_BYTES) {
           return NextResponse.json(
             {
@@ -506,19 +514,29 @@ export async function POST(request: NextRequest) {
     let targetChannelId: string | null = null;
     const targetChannelSyncRef: {
       current: {
+        id: string;
         ownerId: string;
+        title: string;
         bridgeSyncMode: "none" | "pull_mirror" | "bidirectional";
+        arenaChannelId: number | null;
       } | null;
     } = { current: null };
     let linkedChannel: LinkedChannelSummary | null = null;
+    let linkedArenaChannelId: number | null = null;
+    let uploadedMediaPaths: {
+      localFilePath: string;
+      thumbFilePath: string | null;
+    } | null = null;
 
     const validateTargetChannel = async (channelId: string) => {
       const [targetCh] = await db
         .select({
           id: channels.id,
           ownerId: channels.ownerId,
+          title: channels.title,
           visibility: channels.visibility,
           bridgeSyncMode: channels.bridgeSyncMode,
+          arenaChannelId: channels.arenaChannelId,
         })
         .from(channels)
         .where(eq(channels.id, channelId))
@@ -544,8 +562,11 @@ export async function POST(request: NextRequest) {
         );
       }
       targetChannelSyncRef.current = {
+        id: targetCh.id,
         ownerId: targetCh.ownerId,
+        title: targetCh.title,
         bridgeSyncMode: targetCh.bridgeSyncMode,
+        arenaChannelId: targetCh.arenaChannelId,
       };
       return null;
     };
@@ -559,6 +580,27 @@ export async function POST(request: NextRequest) {
           NextResponse.json(
             { error: "Missing uploaded file field." },
             { status: 400 }
+          ),
+          auth.corsHeaders
+        );
+      }
+
+      if (fileEntry.size === 0) {
+        return applyCorsHeaders(
+          NextResponse.json(
+            { error: "Cannot upload an empty file." },
+            { status: 400 }
+          ),
+          auth.corsHeaders
+        );
+      }
+
+      if (fileEntry.size > MAX_UPLOAD_BYTES) {
+        const maxMb = Math.max(1, Math.round(MAX_UPLOAD_BYTES / (1024 * 1024)));
+        return applyCorsHeaders(
+          NextResponse.json(
+            { error: `File exceeds the ${maxMb} MB upload limit.` },
+            { status: 413 }
           ),
           auth.corsHeaders
         );
@@ -640,6 +682,10 @@ export async function POST(request: NextRequest) {
         .returning();
 
       createdBlock = inserted;
+      uploadedMediaPaths = {
+        localFilePath: stored.localFilePath,
+        thumbFilePath: stored.thumbFilePath,
+      };
     } else {
       const bodyResult = await parseJsonBody(request);
       if (!bodyResult.ok) {
@@ -740,6 +786,7 @@ export async function POST(request: NextRequest) {
             slug: channels.slug,
             title: channels.title,
             visibility: channels.visibility,
+            arenaChannelId: channels.arenaChannelId,
             ownerUsername: users.username,
             blockCount: sql<number>`coalesce((select count(*)::int from connections c where c.channel_id = ${channels.id}), 0)`,
           })
@@ -758,6 +805,7 @@ export async function POST(request: NextRequest) {
           );
         }
 
+        linkedArenaChannelId = target.arenaChannelId ?? null;
         linkedChannel = {
           id: target.id,
           slug: target.slug,
@@ -789,7 +837,7 @@ export async function POST(request: NextRequest) {
       const isBidirectionalTarget =
         targetSyncInfo?.bridgeSyncMode === "bidirectional";
       const position = await computeNextTopPosition(targetChannelId);
-      const [conn] = await db
+      let [conn] = await db
         .insert(connections)
         .values({
           channelId: targetChannelId,
@@ -810,7 +858,49 @@ export async function POST(request: NextRequest) {
         if (markedBlock) {
           createdBlock = markedBlock;
         }
-        if (targetSyncInfo) {
+      }
+
+      let arenaSync;
+      if (targetSyncInfo && targetSyncInfo.ownerId === owner.id) {
+        const writeThrough = await writeThroughCreateBlockToArena({
+          userId: owner.id,
+          block: {
+            id: createdBlock.id,
+            type: createdBlock.type,
+            title: createdBlock.title,
+            descriptionMd: createdBlock.descriptionMd,
+            contentMd: createdBlock.contentMd,
+            sourceUrl: createdBlock.sourceUrl,
+            localFilePath: createdBlock.localFilePath,
+            linkedChannelId: createdBlock.linkedChannelId,
+            arenaSnapshotJson: createdBlock.arenaSnapshotJson,
+          },
+          connectionId: conn.id,
+          channel: {
+            id: targetSyncInfo.id,
+            title: targetSyncInfo.title,
+            bridgeSyncMode: targetSyncInfo.bridgeSyncMode,
+            arenaChannelId: targetSyncInfo.arenaChannelId,
+          },
+          linkedArenaChannelId,
+        });
+        arenaSync = writeThrough.feedback;
+
+        if (writeThrough.synced) {
+          createdBlock = {
+            ...createdBlock,
+            syncState: "synced",
+            arenaBlockId: writeThrough.arenaBlockId ?? createdBlock.arenaBlockId,
+            arenaSourceUrl:
+              writeThrough.arenaSourceUrl ?? createdBlock.arenaSourceUrl,
+          };
+          conn = {
+            ...conn,
+            syncState: "synced",
+            arenaConnectionId:
+              writeThrough.arenaConnectionId ?? conn.arenaConnectionId,
+          };
+        } else if (writeThrough.needsQueue) {
           void scheduleDebouncedUserPush(targetSyncInfo.ownerId);
         }
       }
@@ -819,6 +909,13 @@ export async function POST(request: NextRequest) {
         .update(channels)
         .set({ updatedAt: new Date() })
         .where(eq(channels.id, targetChannelId));
+
+      if (uploadedMediaPaths) {
+        invalidateMediaAuthCache(uploadedMediaPaths.localFilePath);
+        if (uploadedMediaPaths.thumbFilePath) {
+          invalidateMediaAuthCache(uploadedMediaPaths.thumbFilePath);
+        }
+      }
 
       const blockSummary: BlockSummary = {
         id: createdBlock.id,
@@ -841,6 +938,8 @@ export async function POST(request: NextRequest) {
         height: createdBlock.height,
         linkedChannelId: createdBlock.linkedChannelId,
         linkedChannel,
+        arenaBlockId: createdBlock.arenaBlockId,
+        arenaSourceUrl: createdBlock.arenaSourceUrl,
         syncState: createdBlock.syncState,
         localVerifiedSha256: createdBlock.localVerifiedSha256,
         onlinePrunedAt: createdBlock.onlinePrunedAt
@@ -870,11 +969,22 @@ export async function POST(request: NextRequest) {
 
       return applyCorsHeaders(
         NextResponse.json(
-          { block: blockSummary, connection: createdConnection },
+          {
+            block: blockSummary,
+            connection: createdConnection,
+            ...(arenaSync ? { arenaSync } : {}),
+          },
           { status: 201 }
         ),
         auth.corsHeaders
       );
+    }
+
+    if (uploadedMediaPaths) {
+      invalidateMediaAuthCache(uploadedMediaPaths.localFilePath);
+      if (uploadedMediaPaths.thumbFilePath) {
+        invalidateMediaAuthCache(uploadedMediaPaths.thumbFilePath);
+      }
     }
 
     const blockSummary: BlockSummary = {

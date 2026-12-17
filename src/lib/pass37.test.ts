@@ -162,6 +162,6 @@ describe("Pass 37 — Unified Are.na Margins, 3-Tier Visual Spacing, 4-Slot Mobi
     assert.match(bridgePop, /\[data-connect-trigger\]/);
     assert.match(channelHeader, /data-connect-trigger="true"/);
     assert.match(blockCard, /data-connect-trigger="true"/);
-    assert.match(blockCard, /pointer-events-none absolute inset-x-0 top-0 z-20/);
+    assert.match(blockCard, /pointer-events-none absolute inset-0 z-20/);
   });
 });

@@ -6,8 +6,13 @@ import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
 import { useKeyboardListNavigation } from "@/hooks/use-keyboard-list-navigation";
+import { emitArenaSyncToast } from "@/lib/sync-toast";
 import type { ChannelVisibility } from "@/lib/tokens";
-import type { BridgeJobStatus, ChannelSummary } from "@/lib/types";
+import type {
+  ArenaSyncFeedback,
+  BridgeJobStatus,
+  ChannelSummary,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
@@ -204,12 +209,14 @@ export function BridgeConnectPopover({
       }
       const data = (await res.json()) as {
         job?: BridgeJobStatus;
+        arenaSync?: ArenaSyncFeedback;
         error?: string;
       };
       if (!res.ok || !data.job) {
         setError(data.error ?? "Unable to queue mirroring job.");
         return;
       }
+      emitArenaSyncToast(data.arenaSync);
       onJobQueued?.(data.job);
       onClose();
     } catch {

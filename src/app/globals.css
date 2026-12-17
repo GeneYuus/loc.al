@@ -865,6 +865,21 @@
     transform: translateZ(0);
   }
 
+  /* Pure-CSS Passive Liquid Glass compact action menu dropdown */
+  .arena-liquid-glass-menu {
+    background-color: var(--arena-glass-bg);
+    background-image: var(--arena-glass-sheen);
+    border: 1px solid var(--arena-glass-border);
+    box-shadow: var(--arena-glass-shadow-subtle);
+    backdrop-filter: var(--arena-glass-popover-filter);
+    -webkit-backdrop-filter: var(--arena-glass-popover-filter);
+    isolation: isolate;
+    contain: paint style;
+    will-change: transform, opacity;
+    backface-visibility: hidden;
+    transform: translateZ(0);
+  }
+
   /* Flush Pure-CSS Passive Liquid Glass Chrome Bar — sticky desktop header (0 sheen, 0 top rim, popover-safe) */
   .arena-liquid-glass-bar {
     background-color: var(--arena-glass-bar-bg);
@@ -920,7 +935,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .arena-edit-modal-sheet,
-  .arena-liquid-glass-subtle {
+  .arena-liquid-glass-subtle,
+  .arena-liquid-glass-menu {
     will-change: auto;
   }
 }
@@ -928,6 +944,7 @@
 @media (prefers-reduced-transparency: reduce) {
   .arena-liquid-glass,
   .arena-liquid-glass-subtle,
+  .arena-liquid-glass-menu,
   .arena-liquid-glass-bar,
   .arena-liquid-glass-pill,
   .arena-liquid-glass-veil {
@@ -938,6 +955,7 @@
 
   .arena-liquid-glass,
   .arena-liquid-glass-subtle,
+  .arena-liquid-glass-menu,
   .arena-liquid-glass-bar,
   .arena-liquid-glass-pill {
     background-color: var(--arena-bg);

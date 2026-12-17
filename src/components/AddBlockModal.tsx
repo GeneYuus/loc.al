@@ -30,12 +30,21 @@ import {
   type BlockCreatedEventDetail,
 } from "@/lib/create-flow";
 import { classifySmartBlockInput } from "@/lib/feed-grouping";
+import { emitArenaSyncToast } from "@/lib/sync-toast";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
+  ArenaSyncFeedback,
   BlockSummary,
   ChannelSummary,
   ConnectionWithBlock,
 } from "@/lib/types";
+import {
+  ACCEPTED_UPLOAD_FILE_TYPES,
+  DEFAULT_UPLOAD_CONCURRENCY,
+  parseApiJsonSafe,
+  runBoundedQueue,
+  validateUploadFile,
+} from "@/lib/upload-queue";
 import { cn } from "@/lib/utils";
 
 const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
@@ -307,13 +316,19 @@ export function AddBlockModal({
   ) => {
     if (extraChannelIds.length === 0) return;
     await Promise.all(
-      extraChannelIds.map((channelId) =>
-        fetch("/api/connections", {
+      extraChannelIds.map(async (channelId) => {
+        const res = await fetch("/api/connections", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ channelId, blockId }),
-        })
-      )
+        });
+        if (res.ok) {
+          const payload = (await res.json().catch(() => ({}))) as {
+            arenaSync?: ArenaSyncFeedback;
+          };
+          emitArenaSyncToast(payload.arenaSync);
+        }
+      })
     );
   };
 
@@ -335,60 +350,117 @@ export function AddBlockModal({
     const primaryChannelId = selectedChannelIds[0] ?? null;
     const extraChannelIds = selectedChannelIds.slice(1);
     const createdEvents: BlockCreatedEventDetail[] = [];
+    const succeededFileIds = new Set<string>();
+    let firstFileError: string | null = null;
+    let lastArenaSync: ArenaSyncFeedback | null = null;
+    let authRequired = false;
 
     try {
-      // 1. Upload queued files/photos
-      for (let i = 0; i < queuedFiles.length; i += 1) {
-        const item = queuedFiles[i];
+      // 1. Upload queued files/photos concurrently (up to 3 at a time)
+      if (queuedFiles.length > 0) {
+        const snapshot = [...queuedFiles];
+        let settledCount = 0;
         setStatusLabel(
-          queuedFiles.length === 1
-            ? `Uploading ${item.file.name}...`
-            : `Uploading ${i + 1} of ${queuedFiles.length}...`
+          snapshot.length === 1
+            ? `Uploading ${snapshot[0].file.name}...`
+            : `Uploading 1 of ${snapshot.length}...`
         );
 
-        const formData = new FormData();
-        formData.append("file", item.file);
-        if (primaryChannelId) {
-          formData.append("channelId", primaryChannelId);
-        }
-        if (
-          queuedFiles.length === 1 &&
-          detected.kind === "empty" &&
-          title.trim()
-        ) {
-          formData.append("title", title.trim());
-        }
+        await runBoundedQueue(
+          snapshot,
+          DEFAULT_UPLOAD_CONCURRENCY,
+          async (item) => {
+            const validationError = validateUploadFile(item.file);
+            if (validationError) {
+              settledCount += 1;
+              if (!firstFileError) firstFileError = validationError;
+              return;
+            }
 
-        const res = await fetch("/api/blocks", {
-          method: "POST",
-          body: formData,
-        });
-        if (res.status === 401) {
+            const formData = new FormData();
+            formData.append("file", item.file);
+            if (primaryChannelId) {
+              formData.append("channelId", primaryChannelId);
+            }
+            if (
+              snapshot.length === 1 &&
+              detected.kind === "empty" &&
+              title.trim()
+            ) {
+              formData.append("title", title.trim());
+            }
+
+            try {
+              const res = await fetch("/api/blocks", {
+                method: "POST",
+                body: formData,
+              });
+              if (res.status === 401) {
+                authRequired = true;
+                return;
+              }
+              const parsed = await parseApiJsonSafe<{
+                block?: BlockSummary;
+                connection?: ConnectionWithBlock;
+                arenaSync?: ArenaSyncFeedback;
+                error?: string;
+              }>(res);
+              if (!parsed.ok || !parsed.data?.block) {
+                if (!firstFileError) {
+                  firstFileError =
+                    parsed.error ?? `Failed to upload ${item.file.name}.`;
+                }
+                return;
+              }
+
+              if (parsed.data.arenaSync) {
+                lastArenaSync = parsed.data.arenaSync;
+              }
+              await connectExtraChannels(parsed.data.block.id, extraChannelIds);
+              seedBlockPreviews([parsed.data.block]);
+              const detail: BlockCreatedEventDetail = {
+                block: parsed.data.block,
+                connection: parsed.data.connection ?? null,
+                channelIds: [...selectedChannelIds],
+              };
+              createdEvents.push(detail);
+              succeededFileIds.add(item.id);
+            } catch {
+              if (!firstFileError) {
+                firstFileError = `Network error uploading ${item.file.name}.`;
+              }
+            } finally {
+              settledCount += 1;
+              if (snapshot.length > 1) {
+                setStatusLabel(
+                  `Uploading ${Math.min(settledCount + 1, snapshot.length)} of ${snapshot.length}...`
+                );
+              }
+            }
+          }
+        );
+
+        if (authRequired) {
           handleClose();
           promptSignIn("upload files");
           return;
         }
-        const data = (await res.json()) as {
-          block?: BlockSummary;
-          connection?: ConnectionWithBlock;
-          error?: string;
-        };
-        if (!res.ok || !data.block) {
-          setError(data.error ?? `Failed to upload ${item.file.name}.`);
-          return;
-        }
 
-        await connectExtraChannels(data.block.id, extraChannelIds);
-        seedBlockPreviews([data.block]);
-        const detail: BlockCreatedEventDetail = {
-          block: data.block,
-          connection: data.connection ?? null,
-          channelIds: [...selectedChannelIds],
-        };
-        createdEvents.push(detail);
+        if (succeededFileIds.size > 0) {
+          setQueuedFiles((prev) =>
+            prev.filter((item) => {
+              if (succeededFileIds.has(item.id)) {
+                if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+                return false;
+              }
+              return true;
+            })
+          );
+        }
       }
 
       // 2. Submit smart URL or text note if present
+      let textOrUrlError: string | null = null;
       if (detected.kind !== "empty") {
         setStatusLabel(
           detected.kind === "url" ? "Scraping & mirroring..." : "Adding note..."
@@ -419,29 +491,45 @@ export function AddBlockModal({
           promptSignIn("add a block");
           return;
         }
-        const data = (await res.json()) as {
+        const parsed = await parseApiJsonSafe<{
           block?: BlockSummary;
           connection?: ConnectionWithBlock;
+          arenaSync?: ArenaSyncFeedback;
           error?: string;
-        };
-        if (!res.ok || !data.block) {
-          setError(data.error ?? "Failed to create block.");
-          return;
+        }>(res);
+        if (!parsed.ok || !parsed.data?.block) {
+          textOrUrlError = parsed.error ?? "Failed to create block.";
+        } else {
+          if (parsed.data.arenaSync) {
+            lastArenaSync = parsed.data.arenaSync;
+          }
+          await connectExtraChannels(parsed.data.block.id, extraChannelIds);
+          seedBlockPreviews([parsed.data.block]);
+          const detail: BlockCreatedEventDetail = {
+            block: parsed.data.block,
+            connection: parsed.data.connection ?? null,
+            channelIds: [...selectedChannelIds],
+          };
+          createdEvents.push(detail);
+          setInputValue("");
+          setTitle("");
+          setShowTitleField(false);
         }
-
-        await connectExtraChannels(data.block.id, extraChannelIds);
-        seedBlockPreviews([data.block]);
-        const detail: BlockCreatedEventDetail = {
-          block: data.block,
-          connection: data.connection ?? null,
-          channelIds: [...selectedChannelIds],
-        };
-        createdEvents.push(detail);
       }
 
       for (const detail of createdEvents) {
         dispatchBlockCreatedEvent(detail);
         onCreated?.(detail);
+      }
+
+      if (createdEvents.length > 0) {
+        emitArenaSyncToast(lastArenaSync);
+      }
+
+      const finalError = firstFileError ?? textOrUrlError;
+      if (finalError) {
+        setError(finalError);
+        return;
       }
 
       setInputValue("");
@@ -637,6 +725,7 @@ export function AddBlockModal({
               ref={fileInputRef}
               type="file"
               multiple
+              accept={ACCEPTED_UPLOAD_FILE_TYPES}
               onChange={(e) => {
                 if (e.target.files) {
                   enqueueFiles(e.target.files);

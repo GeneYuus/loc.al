@@ -35,7 +35,10 @@ import {
 } from "@/lib/demo-store";
 import { parseArenaBlockPermalinkId } from "@/lib/pagination";
 import { scheduleDebouncedUserPush } from "@/lib/queue";
-import { isBlockInBidirectionalChannel } from "@/lib/sync-engine";
+import {
+  isBlockInBidirectionalChannel,
+  writeThroughUpdateBlockToArena,
+} from "@/lib/sync-engine";
 import type {
   BlockConnectionBacklink,
   BlockDetail,
@@ -583,18 +586,47 @@ export async function PATCH(
       .update(blocks)
       .set(updates)
       .where(eq(blocks.id, id))
-      .returning({ id: blocks.id });
+      .returning({
+        id: blocks.id,
+        type: blocks.type,
+        arenaBlockId: blocks.arenaBlockId,
+        title: blocks.title,
+        descriptionMd: blocks.descriptionMd,
+        contentMd: blocks.contentMd,
+        altText: blocks.altText,
+        arenaSnapshotJson: blocks.arenaSnapshotJson,
+      });
 
     if (!updated) {
       return NextResponse.json({ error: "Block not found." }, { status: 404 });
     }
 
-    if (updates.syncState === "pending_push") {
-      void scheduleDebouncedUserPush(writeAuth.actor.id);
+    let arenaSync;
+    if (hasContentEdit) {
+      if (updates.syncState === "pending_push") {
+        const writeThrough = await writeThroughUpdateBlockToArena({
+          userId: writeAuth.actor.id,
+          block: updated,
+          inBidirectional: true,
+        });
+        arenaSync = writeThrough.feedback;
+        if (writeThrough.needsQueue) {
+          void scheduleDebouncedUserPush(writeAuth.actor.id);
+        }
+      } else {
+        arenaSync = {
+          status: "local_only" as const,
+          action: "updated" as const,
+          reason: "Block is not in a bidirectional Are.na channel.",
+        };
+      }
     }
 
     const detail = await loadBlockDetail(id, writeAuth.actor.id);
-    return NextResponse.json({ block: detail });
+    return NextResponse.json({
+      block: detail,
+      ...(arenaSync ? { arenaSync } : {}),
+    });
   } catch (error) {
     return apiErrorResponse(error);
   }

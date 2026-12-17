@@ -1,7 +1,9 @@
 import path from "node:path";
-import type {
-  Block as ArenaBlock,
-  Channel as ArenaChannel,
+import {
+  ArenaApiError,
+  ArenaNotFoundError,
+  type Block as ArenaBlock,
+  type Channel as ArenaChannel,
 } from "@aredotna/sdk";
 import { and, asc, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 
@@ -61,8 +63,10 @@ import {
 } from "@/lib/sync-dedupe";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
+  ArenaSyncFeedback,
   ArenaTokenScope,
   BridgeJobProgress,
+  BridgeSyncMode,
   SyncConflictRemoteDraft,
   SyncRunDirection,
   SyncState,
@@ -126,6 +130,8 @@ export function mapLocalVisibilityToArena(
   return "closed";
 }
 
+export const INTERACTIVE_WRITE_THROUGH_TIMEOUT_MS = 8_000;
+
 export function canRunPushSyncForScope(
   scope: ArenaTokenScope | null | undefined
 ): { allowed: boolean; notice: string | null } {
@@ -136,6 +142,54 @@ export function canRunPushSyncForScope(
     allowed: false,
     notice: READ_ONLY_PUSH_SKIP_NOTICE,
   };
+}
+
+/**
+ * Pure policy helper resolving the `bridgeSyncMode` for a channel pulled from
+ * Are.na:
+ * - External/followed channels always remain `"pull_mirror"`.
+ * - Explicit `"none"` opt-outs on owned channels are strictly preserved.
+ * - Owned channels default to `"bidirectional"` (and upgrade from `"pull_mirror"`)
+ *   whenever the authenticated token has `"write"` scope.
+ */
+export function resolveOwnedChannelBridgeSyncMode(params: {
+  isExternalChannel: boolean;
+  hasWriteScope: boolean;
+  existingMode?: BridgeSyncMode | null;
+}): BridgeSyncMode {
+  if (params.isExternalChannel) {
+    return "pull_mirror";
+  }
+  if (params.existingMode === "none") {
+    return "none";
+  }
+  if (params.hasWriteScope) {
+    return "bidirectional";
+  }
+  return params.existingMode ?? "pull_mirror";
+}
+
+/**
+ * Upgrades existing owned Are.na mirrored channels from `"pull_mirror"` to
+ * `"bidirectional"` when a user connects a `"write"`-scoped token. Strictly
+ * preserves explicit `"none"` opt-outs, local-only channels (`arenaChannelId IS NULL`),
+ * and external/followed channels (`ownerId !== userId`).
+ */
+export async function upgradeOwnedPullMirrorChannelsToBidirectional(
+  userId: string
+): Promise<number> {
+  const upgraded = await db
+    .update(channels)
+    .set({ bridgeSyncMode: "bidirectional" })
+    .where(
+      and(
+        eq(channels.ownerId, userId),
+        isNotNull(channels.arenaChannelId),
+        eq(channels.bridgeSyncMode, "pull_mirror")
+      )
+    )
+    .returning({ id: channels.id });
+  return upgraded.length;
 }
 
 /**
@@ -1226,6 +1280,7 @@ export async function runUserPullSync(params: {
       );
     }
 
+    const hasWriteScope = canRunPushSyncForScope(cred?.scope).allowed;
     const resolved = await resolveArenaTokenForUser(params.userId);
     const client =
       params.clientOverride ?? createArenaV3Client({ resolved });
@@ -1388,6 +1443,18 @@ export async function runUserPullSync(params: {
           needsTimestampRepair,
         })
       ) {
+        // Still upgrade owned pull_mirror Are.na channels to bidirectional when write scope is active
+        if (
+          !isExternalChannel &&
+          hasWriteScope &&
+          existingChannel.bridgeSyncMode === "pull_mirror" &&
+          existingChannel.arenaChannelId !== null
+        ) {
+          await db
+            .update(channels)
+            .set({ bridgeSyncMode: "bidirectional" })
+            .where(eq(channels.id, existingChannel.id));
+        }
         channelsSkippedUnchanged += 1;
         continue;
       }
@@ -1401,8 +1468,18 @@ export async function runUserPullSync(params: {
         fallbackNow: now,
       });
       let localChannel = existingChannel;
+      const resolvedBridgeSyncMode = resolveOwnedChannelBridgeSyncMode({
+        isExternalChannel,
+        hasWriteScope,
+        existingMode: existingChannel?.bridgeSyncMode ?? null,
+      });
 
       if (localChannel) {
+        const shouldUpdateBridgeMode =
+          isExternalChannel ||
+          (hasWriteScope &&
+            localChannel.bridgeSyncMode === "pull_mirror" &&
+            localChannel.arenaChannelId !== null);
         const [updated] = await db
           .update(channels)
           .set({
@@ -1412,7 +1489,9 @@ export async function runUserPullSync(params: {
               remoteChannel.description?.markdown ?? localChannel.descriptionMd,
             visibility: mapArenaVisibility(remoteChannel.visibility),
             arenaSlug: remoteChannel.slug,
-            ...(isExternalChannel ? { bridgeSyncMode: "pull_mirror" as const } : {}),
+            ...(shouldUpdateBridgeMode
+              ? { bridgeSyncMode: resolvedBridgeSyncMode }
+              : {}),
             createdAt: canonicalChannelTimes.createdAt,
             updatedAt: canonicalChannelTimes.updatedAt,
           })
@@ -1421,7 +1500,6 @@ export async function runUserPullSync(params: {
         localChannel = updated;
       } else {
         const uniqueSlug = await ensureUniqueChannelSlug(remoteChannel.slug);
-        // Confirmed user default: newly discovered Are.na channels default to 'pull_mirror'
         const [created] = await db
           .insert(channels)
           .values({
@@ -1432,7 +1510,7 @@ export async function runUserPullSync(params: {
             visibility: mapArenaVisibility(remoteChannel.visibility),
             arenaChannelId: remoteChannel.id,
             arenaSlug: remoteChannel.slug,
-            bridgeSyncMode: "pull_mirror",
+            bridgeSyncMode: resolvedBridgeSyncMode,
             localAddedAt: now,
             createdAt: canonicalChannelTimes.createdAt,
             updatedAt: canonicalChannelTimes.updatedAt,
@@ -2389,4 +2467,908 @@ export async function isBlockInBidirectionalChannel(
     .limit(1);
 
   return Boolean(row);
+}
+
+function formatWriteThroughReason(error: unknown): string {
+  const raw =
+    error instanceof Error && error.message.trim()
+      ? error.message.trim()
+      : "Are.na request failed.";
+  return raw.length > 160 ? `${raw.slice(0, 157)}…` : raw;
+}
+
+function isArenaNotFoundError(error: unknown): boolean {
+  if (error instanceof ArenaNotFoundError) return true;
+  if (error instanceof ArenaApiError && error.status === 404) return true;
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "status" in error &&
+    (error as { status?: unknown }).status === 404
+  ) {
+    return true;
+  }
+  return false;
+}
+
+async function resolveInteractiveWriteClient(
+  userId: string,
+  clientOverride?: ArenaV3Client | null
+): Promise<
+  | { ok: true; client: ArenaV3Client }
+  | { ok: false; hasWriteScope: boolean; reason: string }
+> {
+  if (clientOverride) {
+    return { ok: true, client: clientOverride };
+  }
+
+  const [cred] = await db
+    .select({
+      scope: arenaCredentials.scope,
+      accessTokenEnc: arenaCredentials.accessTokenEnc,
+    })
+    .from(arenaCredentials)
+    .where(eq(arenaCredentials.userId, userId))
+    .limit(1);
+
+  if (!cred || !cred.accessTokenEnc) {
+    return {
+      ok: false,
+      hasWriteScope: false,
+      reason: "Are.na account not connected.",
+    };
+  }
+
+  if (!canRunPushSyncForScope(cred.scope).allowed) {
+    return {
+      ok: false,
+      hasWriteScope: false,
+      reason: "Are.na token is read-only.",
+    };
+  }
+
+  const resolved = await resolveArenaTokenForUser(userId);
+  if (!resolved.token || resolved.scope !== "write") {
+    return {
+      ok: false,
+      hasWriteScope: false,
+      reason: "Write-scoped Are.na token unavailable.",
+    };
+  }
+
+  return {
+    ok: true,
+    client: createArenaV3Client({
+      resolved,
+      mode: "interactive",
+      timeoutMs: INTERACTIVE_WRITE_THROUGH_TIMEOUT_MS,
+    }),
+  };
+}
+
+/**
+ * Immediate interactive write-through for `POST /api/connections`.
+ * Calls `client.connections.create(..., { silent: true })` right away when both
+ * remote IDs exist; otherwise falls back cleanly to `pending_push` / queue.
+ */
+export async function writeThroughConnectToArena(params: {
+  userId: string;
+  connectionId: string;
+  channel: {
+    id: string;
+    title: string;
+    bridgeSyncMode: BridgeSyncMode;
+    arenaChannelId: number | null;
+  };
+  connectableId: number | null;
+  connectableType: "Block" | "Channel";
+  clientOverride?: ArenaV3Client | null;
+}): Promise<{
+  feedback: ArenaSyncFeedback;
+  needsQueue: boolean;
+  arenaConnectionId: number | null;
+}> {
+  if (params.channel.bridgeSyncMode !== "bidirectional") {
+    return {
+      feedback: {
+        status: "local_only",
+        action: "connected",
+        channelTitle: params.channel.title,
+        reason: "Channel is set to local-only or pull mirror.",
+      },
+      needsQueue: false,
+      arenaConnectionId: null,
+    };
+  }
+
+  const clientResult = await resolveInteractiveWriteClient(
+    params.userId,
+    params.clientOverride
+  );
+  if (!clientResult.ok) {
+    return {
+      feedback: {
+        status: "local_only",
+        action: "connected",
+        channelTitle: params.channel.title,
+        reason: clientResult.reason,
+      },
+      needsQueue: false,
+      arenaConnectionId: null,
+    };
+  }
+
+  if (!params.channel.arenaChannelId || !params.connectableId) {
+    return {
+      feedback: {
+        status: "queued",
+        action: "connected",
+        channelTitle: params.channel.title,
+        reason: "Queued until remote block and channel exist on Are.na.",
+      },
+      needsQueue: true,
+      arenaConnectionId: null,
+    };
+  }
+
+  try {
+    const connRes = await clientResult.client.connections.create({
+      connectable_id: params.connectableId,
+      connectable_type: params.connectableType,
+      channel_ids: [params.channel.arenaChannelId],
+      silent: true,
+    });
+    const createdConn = connRes.data?.[0];
+    const remoteConnId =
+      typeof createdConn?.id === "number" ? createdConn.id : null;
+
+    await db
+      .update(connections)
+      .set({
+        syncState: "synced",
+        ...(remoteConnId !== null ? { arenaConnectionId: remoteConnId } : {}),
+      })
+      .where(eq(connections.id, params.connectionId));
+
+    await db
+      .update(channels)
+      .set({ lastSyncedAt: new Date() })
+      .where(eq(channels.id, params.channel.id));
+
+    return {
+      feedback: {
+        status: "synced",
+        action: "connected",
+        channelTitle: params.channel.title,
+      },
+      needsQueue: false,
+      arenaConnectionId: remoteConnId,
+    };
+  } catch (error) {
+    return {
+      feedback: {
+        status: "queued",
+        action: "connected",
+        channelTitle: params.channel.title,
+        reason: formatWriteThroughReason(error),
+      },
+      needsQueue: true,
+      arenaConnectionId: null,
+    };
+  }
+}
+
+/**
+ * Immediate interactive write-through for `POST /api/bridge/connect` when
+ * connecting an existing remote Are.na block into one or more owned channels.
+ * Returns a map of `localChannelId -> arenaConnectionId` so the background
+ * `bridge-block` worker marks those connections `"synced"` without re-pushing.
+ */
+export async function writeThroughBridgeConnectToArena(params: {
+  userId: string;
+  arenaBlockId: number;
+  targetChannels: Array<{
+    id: string;
+    ownerId: string;
+    title: string;
+    bridgeSyncMode: BridgeSyncMode;
+    arenaChannelId: number | null;
+  }>;
+  clientOverride?: ArenaV3Client | null;
+}): Promise<{
+  feedback: ArenaSyncFeedback | null;
+  preSyncedConnections: Record<string, number>;
+}> {
+  const ownedTargets = params.targetChannels.filter(
+    (ch) => ch.ownerId === params.userId
+  );
+  if (ownedTargets.length === 0) {
+    return { feedback: null, preSyncedConnections: {} };
+  }
+
+  const bidirTargets = ownedTargets.filter(
+    (ch) => ch.bridgeSyncMode === "bidirectional"
+  );
+  const summaryTitle =
+    bidirTargets.length === 1
+      ? bidirTargets[0].title
+      : bidirTargets.length > 1
+        ? `${bidirTargets.length} channels`
+        : ownedTargets.length === 1
+          ? ownedTargets[0].title
+          : undefined;
+
+  if (bidirTargets.length === 0) {
+    return {
+      feedback: {
+        status: "local_only",
+        action: "connected",
+        channelTitle: summaryTitle,
+        reason: "Channel is set to local-only or pull mirror.",
+      },
+      preSyncedConnections: {},
+    };
+  }
+
+  const clientResult = await resolveInteractiveWriteClient(
+    params.userId,
+    params.clientOverride
+  );
+  if (!clientResult.ok) {
+    return {
+      feedback: {
+        status: "local_only",
+        action: "connected",
+        channelTitle: summaryTitle,
+        reason: clientResult.reason,
+      },
+      preSyncedConnections: {},
+    };
+  }
+
+  const bidirReady = bidirTargets.filter(
+    (ch): ch is typeof ch & { arenaChannelId: number } =>
+      ch.arenaChannelId !== null
+  );
+  const bidirUnmirroredCount = bidirTargets.length - bidirReady.length;
+
+  if (bidirReady.length === 0) {
+    return {
+      feedback: {
+        status: "queued",
+        action: "connected",
+        channelTitle: summaryTitle,
+        reason: "Queued for background Are.na sync.",
+      },
+      preSyncedConnections: {},
+    };
+  }
+
+  try {
+    const connRes = await clientResult.client.connections.create({
+      connectable_id: params.arenaBlockId,
+      connectable_type: "Block",
+      channel_ids: bidirReady.map((ch) => ch.arenaChannelId),
+      silent: true,
+    });
+
+    const preSyncedConnections: Record<string, number> = {};
+    const remoteItems = connRes.data ?? [];
+    const byArenaChannelId = new Map<number, string>();
+    for (const ch of bidirReady) {
+      byArenaChannelId.set(ch.arenaChannelId, ch.id);
+    }
+
+    remoteItems.forEach((item, index) => {
+      if (typeof item?.id !== "number") return;
+      const rec = item as unknown as {
+        channel_id?: number;
+        channel?: { id?: number };
+      };
+      const matchedArenaChannelId = rec.channel_id ?? rec.channel?.id ?? null;
+      const matchedLocalId =
+        (matchedArenaChannelId !== null
+          ? byArenaChannelId.get(matchedArenaChannelId)
+          : undefined) ?? bidirReady[index]?.id;
+      if (matchedLocalId) {
+        preSyncedConnections[matchedLocalId] = item.id;
+      }
+    });
+
+    const readyIds = bidirReady.map((ch) => ch.id);
+    if (readyIds.length > 0) {
+      await db
+        .update(channels)
+        .set({ lastSyncedAt: new Date() })
+        .where(inArray(channels.id, readyIds));
+    }
+
+    if (bidirUnmirroredCount > 0) {
+      return {
+        feedback: {
+          status: "queued",
+          action: "connected",
+          channelTitle: summaryTitle,
+          reason: "Synced mirrored channels; remaining local channels queued.",
+        },
+        preSyncedConnections,
+      };
+    }
+
+    return {
+      feedback: {
+        status: "synced",
+        action: "connected",
+        channelTitle: summaryTitle,
+      },
+      preSyncedConnections,
+    };
+  } catch (error) {
+    return {
+      feedback: {
+        status: "queued",
+        action: "connected",
+        channelTitle: summaryTitle,
+        reason: formatWriteThroughReason(error),
+      },
+      preSyncedConnections: {},
+    };
+  }
+}
+
+/**
+ * Immediate interactive write-through for `DELETE /api/connections`.
+ * Calls `client.connections.delete(arenaConnectionId)` (treating HTTP 404 as
+ * already disconnected) without ever breaking the local delete.
+ */
+export async function writeThroughDisconnectFromArena(params: {
+  userId: string;
+  bridgeSyncMode: BridgeSyncMode;
+  arenaConnectionId: number | null;
+  syncState: SyncState;
+  onlinePrunedAt: Date | null;
+  channelTitle: string;
+  clientOverride?: ArenaV3Client | null;
+}): Promise<ArenaSyncFeedback> {
+  if (params.bridgeSyncMode !== "bidirectional") {
+    return {
+      status: "local_only",
+      action: "disconnected",
+      channelTitle: params.channelTitle,
+      reason: "Channel is set to local-only or pull mirror.",
+    };
+  }
+
+  if (
+    params.syncState === "archived_local_only" ||
+    params.onlinePrunedAt !== null ||
+    params.arenaConnectionId === null
+  ) {
+    return {
+      status: "local_only",
+      action: "disconnected",
+      channelTitle: params.channelTitle,
+      reason: "Connection was local-only or already archived.",
+    };
+  }
+
+  const clientResult = await resolveInteractiveWriteClient(
+    params.userId,
+    params.clientOverride
+  );
+  if (!clientResult.ok) {
+    return {
+      status: "local_only",
+      action: "disconnected",
+      channelTitle: params.channelTitle,
+      reason: clientResult.reason,
+    };
+  }
+
+  try {
+    await clientResult.client.connections.delete(params.arenaConnectionId);
+    return {
+      status: "synced",
+      action: "disconnected",
+      channelTitle: params.channelTitle,
+    };
+  } catch (error) {
+    if (isArenaNotFoundError(error)) {
+      return {
+        status: "synced",
+        action: "disconnected",
+        channelTitle: params.channelTitle,
+      };
+    }
+    return {
+      status: "error",
+      action: "disconnected",
+      channelTitle: params.channelTitle,
+      reason: formatWriteThroughReason(error),
+    };
+  }
+}
+
+/**
+ * Immediate interactive write-through for `POST /api/blocks` when creating a
+ * Text, Link, Media-URL, or nested Channel block inside an owned bidirectional
+ * channel. Binary file uploads (`Image` / `Attachment`) and unmirrored channels
+ * fall back cleanly to the background push queue.
+ */
+export async function writeThroughCreateBlockToArena(params: {
+  userId: string;
+  block: {
+    id: string;
+    type: "Image" | "Text" | "Link" | "Attachment" | "Media" | "Channel";
+    title: string | null;
+    descriptionMd: string | null;
+    contentMd: string | null;
+    sourceUrl: string | null;
+    localFilePath: string | null;
+    linkedChannelId: string | null;
+    arenaSnapshotJson: Record<string, unknown> | null;
+  };
+  connectionId: string;
+  channel: {
+    id: string;
+    title: string;
+    bridgeSyncMode: BridgeSyncMode;
+    arenaChannelId: number | null;
+  };
+  linkedArenaChannelId?: number | null;
+  clientOverride?: ArenaV3Client | null;
+}): Promise<{
+  feedback: ArenaSyncFeedback;
+  needsQueue: boolean;
+  arenaBlockId: number | null;
+  arenaSourceUrl: string | null;
+  arenaConnectionId: number | null;
+  synced: boolean;
+}> {
+  if (params.channel.bridgeSyncMode !== "bidirectional") {
+    return {
+      feedback: {
+        status: "local_only",
+        action: "created",
+        channelTitle: params.channel.title,
+        reason: "Channel is set to local-only or pull mirror.",
+      },
+      needsQueue: false,
+      arenaBlockId: null,
+      arenaSourceUrl: null,
+      arenaConnectionId: null,
+      synced: false,
+    };
+  }
+
+  const clientResult = await resolveInteractiveWriteClient(
+    params.userId,
+    params.clientOverride
+  );
+  if (!clientResult.ok) {
+    return {
+      feedback: {
+        status: "local_only",
+        action: "created",
+        channelTitle: params.channel.title,
+        reason: clientResult.reason,
+      },
+      needsQueue: false,
+      arenaBlockId: null,
+      arenaSourceUrl: null,
+      arenaConnectionId: null,
+      synced: false,
+    };
+  }
+
+  if (!params.channel.arenaChannelId) {
+    return {
+      feedback: {
+        status: "queued",
+        action: "created",
+        channelTitle: params.channel.title,
+        reason: "Channel is queued for initial Are.na sync.",
+      },
+      needsQueue: true,
+      arenaBlockId: null,
+      arenaSourceUrl: null,
+      arenaConnectionId: null,
+      synced: false,
+    };
+  }
+
+  // File uploads use presigned S3 in the background worker so UI creation stays instant
+  if (
+    params.block.localFilePath &&
+    (params.block.type === "Image" || params.block.type === "Attachment")
+  ) {
+    return {
+      feedback: {
+        status: "queued",
+        action: "created",
+        channelTitle: params.channel.title,
+        reason: "Uploading media to Are.na in background.",
+      },
+      needsQueue: true,
+      arenaBlockId: null,
+      arenaSourceUrl: null,
+      arenaConnectionId: null,
+      synced: false,
+    };
+  }
+
+  try {
+    if (params.block.type === "Channel") {
+      if (!params.linkedArenaChannelId) {
+        return {
+          feedback: {
+            status: "queued",
+            action: "created",
+            channelTitle: params.channel.title,
+            reason: "Linked channel is queued for Are.na sync.",
+          },
+          needsQueue: true,
+          arenaBlockId: null,
+          arenaSourceUrl: null,
+          arenaConnectionId: null,
+          synced: false,
+        };
+      }
+
+      const connRes = await clientResult.client.connections.create({
+        connectable_id: params.linkedArenaChannelId,
+        connectable_type: "Channel",
+        channel_ids: [params.channel.arenaChannelId],
+        silent: true,
+      });
+      const remoteConnId =
+        typeof connRes.data?.[0]?.id === "number" ? connRes.data[0].id : null;
+
+      await db
+        .update(blocks)
+        .set({ syncState: "synced" })
+        .where(eq(blocks.id, params.block.id));
+      await db
+        .update(connections)
+        .set({
+          syncState: "synced",
+          ...(remoteConnId !== null ? { arenaConnectionId: remoteConnId } : {}),
+        })
+        .where(eq(connections.id, params.connectionId));
+      await db
+        .update(channels)
+        .set({ lastSyncedAt: new Date() })
+        .where(eq(channels.id, params.channel.id));
+
+      return {
+        feedback: {
+          status: "synced",
+          action: "created",
+          channelTitle: params.channel.title,
+        },
+        needsQueue: false,
+        arenaBlockId: null,
+        arenaSourceUrl: null,
+        arenaConnectionId: remoteConnId,
+        synced: true,
+      };
+    }
+
+    let createdRemote: ArenaBlock | null = null;
+    if (
+      params.block.sourceUrl &&
+      (params.block.type === "Link" || params.block.type === "Media")
+    ) {
+      createdRemote = await clientResult.client.blocks.create({
+        value: params.block.sourceUrl,
+        ...(params.block.title ? { title: params.block.title } : {}),
+        ...(params.block.descriptionMd
+          ? { description: params.block.descriptionMd }
+          : {}),
+        original_source_url: params.block.sourceUrl,
+        channels: [{ id: params.channel.arenaChannelId }],
+        silent: true,
+      });
+    } else {
+      const textValue = (
+        params.block.contentMd ||
+        params.block.descriptionMd ||
+        params.block.title ||
+        ""
+      ).trim();
+      if (!textValue) {
+        return {
+          feedback: {
+            status: "queued",
+            action: "created",
+            channelTitle: params.channel.title,
+            reason: "Queued for background Are.na sync.",
+          },
+          needsQueue: true,
+          arenaBlockId: null,
+          arenaSourceUrl: null,
+          arenaConnectionId: null,
+          synced: false,
+        };
+      }
+      createdRemote = await clientResult.client.blocks.create({
+        value: textValue,
+        ...(params.block.title ? { title: params.block.title } : {}),
+        ...(params.block.descriptionMd
+          ? { description: params.block.descriptionMd }
+          : {}),
+        channels: [{ id: params.channel.arenaChannelId }],
+        silent: true,
+      });
+    }
+
+    const remoteConnId =
+      typeof createdRemote.connection?.id === "number"
+        ? createdRemote.connection.id
+        : null;
+    const arenaSourceUrl = buildArenaBlockUrl(createdRemote.id);
+    const now = new Date();
+    const baseline: SyncBaselineSnapshot = {
+      title: params.block.title,
+      descriptionMd: params.block.descriptionMd,
+      contentMd: params.block.contentMd,
+      remoteUpdatedAt: createdRemote.updated_at ?? now.toISOString(),
+    };
+
+    await db
+      .update(blocks)
+      .set({
+        arenaBlockId: createdRemote.id,
+        arenaSourceUrl,
+        syncState: "synced",
+        arenaSnapshotJson: {
+          ...(params.block.arenaSnapshotJson ?? {}),
+          id: createdRemote.id,
+          type: createdRemote.type,
+          updated_at: createdRemote.updated_at,
+          syncBaseline: baseline,
+        },
+      })
+      .where(eq(blocks.id, params.block.id));
+
+    await db
+      .update(connections)
+      .set({
+        syncState: "synced",
+        ...(remoteConnId !== null ? { arenaConnectionId: remoteConnId } : {}),
+      })
+      .where(eq(connections.id, params.connectionId));
+
+    await db
+      .update(channels)
+      .set({ lastSyncedAt: now })
+      .where(eq(channels.id, params.channel.id));
+
+    return {
+      feedback: {
+        status: "synced",
+        action: "created",
+        channelTitle: params.channel.title,
+      },
+      needsQueue: false,
+      arenaBlockId: createdRemote.id,
+      arenaSourceUrl,
+      arenaConnectionId: remoteConnId,
+      synced: true,
+    };
+  } catch (error) {
+    return {
+      feedback: {
+        status: "queued",
+        action: "created",
+        channelTitle: params.channel.title,
+        reason: formatWriteThroughReason(error),
+      },
+      needsQueue: true,
+      arenaBlockId: null,
+      arenaSourceUrl: null,
+      arenaConnectionId: null,
+      synced: false,
+    };
+  }
+}
+
+/**
+ * Immediate interactive write-through for `PATCH /api/blocks/[id]`.
+ */
+export async function writeThroughUpdateBlockToArena(params: {
+  userId: string;
+  block: {
+    id: string;
+    type: "Image" | "Text" | "Link" | "Attachment" | "Media" | "Channel";
+    arenaBlockId: number | null;
+    title: string | null;
+    descriptionMd: string | null;
+    contentMd: string | null;
+    altText: string | null;
+    arenaSnapshotJson: Record<string, unknown> | null;
+  };
+  inBidirectional: boolean;
+  clientOverride?: ArenaV3Client | null;
+}): Promise<{ feedback: ArenaSyncFeedback; needsQueue: boolean }> {
+  if (!params.inBidirectional) {
+    return {
+      feedback: {
+        status: "local_only",
+        action: "updated",
+        reason: "Block is not in a bidirectional Are.na channel.",
+      },
+      needsQueue: false,
+    };
+  }
+
+  const clientResult = await resolveInteractiveWriteClient(
+    params.userId,
+    params.clientOverride
+  );
+  if (!clientResult.ok) {
+    return {
+      feedback: {
+        status: "local_only",
+        action: "updated",
+        reason: clientResult.reason,
+      },
+      needsQueue: false,
+    };
+  }
+
+  if (!params.block.arenaBlockId) {
+    return {
+      feedback: {
+        status: "queued",
+        action: "updated",
+        reason: "Block is queued for initial Are.na upload.",
+      },
+      needsQueue: true,
+    };
+  }
+
+  try {
+    const updatedRemote = await clientResult.client.blocks.update(
+      params.block.arenaBlockId,
+      {
+        ...(params.block.title !== null ? { title: params.block.title } : {}),
+        ...(params.block.descriptionMd !== null
+          ? { description: params.block.descriptionMd }
+          : {}),
+        ...(params.block.type === "Text" && params.block.contentMd !== null
+          ? { content: params.block.contentMd }
+          : {}),
+        ...(params.block.altText !== null
+          ? { alt_text: params.block.altText }
+          : {}),
+      }
+    );
+
+    const baseline: SyncBaselineSnapshot = {
+      title: params.block.title,
+      descriptionMd: params.block.descriptionMd,
+      contentMd: params.block.contentMd,
+      remoteUpdatedAt: updatedRemote.updated_at ?? new Date().toISOString(),
+    };
+
+    await db
+      .update(blocks)
+      .set({
+        syncState: "synced",
+        arenaSnapshotJson: {
+          ...(params.block.arenaSnapshotJson ?? {}),
+          updated_at: updatedRemote.updated_at,
+          syncBaseline: baseline,
+        },
+      })
+      .where(eq(blocks.id, params.block.id));
+
+    return {
+      feedback: {
+        status: "synced",
+        action: "updated",
+      },
+      needsQueue: false,
+    };
+  } catch (error) {
+    return {
+      feedback: {
+        status: "queued",
+        action: "updated",
+        reason: formatWriteThroughReason(error),
+      },
+      needsQueue: true,
+    };
+  }
+}
+
+/**
+ * Immediate interactive write-through for `PATCH /api/channels/[slug]`.
+ */
+export async function writeThroughUpdateChannelToArena(params: {
+  userId: string;
+  channel: {
+    id: string;
+    title: string;
+    descriptionMd: string | null;
+    visibility: ChannelVisibility;
+    bridgeSyncMode: BridgeSyncMode;
+    arenaChannelId: number | null;
+  };
+  clientOverride?: ArenaV3Client | null;
+}): Promise<{ feedback: ArenaSyncFeedback; needsQueue: boolean }> {
+  if (params.channel.bridgeSyncMode !== "bidirectional") {
+    return {
+      feedback: {
+        status: "local_only",
+        action: "updated",
+        channelTitle: params.channel.title,
+        reason: "Channel is set to local-only or pull mirror.",
+      },
+      needsQueue: false,
+    };
+  }
+
+  const clientResult = await resolveInteractiveWriteClient(
+    params.userId,
+    params.clientOverride
+  );
+  if (!clientResult.ok) {
+    return {
+      feedback: {
+        status: "local_only",
+        action: "updated",
+        channelTitle: params.channel.title,
+        reason: clientResult.reason,
+      },
+      needsQueue: false,
+    };
+  }
+
+  if (!params.channel.arenaChannelId) {
+    return {
+      feedback: {
+        status: "queued",
+        action: "updated",
+        channelTitle: params.channel.title,
+        reason: "Channel is queued for initial Are.na sync.",
+      },
+      needsQueue: true,
+    };
+  }
+
+  try {
+    await clientResult.client.channels.update(params.channel.arenaChannelId, {
+      title: params.channel.title,
+      visibility: mapLocalVisibilityToArena(params.channel.visibility),
+      ...(params.channel.descriptionMd !== null
+        ? { description: params.channel.descriptionMd }
+        : {}),
+    });
+
+    await db
+      .update(channels)
+      .set({ lastSyncedAt: new Date() })
+      .where(eq(channels.id, params.channel.id));
+
+    return {
+      feedback: {
+        status: "synced",
+        action: "updated",
+        channelTitle: params.channel.title,
+      },
+      needsQueue: false,
+    };
+  } catch (error) {
+    return {
+      feedback: {
+        status: "queued",
+        action: "updated",
+        channelTitle: params.channel.title,
+        reason: formatWriteThroughReason(error),
+      },
+      needsQueue: true,
+    };
+  }
 }

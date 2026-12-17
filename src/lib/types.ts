@@ -550,6 +550,13 @@ export interface SyncStatusResponse {
   autopilot?: AutopilotScheduleSummary;
 }
 
+export interface ArenaSyncFeedback {
+  status: "synced" | "queued" | "local_only" | "error";
+  action: "connected" | "disconnected" | "created" | "updated";
+  channelTitle?: string;
+  reason?: string;
+}
+
 export interface OwnershipRepairResult {
   channelsRepaired: number;
   blocksRepaired: number;

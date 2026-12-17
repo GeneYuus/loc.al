@@ -4,15 +4,28 @@ import React, { useMemo, useRef, useState } from "react";
 import { FileText, Link2, Upload } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
 import { classifySmartBlockInput } from "@/lib/feed-grouping";
-import type { ConnectionWithBlock } from "@/lib/types";
+import { emitArenaSyncToast } from "@/lib/sync-toast";
+import type { ArenaSyncFeedback, ConnectionWithBlock } from "@/lib/types";
+import {
+  ACCEPTED_UPLOAD_FILE_TYPES,
+  DEFAULT_UPLOAD_CONCURRENCY,
+  parseApiJsonSafe,
+  runBoundedQueue,
+  validateUploadFile,
+} from "@/lib/upload-queue";
 import { cn } from "@/lib/utils";
 
 export interface AddBlockCardProps {
   channelId: string;
   onBlockAdded: (connection: ConnectionWithBlock) => void;
+  onUploadFiles?: (files: FileList | File[]) => void;
 }
 
-export function AddBlockCard({ channelId, onBlockAdded }: AddBlockCardProps) {
+export function AddBlockCard({
+  channelId,
+  onBlockAdded,
+  onUploadFiles,
+}: AddBlockCardProps) {
   const { authenticated, promptSignIn } = useAuth();
   const [inputValue, setInputValue] = useState("");
   const [title, setTitle] = useState("");
@@ -32,9 +45,16 @@ export function AddBlockCard({ channelId, onBlockAdded }: AddBlockCardProps) {
     const fileArray = Array.from(files);
     if (fileArray.length === 0) return;
 
+    if (fileInputRef.current) fileInputRef.current.value = "";
+
+    if (onUploadFiles) {
+      setError(null);
+      onUploadFiles(fileArray);
+      return;
+    }
+
     if (!authenticated) {
       promptSignIn("upload files to this channel");
-      if (fileInputRef.current) fileInputRef.current.value = "";
       return;
     }
 
@@ -46,36 +66,69 @@ export function AddBlockCard({ channelId, onBlockAdded }: AddBlockCardProps) {
         : `Uploading ${fileArray.length} files...`
     );
 
-    try {
-      for (const file of fileArray) {
-        const formData = new FormData();
-        formData.append("file", file);
-        formData.append("channelId", channelId);
+    let lastArenaSync: ArenaSyncFeedback | null = null;
+    let firstError: string | null = null;
+    let authRequired = false;
 
-        const res = await fetch("/api/blocks", {
-          method: "POST",
-          body: formData,
-        });
-        if (res.status === 401) {
-          promptSignIn("upload files to this channel");
-          break;
+    try {
+      await runBoundedQueue(
+        fileArray,
+        DEFAULT_UPLOAD_CONCURRENCY,
+        async (file) => {
+          const validationError = validateUploadFile(file);
+          if (validationError) {
+            if (!firstError) firstError = validationError;
+            return;
+          }
+
+          const formData = new FormData();
+          formData.append("file", file);
+          formData.append("channelId", channelId);
+
+          try {
+            const res = await fetch("/api/blocks", {
+              method: "POST",
+              body: formData,
+            });
+            if (res.status === 401) {
+              authRequired = true;
+              return;
+            }
+            const parsed = await parseApiJsonSafe<{
+              connection?: ConnectionWithBlock;
+              arenaSync?: ArenaSyncFeedback;
+              error?: string;
+            }>(res);
+            if (!parsed.ok || !parsed.data?.connection) {
+              if (!firstError) {
+                firstError =
+                  parsed.error ?? `Failed to upload ${file.name}.`;
+              }
+              return;
+            }
+            if (parsed.data.arenaSync) {
+              lastArenaSync = parsed.data.arenaSync;
+            }
+            onBlockAdded(parsed.data.connection);
+          } catch {
+            if (!firstError) {
+              firstError = `Network error uploading ${file.name}.`;
+            }
+          }
         }
-        const data = (await res.json()) as {
-          connection?: ConnectionWithBlock;
-          error?: string;
-        };
-        if (!res.ok || !data.connection) {
-          setError(data.error ?? `Failed to upload ${file.name}.`);
-          break;
+      );
+
+      if (authRequired) {
+        promptSignIn("upload files to this channel");
+      } else {
+        emitArenaSyncToast(lastArenaSync);
+        if (firstError) {
+          setError(firstError);
         }
-        onBlockAdded(data.connection);
       }
-    } catch {
-      setError("Network error during upload.");
     } finally {
       setSubmitting(false);
       setStatusLabel(null);
-      if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
 
@@ -118,20 +171,22 @@ export function AddBlockCard({ channelId, onBlockAdded }: AddBlockCardProps) {
         promptSignIn("add blocks to this channel");
         return;
       }
-      const data = (await res.json()) as {
+      const parsed = await parseApiJsonSafe<{
         connection?: ConnectionWithBlock;
+        arenaSync?: ArenaSyncFeedback;
         error?: string;
-      };
+      }>(res);
 
-      if (!res.ok || !data.connection) {
-        setError(data.error ?? "Failed to add block.");
+      if (!parsed.ok || !parsed.data?.connection) {
+        setError(parsed.error ?? "Failed to add block.");
         return;
       }
 
+      emitArenaSyncToast(parsed.data.arenaSync);
       setInputValue("");
       setTitle("");
       setShowTitleField(false);
-      onBlockAdded(data.connection);
+      onBlockAdded(parsed.data.connection);
     } catch {
       setError("Network error while adding block.");
     } finally {
@@ -146,13 +201,11 @@ export function AddBlockCard({ channelId, onBlockAdded }: AddBlockCardProps) {
   };
 
   const handleTileDrop = (e: React.DragEvent) => {
+    setIsDragOver(false);
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       e.preventDefault();
       e.stopPropagation();
-      setIsDragOver(false);
       void uploadFiles(e.dataTransfer.files);
-    } else {
-      setIsDragOver(false);
     }
   };
 
@@ -167,14 +220,22 @@ export function AddBlockCard({ channelId, onBlockAdded }: AddBlockCardProps) {
   return (
     <div className="flex flex-col">
       <div
-        onDragOver={(e) => {
-          if (e.dataTransfer.types.includes("Files")) {
-            e.preventDefault();
-            e.stopPropagation();
+        onDragEnter={(e) => {
+          if (Array.from(e.dataTransfer.types).includes("Files")) {
             setIsDragOver(true);
           }
         }}
-        onDragLeave={() => setIsDragOver(false)}
+        onDragOver={(e) => {
+          if (Array.from(e.dataTransfer.types).includes("Files")) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "copy";
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setIsDragOver(false);
+          }
+        }}
         onDrop={handleTileDrop}
         className={cn(
           "arena-block-cell flex flex-col justify-between bg-arena-surface p-4 transition-colors",
@@ -185,6 +246,7 @@ export function AddBlockCard({ channelId, onBlockAdded }: AddBlockCardProps) {
           ref={fileInputRef}
           type="file"
           multiple
+          accept={ACCEPTED_UPLOAD_FILE_TYPES}
           onChange={(e) => {
             if (e.target.files) {
               void uploadFiles(e.target.files);

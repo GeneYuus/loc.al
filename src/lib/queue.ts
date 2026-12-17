@@ -22,6 +22,7 @@ export interface BridgeBlockJobData {
   arenaBlockId: number;
   localChannelIds: string[];
   actorUserId?: string | null;
+  preSyncedConnections?: Record<string, number>;
 }
 
 export interface SyncChannelJobData {

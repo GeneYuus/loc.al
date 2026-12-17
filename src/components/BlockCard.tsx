@@ -7,12 +7,15 @@ import {
   ExternalLink,
   FileText,
   Globe,
+  GripVertical,
+  MoreHorizontal,
   Play,
-  X,
 } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
+import { BlockCardActionMenu } from "@/components/BlockCardActionMenu";
 import { ConnectPopover } from "@/components/ConnectPopover";
 import { MarkdownProse } from "@/components/MarkdownProse";
+import { formatRelativeTime } from "@/components/settings/settings-types";
 import { isSafeHttpUrl, toMediaUrl } from "@/lib/media-url";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type { BlockSummary } from "@/lib/types";
@@ -49,6 +52,7 @@ function getHostname(url: string | null): string | null {
 export interface BlockCardProps {
   block: BlockSummary;
   connectionId?: string;
+  connectedAt?: string | null;
   priority?: boolean;
   isPinned?: boolean;
   draggable?: boolean;
@@ -66,6 +70,7 @@ export interface BlockCardProps {
 function BlockCardInner({
   block,
   connectionId,
+  connectedAt,
   priority = false,
   isPinned = false,
   draggable = false,
@@ -81,6 +86,7 @@ function BlockCardInner({
 }: BlockCardProps) {
   const router = useRouter();
   const [connectOpen, setConnectOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
 
   const previewImageUrl = toMediaUrl(block.thumbFilePath || block.localFilePath);
@@ -102,9 +108,12 @@ function BlockCardInner({
       ? "PDF"
       : block.mimeType?.split("/").pop()?.replace(/^vnd\./i, "").slice(0, 6)?.toUpperCase()) ||
     "FILE";
+  const hasMenuActions = Boolean(safeSourceUrl || onTogglePin || onDisconnect);
+  const authorDisplayName = block.authorFullName || block.authorUsername;
+  const relativeAddedLabel = formatRelativeTime(connectedAt || block.createdAt);
 
   const handleCardActivate = () => {
-    if (connectOpen) return;
+    if (connectOpen || menuOpen) return;
     if (block.type === "Channel" && block.linkedChannel) {
       router.push(
         `/${encodeURIComponent(
@@ -362,75 +371,98 @@ function BlockCardInner({
           </div>
         )}
 
-        {/* Hover Overlay Actions */}
+        {/* Minimal Are.na Hover Overlay */}
         <div
           className={cn(
-            "pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-1.5 p-2.5 transition-opacity duration-150",
-            connectOpen
+            "pointer-events-none absolute inset-0 z-20 flex flex-col justify-between bg-gradient-to-b from-black/55 via-black/15 to-black/75 p-2.5 transition-opacity duration-150",
+            connectOpen || menuOpen
               ? "opacity-100"
               : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
           )}
         >
-          <button
-            type="button"
-            data-connect-trigger="true"
-            onClick={(e) => {
-              e.stopPropagation();
-              setConnectOpen((prev) => !prev);
-            }}
-            className="pointer-events-auto inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-[3px] border border-arena-border-strong bg-arena-bg/95 px-2.5 py-1 text-xs font-medium text-arena-fg transition-colors hover:bg-arena-surface"
-          >
-            <span>Connect</span>
-            <ArrowRight className="h-3 w-3" aria-hidden="true" />
-          </button>
+          {/* Top row: borderless drag handle (left, manual mode only) & overflow trigger (right) */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center">
+              {draggable && (
+                <span
+                  title="Drag to reorder"
+                  aria-hidden="true"
+                  className="pointer-events-auto hidden [@media(hover:hover)_and_(pointer:fine)]:inline-flex cursor-grab items-center justify-center p-0.5 text-white/75 transition-colors hover:text-white active:cursor-grabbing"
+                >
+                  <GripVertical className="h-4 w-4" aria-hidden="true" />
+                </span>
+              )}
+            </div>
 
-          <div className="pointer-events-auto flex items-center gap-1">
-            {safeSourceUrl && (
-              <a
-                href={safeSourceUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={(e) => e.stopPropagation()}
-                title={`Open ${host || "source"}`}
-                aria-label={`Open external source ${host || ""}`}
-                className="inline-flex items-center justify-center rounded-[3px] border border-arena-border-strong bg-arena-bg/95 p-1.5 text-arena-fg transition-colors hover:bg-arena-surface"
-              >
-                <ExternalLink className="h-3 w-3" aria-hidden="true" />
-              </a>
-            )}
+            <div className="flex items-center">
+              {hasMenuActions && (
+                <button
+                  type="button"
+                  data-block-menu-trigger="true"
+                  aria-label="Block actions"
+                  aria-expanded={menuOpen}
+                  aria-haspopup="menu"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setConnectOpen(false);
+                    setMenuOpen((prev) => !prev);
+                  }}
+                  className="pointer-events-auto inline-flex cursor-pointer items-center justify-center p-0.5 text-white/80 transition-colors hover:text-white"
+                >
+                  <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
 
-            {onTogglePin && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onTogglePin(effectiveConnectionId);
-                }}
-                title={isPinned ? "Unpin block" : "Pin block"}
-                aria-label={isPinned ? "Unpin block" : "Pin block"}
-                className="hidden [@media(hover:hover)_and_(pointer:fine)]:inline-flex cursor-pointer items-center justify-center rounded-[3px] border border-arena-border-strong bg-arena-bg/95 p-1.5 text-arena-fg transition-colors hover:bg-arena-surface"
-              >
-                <ArenaIcon name={isPinned ? "Unpin" : "Pin"} size={12} />
-              </button>
-            )}
+          {/* Bottom-center: borderless Connect trigger + author & relative timestamp */}
+          <div className="flex flex-col items-center gap-1 pb-0.5 text-center">
+            <button
+              type="button"
+              data-connect-trigger="true"
+              onClick={(e) => {
+                e.stopPropagation();
+                setMenuOpen(false);
+                setConnectOpen((prev) => !prev);
+              }}
+              className="pointer-events-auto inline-flex cursor-pointer items-center justify-center gap-1.5 text-[13px] font-semibold tracking-tight text-white transition-opacity hover:opacity-80"
+            >
+              <span>Connect</span>
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
 
-            {onDisconnect && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDisconnect(effectiveConnectionId);
-                }}
-                title="Disconnect from channel"
-                aria-label="Disconnect block from channel"
-                className="hidden [@media(hover:hover)_and_(pointer:fine)]:inline-flex cursor-pointer items-center justify-center rounded-[3px] border border-arena-border-strong bg-arena-bg/95 p-1.5 text-arena-fg transition-colors hover:border-arena-private-border hover:bg-arena-private-bg hover:text-arena-private-fg"
-              >
-                <X className="h-3 w-3" aria-hidden="true" />
-              </button>
-            )}
+            <div className="flex max-w-full flex-col items-center text-[11px] leading-snug text-white/70">
+              <span className="max-w-full truncate">
+                Added by {authorDisplayName}
+              </span>
+              <span className="max-w-full truncate">{relativeAddedLabel}</span>
+            </div>
           </div>
         </div>
       </div>
+
+      {/* Anchored Top-Right Overflow Actions Menu */}
+      {menuOpen && hasMenuActions && (
+        <div className="absolute top-9 right-2.5 z-[25]">
+          <BlockCardActionMenu
+            open={menuOpen}
+            onClose={() => setMenuOpen(false)}
+            safeSourceUrl={safeSourceUrl}
+            host={host}
+            isPinned={isPinned}
+            onTogglePin={
+              onTogglePin
+                ? () => onTogglePin(effectiveConnectionId)
+                : undefined
+            }
+            onDisconnect={
+              onDisconnect
+                ? () => onDisconnect(effectiveConnectionId)
+                : undefined
+            }
+          />
+        </div>
+      )}
 
       {/* Anchored Connect Popover */}
       {connectOpen && (

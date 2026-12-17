@@ -28,6 +28,7 @@ import {
 import { invalidateMediaAuthCache } from "@/lib/media-access";
 import { scheduleDebouncedUserPush } from "@/lib/queue";
 import { BLOCK_SUMMARY_COLUMNS } from "@/lib/serializers";
+import { writeThroughUpdateChannelToArena } from "@/lib/sync-engine";
 import type {
   ChannelDetail,
   ChannelSummary,
@@ -469,8 +470,35 @@ export async function PATCH(
       invalidateMediaAuthCache();
     }
 
+    let arenaSync;
+    const hasMetadataEdit =
+      parsed.data.title !== undefined ||
+      parsed.data.descriptionMd !== undefined ||
+      parsed.data.visibility !== undefined;
+
     if (updated.bridgeSyncMode === "bidirectional") {
-      void scheduleDebouncedUserPush(updated.ownerId);
+      const writeThrough = await writeThroughUpdateChannelToArena({
+        userId: updated.ownerId,
+        channel: {
+          id: updated.id,
+          title: updated.title,
+          descriptionMd: updated.descriptionMd,
+          visibility: updated.visibility,
+          bridgeSyncMode: updated.bridgeSyncMode,
+          arenaChannelId: updated.arenaChannelId,
+        },
+      });
+      arenaSync = writeThrough.feedback;
+      if (writeThrough.needsQueue) {
+        void scheduleDebouncedUserPush(updated.ownerId);
+      }
+    } else if (hasMetadataEdit) {
+      arenaSync = {
+        status: "local_only" as const,
+        action: "updated" as const,
+        channelTitle: updated.title,
+        reason: "Channel is set to local-only or pull mirror.",
+      };
     }
 
     const [{ count }] = await db
@@ -499,7 +527,10 @@ export async function PATCH(
       blockCount: Number(count ?? 0),
     };
 
-    return NextResponse.json({ channel: summary });
+    return NextResponse.json({
+      channel: summary,
+      ...(arenaSync ? { arenaSync } : {}),
+    });
   } catch (error) {
     return apiErrorResponse(error);
   }

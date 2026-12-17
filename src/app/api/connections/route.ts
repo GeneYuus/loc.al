@@ -27,6 +27,10 @@ import {
 } from "@/lib/demo-store";
 import { invalidateMediaAuthCache } from "@/lib/media-access";
 import { scheduleDebouncedUserPush } from "@/lib/queue";
+import {
+  writeThroughConnectToArena,
+  writeThroughDisconnectFromArena,
+} from "@/lib/sync-engine";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -266,6 +270,7 @@ export async function POST(request: NextRequest) {
       .select({
         id: channels.id,
         ownerId: channels.ownerId,
+        title: channels.title,
         visibility: channels.visibility,
         bridgeSyncMode: channels.bridgeSyncMode,
         arenaChannelId: channels.arenaChannelId,
@@ -289,6 +294,8 @@ export async function POST(request: NextRequest) {
     const [targetBlock] = await db
       .select({
         id: blocks.id,
+        type: blocks.type,
+        arenaBlockId: blocks.arenaBlockId,
         linkedChannelId: blocks.linkedChannelId,
         syncState: blocks.syncState,
         onlinePrunedAt: blocks.onlinePrunedAt,
@@ -354,6 +361,19 @@ export async function POST(request: NextRequest) {
       })
       .returning();
 
+    let connectableId: number | null = targetBlock.arenaBlockId;
+    const connectableType: "Block" | "Channel" =
+      targetBlock.type === "Channel" ? "Channel" : "Block";
+
+    if (connectableType === "Channel" && targetBlock.linkedChannelId) {
+      const [linkedCh] = await db
+        .select({ arenaChannelId: channels.arenaChannelId })
+        .from(channels)
+        .where(eq(channels.id, targetBlock.linkedChannelId))
+        .limit(1);
+      connectableId = linkedCh?.arenaChannelId ?? null;
+    }
+
     if (isBidirectional) {
       if (targetBlock.syncState === "local_only" && !targetBlock.onlinePrunedAt) {
         await db
@@ -361,6 +381,25 @@ export async function POST(request: NextRequest) {
           .set({ syncState: "pending_push", updatedAt: new Date() })
           .where(eq(blocks.id, blockId));
       }
+    }
+
+    const isOwnTargetChannel = targetChannel.ownerId === owner.id;
+    const writeThrough = isOwnTargetChannel
+      ? await writeThroughConnectToArena({
+          userId: owner.id,
+          connectionId: created.id,
+          channel: {
+            id: targetChannel.id,
+            title: targetChannel.title,
+            bridgeSyncMode: targetChannel.bridgeSyncMode,
+            arenaChannelId: targetChannel.arenaChannelId,
+          },
+          connectableId,
+          connectableType,
+        })
+      : null;
+
+    if (writeThrough?.needsQueue) {
       void scheduleDebouncedUserPush(targetChannel.ownerId);
     }
 
@@ -375,8 +414,15 @@ export async function POST(request: NextRequest) {
       {
         connection: {
           ...created,
+          syncState:
+            writeThrough?.feedback.status === "synced"
+              ? "synced"
+              : created.syncState,
+          arenaConnectionId:
+            writeThrough?.arenaConnectionId ?? created.arenaConnectionId,
           connectedAt: created.connectedAt.toISOString(),
         },
+        ...(writeThrough ? { arenaSync: writeThrough.feedback } : {}),
       },
       { status: 201 }
     );
@@ -677,7 +723,12 @@ export async function DELETE(request: NextRequest) {
         channelId: connections.channelId,
         blockId: connections.blockId,
         connectedById: connections.connectedById,
+        arenaConnectionId: connections.arenaConnectionId,
+        syncState: connections.syncState,
+        onlinePrunedAt: connections.onlinePrunedAt,
         channelOwnerId: channels.ownerId,
+        bridgeSyncMode: channels.bridgeSyncMode,
+        channelTitle: channels.title,
       })
       .from(connections)
       .innerJoin(channels, eq(connections.channelId, channels.id))
@@ -717,6 +768,18 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
+    const arenaSync =
+      existingConn.channelOwnerId === writeAuth.actor.id
+        ? await writeThroughDisconnectFromArena({
+            userId: writeAuth.actor.id,
+            bridgeSyncMode: existingConn.bridgeSyncMode,
+            arenaConnectionId: existingConn.arenaConnectionId,
+            syncState: existingConn.syncState,
+            onlinePrunedAt: existingConn.onlinePrunedAt,
+            channelTitle: existingConn.channelTitle,
+          })
+        : undefined;
+
     await db
       .update(channels)
       .set({ updatedAt: new Date() })
@@ -729,6 +792,7 @@ export async function DELETE(request: NextRequest) {
       connectionId: deleted.id,
       channelId: deleted.channelId,
       blockId: deleted.blockId,
+      ...(arenaSync ? { arenaSync } : {}),
     });
   } catch (error) {
     return apiErrorResponse(error);

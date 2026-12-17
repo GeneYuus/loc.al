@@ -9,8 +9,9 @@ import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
 import { useKeyboardListNavigation } from "@/hooks/use-keyboard-list-navigation";
 import { glassPopoverVariants } from "@/lib/motion";
 import { invalidateRouteCache, safeReadJson } from "@/lib/route-cache";
+import { emitArenaSyncToast } from "@/lib/sync-toast";
 import type { ChannelVisibility } from "@/lib/tokens";
-import type { ChannelSummary } from "@/lib/types";
+import type { ArenaSyncFeedback, ChannelSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
@@ -177,11 +178,15 @@ export function ConnectPopover({
             promptSignIn("disconnect blocks from channels");
             return;
           }
+          const payload = await safeReadJson<{
+            error?: string;
+            arenaSync?: ArenaSyncFeedback;
+          }>(res);
           if (!res.ok) {
-            const payload = await safeReadJson<{ error?: string }>(res);
             setError(payload.error ?? "Failed to disconnect.");
             return;
           }
+          emitArenaSyncToast(payload.arenaSync);
           setConnectedIds((prev) => {
             const next = new Set(prev);
             next.delete(channel.id);
@@ -202,11 +207,15 @@ export function ConnectPopover({
             promptSignIn("connect channels");
             return;
           }
+          const payload = await safeReadJson<{
+            error?: string;
+            arenaSync?: ArenaSyncFeedback;
+          }>(res);
           if (!res.ok) {
-            const payload = await safeReadJson<{ error?: string }>(res);
             setError(payload.error ?? "Failed to nest channel.");
             return;
           }
+          emitArenaSyncToast(payload.arenaSync);
           setConnectedIds((prev) => new Set(prev).add(channel.id));
         } else {
           const res = await fetch("/api/connections", {
@@ -219,11 +228,15 @@ export function ConnectPopover({
             promptSignIn("connect blocks to channels");
             return;
           }
+          const payload = await safeReadJson<{
+            error?: string;
+            arenaSync?: ArenaSyncFeedback;
+          }>(res);
           if (!res.ok) {
-            const payload = await safeReadJson<{ error?: string }>(res);
             setError(payload.error ?? "Failed to connect.");
             return;
           }
+          emitArenaSyncToast(payload.arenaSync);
           setConnectedIds((prev) => new Set(prev).add(channel.id));
         }
         invalidateRouteCache("/api/channels");
@@ -300,7 +313,12 @@ export function ConnectPopover({
             body: JSON.stringify({ channelId: newChannel.id, blockId }),
           });
 
+      const connPayload = await safeReadJson<{
+        error?: string;
+        arenaSync?: ArenaSyncFeedback;
+      }>(connRes);
       if (connRes.ok) {
+        emitArenaSyncToast(connPayload.arenaSync);
         setChannels((prev) => [newChannel, ...prev]);
         setConnectedIds((prev) => new Set(prev).add(newChannel.id));
         setQuery("");
@@ -310,8 +328,7 @@ export function ConnectPopover({
         invalidateRouteCache("/api/users");
         onConnectionsChanged?.();
       } else {
-        const errPayload = await safeReadJson<{ error?: string }>(connRes);
-        setError(errPayload.error ?? "Channel created, but connect failed.");
+        setError(connPayload.error ?? "Channel created, but connect failed.");
       }
     } catch {
       setError("Unable to create channel.");

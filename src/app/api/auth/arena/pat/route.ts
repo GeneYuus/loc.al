@@ -9,6 +9,7 @@ import { encryptSecret } from "@/lib/crypto";
 import { saveDemoArenaPat } from "@/lib/demo-arena-cred";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { syncDemoUserWithArenaIdentity } from "@/lib/demo-store";
+import { upgradeOwnedPullMirrorChannelsToBidirectional } from "@/lib/sync-engine";
 import type { ArenaConnectionSummary } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -131,6 +132,10 @@ export async function POST(request: NextRequest) {
       arenaUsername: verified.arenaUsername,
       arenaFullName: verified.arenaFullName,
     });
+
+    if (verified.scope === "write") {
+      await upgradeOwnedPullMirrorChannelsToBidirectional(session.user.id);
+    }
 
     const arenaConnection: ArenaConnectionSummary = {
       connected: true,

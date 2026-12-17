@@ -61,8 +61,8 @@ async function processArenaBridgeJob(job: Job) {
         actorUserId: data.actorUserId ?? null,
       });
 
-      // If any destination channel is bidirectionally synced for this user,
-      // mark the new connection pending_push and schedule an immediate push.
+      // Reconcile bidirectional destination channels: mark pre-synced remote
+      // connections immediately as "synced" and queue only remaining ones.
       if (data.actorUserId && data.localChannelIds.length > 0 && result.localBlockId) {
         try {
           const bidirTargets = await db
@@ -76,19 +76,41 @@ async function processArenaBridgeJob(job: Job) {
               )
             );
           if (bidirTargets.length > 0) {
-            await db
-              .update(connections)
-              .set({ syncState: "pending_push" })
-              .where(
-                and(
-                  eq(connections.blockId, result.localBlockId),
-                  inArray(
-                    connections.channelId,
-                    bidirTargets.map((c) => c.id)
+            const preSynced = data.preSyncedConnections ?? {};
+            const remainingBidirIds: string[] = [];
+
+            for (const target of bidirTargets) {
+              const preSyncedConnId = preSynced[target.id];
+              if (typeof preSyncedConnId === "number") {
+                await db
+                  .update(connections)
+                  .set({
+                    syncState: "synced",
+                    arenaConnectionId: preSyncedConnId,
+                  })
+                  .where(
+                    and(
+                      eq(connections.blockId, result.localBlockId),
+                      eq(connections.channelId, target.id)
+                    )
+                  );
+              } else {
+                remainingBidirIds.push(target.id);
+              }
+            }
+
+            if (remainingBidirIds.length > 0) {
+              await db
+                .update(connections)
+                .set({ syncState: "pending_push" })
+                .where(
+                  and(
+                    eq(connections.blockId, result.localBlockId),
+                    inArray(connections.channelId, remainingBidirIds)
                   )
-                )
-              );
-            void scheduleDebouncedUserPush(data.actorUserId);
+                );
+              void scheduleDebouncedUserPush(data.actorUserId);
+            }
           }
         } catch (err) {
           console.warn(

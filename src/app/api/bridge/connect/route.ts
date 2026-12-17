@@ -21,6 +21,7 @@ import {
   connectExistingDemoArenaBlock,
 } from "@/lib/demo-store";
 import { enqueueBridgeBlock } from "@/lib/queue";
+import { writeThroughBridgeConnectToArena } from "@/lib/sync-engine";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -96,7 +97,10 @@ export async function POST(request: NextRequest) {
       .select({
         id: channels.id,
         ownerId: channels.ownerId,
+        title: channels.title,
         visibility: channels.visibility,
+        bridgeSyncMode: channels.bridgeSyncMode,
+        arenaChannelId: channels.arenaChannelId,
       })
       .from(channels)
       .where(inArray(channels.id, uniqueChannelIds));
@@ -123,13 +127,26 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    const { feedback: arenaSync, preSyncedConnections } =
+      await writeThroughBridgeConnectToArena({
+        userId: writeAuth.actor.id,
+        arenaBlockId: parsed.data.arenaBlockId,
+        targetChannels,
+      });
+
     const job = await enqueueBridgeBlock({
       arenaBlockId: parsed.data.arenaBlockId,
       localChannelIds: uniqueChannelIds,
       actorUserId: writeAuth.actor.id,
+      ...(Object.keys(preSyncedConnections).length > 0
+        ? { preSyncedConnections }
+        : {}),
     });
 
-    return NextResponse.json({ job }, { status: 202 });
+    return NextResponse.json(
+      { job, ...(arenaSync ? { arenaSync } : {}) },
+      { status: 202 }
+    );
   } catch (error) {
     return arenaBridgeErrorResponse(error);
   }

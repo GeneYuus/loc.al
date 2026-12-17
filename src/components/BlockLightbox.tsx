@@ -51,8 +51,10 @@ import {
 } from "@/lib/motion";
 import { buildCanonicalBlockId } from "@/lib/pagination";
 import { invalidateRouteCache, safeReadJson } from "@/lib/route-cache";
+import { emitArenaSyncToast } from "@/lib/sync-toast";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
+  ArenaSyncFeedback,
   BlockDetail,
   BridgeJobStatus,
   ChannelSummary,
@@ -694,11 +696,16 @@ export function BlockLightbox({
         promptSignIn("edit block metadata");
         return;
       }
-      const data = await safeReadJson<{ block?: BlockDetail; error?: string }>(res);
+      const data = await safeReadJson<{
+        block?: BlockDetail;
+        arenaSync?: ArenaSyncFeedback;
+        error?: string;
+      }>(res);
       if (!res.ok || !data.block) {
         setError(data.error ?? "Failed to save changes.");
         return;
       }
+      emitArenaSyncToast(data.arenaSync);
       setBlock(data.block);
       setEditModalOpen(false);
       setMetaSavedNotice(true);
@@ -797,6 +804,8 @@ export function BlockLightbox({
         return;
       }
       if (res.ok) {
+        const payload = await safeReadJson<{ arenaSync?: ArenaSyncFeedback }>(res);
+        emitArenaSyncToast(payload.arenaSync);
         invalidateRouteCache("/api/channels");
         invalidateRouteCache("/api/feed");
         invalidateRouteCache("/api/blocks");
@@ -995,12 +1004,14 @@ export function BlockLightbox({
       const data = (await res.json()) as {
         block?: { id?: string } | null;
         job?: BridgeJobStatus | null;
+        arenaSync?: ArenaSyncFeedback;
         error?: string;
       };
       if (!res.ok) {
         setDiscConnectErr(data.error ?? "Could not connect Are.na block.");
         return;
       }
+      emitArenaSyncToast(data.arenaSync);
       setDiscConnectMsg(
         data.block?.id
           ? "Saved to archive."

@@ -13,6 +13,7 @@ import {
 } from "@/lib/arena-oauth";
 import { buildSessionCookieOptions } from "@/lib/auth";
 import { encryptSecret } from "@/lib/crypto";
+import { upgradeOwnedPullMirrorChannelsToBidirectional } from "@/lib/sync-engine";
 import type { ArenaConnectionSummary } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -146,6 +147,10 @@ export async function GET(request: NextRequest) {
       arenaUsername: verified.arenaUsername,
       arenaFullName: verified.arenaFullName,
     });
+
+    if (verified.scope === "write") {
+      await upgradeOwnedPullMirrorChannelsToBidirectional(pending.userId);
+    }
 
     const connection: ArenaConnectionSummary = {
       connected: true,
