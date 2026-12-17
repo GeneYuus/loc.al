@@ -9,8 +9,11 @@ import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { BlockCard } from "@/components/BlockCard";
 import { EditToggleModal } from "@/components/EditToggleModal";
+import {
+  InfiniteScrollSentinel,
+  useInfiniteScrollBatch,
+} from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
-import { PaginationBar } from "@/components/PaginationBar";
 import { useTheme } from "@/hooks/use-theme";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import { subscribeBlockCreatedEvent } from "@/lib/create-flow";
@@ -18,8 +21,6 @@ import { toMediaUrl } from "@/lib/media-url";
 import {
   buildUrlWithParams,
   DEFAULT_GRID_PAGE_SIZE,
-  paginateItems,
-  parsePageParam,
 } from "@/lib/pagination";
 import {
   channelRouteKey,
@@ -110,8 +111,6 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
   const rawOrigin = searchParams.get("origin");
   const origin: OriginFilter =
     rawOrigin === "local" || rawOrigin === "arena_bridged" ? rawOrigin : "all";
-
-  const currentPage = parsePageParam(searchParams.get("page"));
 
   const updateUrlParams = useCallback(
     (
@@ -338,9 +337,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
     };
 
     const fetcher = async (): Promise<ProfileResponse> => {
-      const payload = await fetchJsonRoute<ProfileResponse>(routeKey, {
-        signal: controller.signal,
-      });
+      const payload = await fetchJsonRoute<ProfileResponse>(routeKey);
       if (!payload || !payload.user) {
         throw new RouteFetchError("Profile not found.", {
           status: 404,
@@ -352,6 +349,9 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
 
     const cached = getCachedRoute<ProfileResponse>(routeKey, { touch: true });
     if (cached?.data?.user && reloadTick === 0) {
+      queueMicrotask(() => {
+        applyProfile(cached.data);
+      });
       if (Date.now() - cached.fetchedAt >= ROUTE_CACHE_DEFAULT_STALE_MS) {
         void fetchRouteSWR<ProfileResponse>(routeKey, fetcher, {
           signal: controller.signal,
@@ -447,18 +447,36 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
     if (data?.collectedBlocks?.length) seedBlockPreviews(data.collectedBlocks);
   }, [data?.blocks, data?.collectedBlocks]);
 
-  const paginatedChannels = useMemo(
-    () => paginateItems(data?.channels ?? [], currentPage, 18),
-    [data?.channels, currentPage]
+  const channelsBatch = useInfiniteScrollBatch(
+    data?.channels.length ?? 0,
+    18,
+    `${routeKey}|channels|${reloadTick}`,
+    activeTab === "channels" && !loading
   );
-  const paginatedBlocks = useMemo(
-    () => paginateItems(data?.blocks ?? [], currentPage, DEFAULT_GRID_PAGE_SIZE),
-    [data?.blocks, currentPage]
+  const blocksBatch = useInfiniteScrollBatch(
+    data?.blocks.length ?? 0,
+    DEFAULT_GRID_PAGE_SIZE,
+    `${routeKey}|blocks|${reloadTick}`,
+    activeTab === "blocks" && !loading
   );
-  const paginatedCollected = useMemo(
-    () =>
-      paginateItems(collectedBlocks, currentPage, DEFAULT_GRID_PAGE_SIZE),
-    [collectedBlocks, currentPage]
+  const collectedBatch = useInfiniteScrollBatch(
+    collectedBlocks.length,
+    DEFAULT_GRID_PAGE_SIZE,
+    `${routeKey}|collected|${reloadTick}`,
+    activeTab === "collected" && !loading
+  );
+
+  const visibleChannels = useMemo(
+    () => (data?.channels ?? []).slice(0, channelsBatch.visibleCount),
+    [channelsBatch.visibleCount, data?.channels]
+  );
+  const visibleBlocks = useMemo(
+    () => (data?.blocks ?? []).slice(0, blocksBatch.visibleCount),
+    [blocksBatch.visibleCount, data?.blocks]
+  );
+  const visibleCollected = useMemo(
+    () => collectedBlocks.slice(0, collectedBatch.visibleCount),
+    [collectedBatch.visibleCount, collectedBlocks]
   );
 
   const isRemoteArenaProfile = data?.source === "arena_remote";
@@ -474,9 +492,36 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
     <div className="min-h-screen bg-arena-bg text-arena-fg">
       <main className="mx-auto max-w-[1440px] px-[65px] py-[35px] max-[520px]:p-[15px] max-[520px]:pb-[78px]">
         {loading && !data ? (
-          <p className="py-16 text-center text-sm text-arena-fg-muted">
-            Loading profile...
-          </p>
+          <div
+            aria-busy="true"
+            aria-label="Loading profile"
+            className="animate-pulse"
+          >
+            <section className="border-b border-arena-surface pb-8">
+              <div className="space-y-3">
+                <div className="h-3.5 w-28 rounded-[2px] bg-arena-surface" />
+                <div className="h-9 w-64 max-w-full rounded-[2px] bg-arena-surface md:h-10" />
+                <div className="h-3.5 w-44 rounded-[2px] bg-arena-surface" />
+              </div>
+              <div className="mt-7 flex flex-wrap items-center justify-between gap-4">
+                <div className="h-9 w-72 max-w-full rounded-[3px] border border-arena-border bg-arena-surface" />
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="h-9 w-36 rounded-[3px] border border-arena-border bg-arena-surface" />
+                  <div className="h-9 w-48 rounded-[3px] border border-arena-border bg-arena-surface" />
+                </div>
+              </div>
+            </section>
+            <section className="pt-8">
+              <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+                {Array.from({ length: 6 }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    className="h-[240px] rounded-[3px] border border-arena-border bg-arena-surface/70 p-4"
+                  />
+                ))}
+              </div>
+            </section>
+          </div>
         ) : dbUnavailable || error || !data ? (
           <section className="mx-auto my-12 max-w-lg rounded-[3px] border border-arena-border bg-arena-surface p-8">
             <h1 className="text-lg font-medium text-arena-fg">
@@ -642,7 +687,6 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                       onClick={() =>
                         updateUrlParams({
                           tab: tab.id === "channels" ? null : tab.id,
-                          page: null,
                         })
                       }
                       className={cn(
@@ -676,7 +720,6 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                         const nextSort = e.target.value as ProfileSortMode;
                         updateUrlParams({
                           sort: nextSort === "updated" ? null : nextSort,
-                          page: null,
                         });
                       }}
                       aria-label="Sort profile items"
@@ -703,7 +746,6 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                             onClick={() =>
                               updateUrlParams({
                                 visibility: vis === "all" ? null : vis,
-                                page: null,
                               })
                             }
                             className={cn(
@@ -740,7 +782,6 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                           onClick={() =>
                             updateUrlParams({
                               origin: opt.id === "all" ? null : opt.id,
-                              page: null,
                             })
                           }
                           className={cn(
@@ -788,7 +829,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                   </div>
                 ) : (
                   <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-                    {paginatedChannels.items.map((channel) => {
+                    {visibleChannels.map((channel) => {
                       const mirroring = mirroringChannelId === channel.id;
                       const channelHref = isRemoteArenaProfile
                         ? `/bridge?q=${encodeURIComponent(
@@ -935,21 +976,11 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                     })}
                   </div>
                 )}
-                {data.channels.length > 0 && (
-                  <PaginationBar
-                    className="mt-8"
-                    page={paginatedChannels.page}
-                    totalPages={paginatedChannels.totalPages}
-                    totalItems={paginatedChannels.totalItems}
-                    itemLabel={data.channels.length === 1 ? "channel" : "channels"}
-                    onPageChange={(p) =>
-                      updateUrlParams({ page: p > 1 ? p : null }, true)
-                    }
-                    getPageHref={(p) =>
-                      buildUrlWithParams(pathname, searchParams, {
-                        page: p > 1 ? p : null,
-                      })
-                    }
+                {channelsBatch.hasMore && (
+                  <InfiniteScrollSentinel
+                    className="mt-6"
+                    onIntersect={channelsBatch.loadMore}
+                    triggerKey={channelsBatch.visibleCount}
                   />
                 )}
               </section>
@@ -971,7 +1002,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                 ) : (
                   <>
                     <div className="arena-block-grid">
-                      {paginatedBlocks.items.map((block, idx) => (
+                      {visibleBlocks.map((block, idx) => (
                         <BlockCard
                           key={block.id}
                           block={block}
@@ -981,21 +1012,13 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                         />
                       ))}
                     </div>
-                    <PaginationBar
-                      className="mt-8"
-                      page={paginatedBlocks.page}
-                      totalPages={paginatedBlocks.totalPages}
-                      totalItems={paginatedBlocks.totalItems}
-                      itemLabel={data.blocks.length === 1 ? "block" : "blocks"}
-                      onPageChange={(p) =>
-                        updateUrlParams({ page: p > 1 ? p : null }, true)
-                      }
-                      getPageHref={(p) =>
-                        buildUrlWithParams(pathname, searchParams, {
-                          page: p > 1 ? p : null,
-                        })
-                      }
-                    />
+                    {blocksBatch.hasMore && (
+                      <InfiniteScrollSentinel
+                        className="mt-6"
+                        onIntersect={blocksBatch.loadMore}
+                        triggerKey={blocksBatch.visibleCount}
+                      />
+                    )}
                   </>
                 )}
               </section>
@@ -1017,7 +1040,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                 ) : (
                   <>
                     <div className="arena-block-grid">
-                      {paginatedCollected.items.map((block, idx) => (
+                      {visibleCollected.map((block, idx) => (
                         <BlockCard
                           key={block.id}
                           block={block}
@@ -1027,23 +1050,13 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                         />
                       ))}
                     </div>
-                    <PaginationBar
-                      className="mt-8"
-                      page={paginatedCollected.page}
-                      totalPages={paginatedCollected.totalPages}
-                      totalItems={paginatedCollected.totalItems}
-                      itemLabel={
-                        collectedBlocks.length === 1 ? "block" : "blocks"
-                      }
-                      onPageChange={(p) =>
-                        updateUrlParams({ page: p > 1 ? p : null }, true)
-                      }
-                      getPageHref={(p) =>
-                        buildUrlWithParams(pathname, searchParams, {
-                          page: p > 1 ? p : null,
-                        })
-                      }
-                    />
+                    {collectedBatch.hasMore && (
+                      <InfiniteScrollSentinel
+                        className="mt-6"
+                        onIntersect={collectedBatch.loadMore}
+                        triggerKey={collectedBatch.visibleCount}
+                      />
+                    )}
                   </>
                 )}
               </section>

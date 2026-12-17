@@ -31,6 +31,7 @@ import {
   type RemoteIdentityCandidate,
 } from "@/lib/arena-bridge-core";
 import { resolveArenaTokenForUser } from "@/lib/arena-credentials";
+import { syncLocalUserWithArenaIdentity } from "@/lib/arena-identity";
 import {
   parseArenaTimestamp,
   resolveCanonicalBlockTimestamps,
@@ -1230,11 +1231,13 @@ export async function runUserPullSync(params: {
       params.clientOverride ?? createArenaV3Client({ resolved });
 
     let arenaUsername = cred?.arenaUsername?.trim() || resolved.arenaUsername;
+    let arenaFullName: string | null = null;
     let myArenaUserId: number | null =
       cred?.arenaUserId ?? resolved.arenaUserId ?? null;
     if (!arenaUsername || myArenaUserId === null) {
       const me = await client.me.get();
       arenaUsername = arenaUsername || me.slug;
+      arenaFullName = typeof me.name === "string" ? me.name : null;
       myArenaUserId = myArenaUserId ?? me.id;
       if (cred) {
         await db
@@ -1246,6 +1249,15 @@ export async function runUserPullSync(params: {
           })
           .where(eq(arenaCredentials.userId, params.userId));
       }
+    }
+
+    if (arenaUsername && !params.clientOverride) {
+      await syncLocalUserWithArenaIdentity({
+        userId: params.userId,
+        arenaUserId: myArenaUserId,
+        arenaUsername,
+        arenaFullName,
+      });
     }
 
     await params.onProgress?.({

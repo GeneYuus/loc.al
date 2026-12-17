@@ -1,13 +1,14 @@
-import { and, eq, isNull } from "drizzle-orm";
 import { NextResponse, type NextRequest } from "next/server";
 import { db } from "@/db";
-import { arenaCredentials, users } from "@/db/schema";
+import { arenaCredentials } from "@/db/schema";
 import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
+import { syncLocalUserWithArenaIdentity } from "@/lib/arena-identity";
 import { verifyArenaTokenLive } from "@/lib/arena-oauth";
 import { getOptionalSession, isAllowedCookieOrigin } from "@/lib/auth";
 import { encryptSecret } from "@/lib/crypto";
 import { saveDemoArenaPat } from "@/lib/demo-arena-cred";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
+import { syncDemoUserWithArenaIdentity } from "@/lib/demo-store";
 import type { ArenaConnectionSummary } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -37,7 +38,14 @@ export async function POST(request: NextRequest) {
     if (isDemoModeEnabled()) {
       try {
         const saved = await saveDemoArenaPat(rawToken);
-        return NextResponse.json(saved);
+        await syncDemoUserWithArenaIdentity({
+          arenaUsername: saved.arenaConnection.arenaUsername,
+          arenaFullName: saved.arenaFullName ?? null,
+        });
+        return NextResponse.json({
+          arenaConnection: saved.arenaConnection,
+          warning: saved.warning,
+        });
       } catch (verifyErr) {
         return NextResponse.json(
           {
@@ -117,16 +125,12 @@ export async function POST(request: NextRequest) {
         lastVerifiedAt: arenaCredentials.lastVerifiedAt,
       });
 
-    try {
-      await db
-        .update(users)
-        .set({ arenaUserId: verified.arenaUserId })
-        .where(
-          and(eq(users.id, session.user.id), isNull(users.arenaUserId))
-        );
-    } catch {
-      // Ignore if another local user already linked the same arena_user_id
-    }
+    await syncLocalUserWithArenaIdentity({
+      userId: session.user.id,
+      arenaUserId: verified.arenaUserId,
+      arenaUsername: verified.arenaUsername,
+      arenaFullName: verified.arenaFullName,
+    });
 
     const arenaConnection: ArenaConnectionSummary = {
       connected: true,

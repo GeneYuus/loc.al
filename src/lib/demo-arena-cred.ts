@@ -170,6 +170,7 @@ export async function saveDemoArenaPat(
   }
 ): Promise<{
   arenaConnection: ArenaConnectionSummary;
+  arenaFullName: string | null;
   warning: string | null;
 }> {
   const trimmed = rawToken.trim();
@@ -206,6 +207,7 @@ export async function saveDemoArenaPat(
       connectedAt: stored.connectedAt,
       lastVerifiedAt: stored.lastVerifiedAt,
     },
+    arenaFullName: stored.arenaFullName,
     warning:
       stored.scope === "read"
         ? "Read-only token verified. Pull sync and live Are.na browsing are enabled; pushing edits back to Are.na requires a write-scoped token."

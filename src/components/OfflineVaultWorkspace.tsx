@@ -20,6 +20,10 @@ import {
 } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { EditToggleModal } from "@/components/EditToggleModal";
+import {
+  InfiniteScrollSentinel,
+  useInfiniteScrollBatch,
+} from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { useVaultOverlay } from "@/components/VaultOverlayProvider";
 import { toMediaUrl } from "@/lib/media-url";
@@ -84,71 +88,6 @@ function formatSyncModeLabel(mode: ChannelSummary["bridgeSyncMode"]): string {
 const OFFLINE_CHANNEL_BATCH_SIZE = 24;
 const OFFLINE_BLOCK_BATCH_SIZE = 36;
 const OFFLINE_PRUNED_BATCH_SIZE = 36;
-
-function InfiniteScrollSentinel({ onIntersect }: { onIntersect: () => void }) {
-  const nodeRef = useRef<HTMLDivElement | null>(null);
-  const onIntersectRef = useRef(onIntersect);
-
-  useEffect(() => {
-    onIntersectRef.current = onIntersect;
-  }, [onIntersect]);
-
-  useEffect(() => {
-    const node = nodeRef.current;
-    if (!node || typeof IntersectionObserver === "undefined") {
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          onIntersectRef.current();
-        }
-      },
-      { rootMargin: "320px 0px" }
-    );
-    observer.observe(node);
-
-    return () => {
-      observer.disconnect();
-    };
-  }, []);
-
-  return <div ref={nodeRef} aria-hidden="true" className="h-4 w-full" />;
-}
-
-function useInfiniteScrollBatch(
-  totalCount: number,
-  batchSize: number,
-  resetKey: string,
-  enabled: boolean
-) {
-  const [batchState, setBatchState] = useState(() => ({
-    resetKey,
-    count: batchSize,
-  }));
-
-  const currentCount =
-    batchState.resetKey === resetKey ? batchState.count : batchSize;
-  const effectiveCount = Math.min(currentCount, totalCount);
-  const hasMore = enabled && effectiveCount < totalCount;
-
-  const loadMore = useCallback(() => {
-    setBatchState((prev) => {
-      const base = prev.resetKey === resetKey ? prev.count : batchSize;
-      return {
-        resetKey,
-        count: Math.min(totalCount, base + batchSize),
-      };
-    });
-  }, [resetKey, totalCount, batchSize]);
-
-  return {
-    visibleCount: effectiveCount,
-    hasMore,
-    loadMore,
-  };
-}
 
 export function OfflineVaultWorkspace() {
   const router = useRouter();

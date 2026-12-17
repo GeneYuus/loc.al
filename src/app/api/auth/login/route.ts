@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { NextResponse, type NextRequest } from "next/server";
 import { db } from "@/db";
 import { arenaCredentials, userPreferences, users } from "@/db/schema";
@@ -39,7 +39,7 @@ export async function POST(request: NextRequest) {
 
     const rawUsername =
       typeof body?.username === "string"
-        ? body.username.trim().toLowerCase()
+        ? body.username.trim().replace(/^@+/, "").toLowerCase()
         : "";
     const password = typeof body?.password === "string" ? body.password : "";
 
@@ -69,11 +69,21 @@ export async function POST(request: NextRequest) {
 
     await ensureDbAndOwner();
 
-    const [foundUser] = await db
+    let [foundUser] = await db
       .select()
       .from(users)
-      .where(eq(users.username, rawUsername))
+      .where(sql`lower(${users.username}) = ${rawUsername}`)
       .limit(1);
+
+    if (!foundUser) {
+      const [linked] = await db
+        .select({ user: users })
+        .from(arenaCredentials)
+        .innerJoin(users, eq(arenaCredentials.userId, users.id))
+        .where(sql`lower(${arenaCredentials.arenaUsername}) = ${rawUsername}`)
+        .limit(1);
+      foundUser = linked?.user;
+    }
 
     if (!foundUser || !foundUser.passwordHash) {
       await recordLoginFailure(clientIp, rawUsername);

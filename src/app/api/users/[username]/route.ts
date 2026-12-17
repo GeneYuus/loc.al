@@ -2,7 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql, type SQL } from "drizzle-orm";
 import { ArenaNotFoundError, ArenaRateLimitError } from "@aredotna/sdk";
 import { db } from "@/db";
-import { blocks, channels, comments, connections, users } from "@/db/schema";
+import {
+  arenaCredentials,
+  blocks,
+  channels,
+  comments,
+  connections,
+  users,
+} from "@/db/schema";
 import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
 import { inspectArenaTarget } from "@/lib/arena-bridge";
 import {
@@ -265,7 +272,17 @@ export async function GET(
         .limit(1),
     ]);
     const viewerId = session?.user.id ?? null;
-    const user = userRows[0];
+    let user = userRows[0];
+
+    if (!user && cleanedUsername) {
+      const linkedRows = await db
+        .select({ user: users })
+        .from(arenaCredentials)
+        .innerJoin(users, eq(arenaCredentials.userId, users.id))
+        .where(sql`lower(${arenaCredentials.arenaUsername}) = ${cleanedUsername}`)
+        .limit(1);
+      user = linkedRows[0]?.user;
+    }
 
     if (!user) {
       return resolveRemoteArenaUserFallback({

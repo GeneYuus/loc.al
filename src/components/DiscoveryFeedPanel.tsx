@@ -1,14 +1,17 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Check, CheckCircle2, Plus, X } from "lucide-react";
 import { useAppChrome } from "@/components/AppChrome";
 import { useAuth } from "@/components/AuthProvider";
 import { BlockLightbox } from "@/components/BlockLightbox";
+import {
+  InfiniteScrollSentinel,
+  useInfiniteScrollBatch,
+} from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
-import { PaginationBar } from "@/components/PaginationBar";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import { generateDiscoverySeed } from "@/lib/feed-ranker";
 import { toMediaUrl } from "@/lib/media-url";
@@ -16,8 +19,6 @@ import {
   buildCanonicalBlockId,
   buildUrlWithParams,
   DEFAULT_GRID_PAGE_SIZE,
-  paginateItems,
-  parsePageParam,
 } from "@/lib/pagination";
 import {
   channelRouteKey,
@@ -330,7 +331,6 @@ export function DiscoveryFeedPanel({
   const rawSort = searchParams.get("sort");
   const sortMode: ExploreSortMode = rawSort === "random" ? "random" : "recent";
   const includeMyBlocks = searchParams.get("mine") === "1";
-  const currentPage = parsePageParam(searchParams.get("page"));
   const baseTabParam = searchParams.get("tab");
   const baseModeParam = searchParams.get("mode");
 
@@ -343,12 +343,10 @@ export function DiscoveryFeedPanel({
       view?: ExploreViewFilter;
       sort?: ExploreSortMode;
       mine?: boolean;
-      page?: number;
     }) => {
       const nextView = overrides.view ?? viewFilter;
       const nextSort = overrides.sort ?? sortMode;
       const nextMine = overrides.mine ?? includeMyBlocks;
-      const nextPage = overrides.page ?? currentPage;
       const isChannelsRoot = baseTabParam === "channels";
       return buildUrlWithParams("/", {
         tab: isChannelsRoot ? "channels" : undefined,
@@ -356,13 +354,11 @@ export function DiscoveryFeedPanel({
         view: nextView !== initialView ? nextView : undefined,
         sort: nextSort !== "recent" ? nextSort : undefined,
         mine: nextMine ? "1" : undefined,
-        page: nextPage > 1 ? String(nextPage) : undefined,
       });
     },
     [
       baseModeParam,
       baseTabParam,
-      currentPage,
       includeMyBlocks,
       initialView,
       sortMode,
@@ -375,7 +371,6 @@ export function DiscoveryFeedPanel({
       view?: ExploreViewFilter;
       sort?: ExploreSortMode;
       mine?: boolean;
-      page?: number;
     }) => {
       router.push(buildExploreHref(overrides), { scroll: false });
     },
@@ -401,7 +396,6 @@ export function DiscoveryFeedPanel({
     null
   );
 
-  const sentinelRef = useRef<HTMLDivElement>(null);
   const arenaConnected = Boolean(authenticated && arenaConnection?.connected);
   const discoveryScope = includeMyBlocks ? "all" : "network";
   const requestKey = `${seed}|${discoveryScope}|${reloadTick}`;
@@ -579,31 +573,6 @@ export function DiscoveryFeedPanel({
     }
   }, [arenaLoading, arenaNextCursor, authenticated, promptSignIn, seed]);
 
-  useEffect(() => {
-    const node = sentinelRef.current;
-    if (
-      !node ||
-      viewFilter === "channels" ||
-      !hasMore ||
-      loading ||
-      loadingMore
-    ) {
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          void loadNextPage();
-        }
-      },
-      { rootMargin: "320px" }
-    );
-
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [hasMore, loading, loadingMore, loadNextPage, viewFilter]);
-
   const handleSelectSort = (nextSort: ExploreSortMode) => {
     setOpenPromoteId(null);
     setNotice(null);
@@ -611,19 +580,19 @@ export function DiscoveryFeedPanel({
     if (nextSort === "random") {
       setSeed(generateDiscoverySeed());
     }
-    navigateExplore({ sort: nextSort, page: 1 });
+    navigateExplore({ sort: nextSort });
   };
 
   const handleSelectView = (nextView: ExploreViewFilter) => {
     setOpenPromoteId(null);
     setActiveLightboxIndex(null);
-    navigateExplore({ view: nextView, page: 1 });
+    navigateExplore({ view: nextView });
   };
 
   const handleToggleIncludeMyBlocks = (nextMine: boolean) => {
     setOpenPromoteId(null);
     setActiveLightboxIndex(null);
-    navigateExplore({ mine: nextMine, page: 1 });
+    navigateExplore({ mine: nextMine });
   };
 
   const scopedChannels = useMemo(
@@ -669,22 +638,42 @@ export function DiscoveryFeedPanel({
     return [...combined].sort((a, b) => b.timestampMs - a.timestampMs);
   }, [scopedChannels, items, seed, sortMode, viewFilter]);
 
-  // Page-enumerated slice of Explore entries (URL-synced via ?page=N)
-  const paginatedExplore = useMemo(
-    () => paginateItems(exploreEntries, currentPage, DEFAULT_GRID_PAGE_SIZE),
-    [currentPage, exploreEntries]
+  // Continuous infinite-scroll batching over Explore entries + automatic cursor chaining
+  const exploreBatch = useInfiniteScrollBatch(
+    exploreEntries.length,
+    DEFAULT_GRID_PAGE_SIZE,
+    `${viewFilter}|${sortMode}|${discoveryScope}|${seed}|${reloadTick}`,
+    !loading
   );
 
-  // Flat list of block items on the active page in visual grid order for Lightbox prev/next stepping
+  const visibleExploreEntries = useMemo(
+    () => exploreEntries.slice(0, exploreBatch.visibleCount),
+    [exploreBatch.visibleCount, exploreEntries]
+  );
+
+  const canFetchMoreDiscovery =
+    viewFilter !== "channels" && hasMore && nextCursor !== null;
+
+  const handleLoadMoreExplore = useCallback(() => {
+    if (exploreBatch.hasMore) {
+      exploreBatch.loadMore();
+      return;
+    }
+    if (canFetchMoreDiscovery && !loadingMore) {
+      void loadNextPage();
+    }
+  }, [canFetchMoreDiscovery, exploreBatch, loadNextPage, loadingMore]);
+
+  // Flat list of visible block items in grid order for Lightbox prev/next stepping
   const visibleBlockItems = useMemo<DiscoveryFeedItem[]>(
     () =>
-      paginatedExplore.items
+      visibleExploreEntries
         .filter(
           (entry): entry is Extract<ExploreGridEntry, { kind: "block" }> =>
             entry.kind === "block"
         )
         .map((entry) => entry.item),
-    [paginatedExplore.items]
+    [visibleExploreEntries]
   );
 
   const blockIndexById = useMemo(() => {
@@ -1085,7 +1074,7 @@ export function DiscoveryFeedPanel({
       ) : (
         <>
           <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,150px),1fr))] gap-x-[15px] gap-y-[30px] min-[521px]:grid-cols-[repeat(auto-fill,minmax(min(100%,260px),1fr))] min-[521px]:gap-x-[15px] min-[521px]:gap-y-[45px]">
-            {paginatedExplore.items.map((entry, entryIdx) => {
+            {visibleExploreEntries.map((entry, entryIdx) => {
               if (entry.kind === "channel") {
                 const { channel } = entry;
                 const authorLabel =
@@ -1257,30 +1246,24 @@ export function DiscoveryFeedPanel({
             })}
           </div>
 
-          {/* Numbered Page Controls + Optional Are.na Fetch */}
-          {paginatedExplore.totalPages > 1 && (
-            <PaginationBar
-              page={paginatedExplore.page}
-              totalPages={paginatedExplore.totalPages}
-              totalItems={paginatedExplore.totalItems}
-              itemLabel={viewFilter === "channels" ? "channels" : "items"}
-              onPageChange={(nextPage) => navigateExplore({ page: nextPage })}
-              getPageHref={(page) => buildExploreHref({ page })}
+          {/* Continuous Infinite Scroll Sentinel */}
+          {(exploreBatch.hasMore || canFetchMoreDiscovery) && (
+            <InfiniteScrollSentinel
+              onIntersect={handleLoadMoreExplore}
+              disabled={loading || loadingMore}
+              triggerKey={`${exploreBatch.visibleCount}|${items.length}`}
             />
           )}
 
-          {/* Minimal Scroll Sentinel & Are.na Pull */}
+          {/* Minimal Scroll Footer & Are.na Pull */}
           {viewFilter !== "channels" && (
-            <div
-              ref={sentinelRef}
-              className="flex flex-wrap items-center justify-center gap-5 border-t border-arena-border pt-6 pb-4 text-xs text-arena-fg-muted"
-            >
+            <div className="flex flex-wrap items-center justify-center gap-5 border-t border-arena-border pt-6 pb-4 text-xs text-arena-fg-muted">
               {loadingMore ? (
                 <span>Loading more...</span>
-              ) : hasMore && nextCursor ? (
+              ) : exploreBatch.hasMore || canFetchMoreDiscovery ? (
                 <button
                   type="button"
-                  onClick={() => void loadNextPage()}
+                  onClick={handleLoadMoreExplore}
                   className="cursor-pointer text-arena-fg hover:underline"
                 >
                   Load more items

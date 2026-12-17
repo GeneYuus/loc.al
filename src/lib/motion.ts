@@ -54,33 +54,29 @@ export const glassModalVariants: Variants = {
 };
 
 export const glassPopoverVariants: Variants = {
-  hidden: { opacity: 0, scale: 0.96, y: -6 },
+  hidden: { opacity: 0, y: -4 },
   visible: {
     opacity: 1,
-    scale: 1,
     y: 0,
-    transition: IOS_SPRING_SNAPPY,
+    transition: { duration: 0.16, ease: [0.16, 1, 0.3, 1] },
   },
   exit: {
     opacity: 0,
-    scale: 0.97,
-    y: -4,
+    y: -3,
     transition: { duration: 0.12, ease: [0.16, 1, 0.3, 1] },
   },
 };
 
 export const glassPopoverUpVariants: Variants = {
-  hidden: { opacity: 0, scale: 0.96, y: 8 },
+  hidden: { opacity: 0, y: 6 },
   visible: {
     opacity: 1,
-    scale: 1,
     y: 0,
-    transition: IOS_SPRING_SNAPPY,
+    transition: { duration: 0.16, ease: [0.16, 1, 0.3, 1] },
   },
   exit: {
     opacity: 0,
-    scale: 0.97,
-    y: 6,
+    y: 4,
     transition: { duration: 0.12, ease: [0.16, 1, 0.3, 1] },
   },
 };

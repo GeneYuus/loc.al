@@ -753,6 +753,9 @@
     -webkit-backdrop-filter: var(--arena-glass-popover-filter);
     isolation: isolate;
     contain: paint style;
+    will-change: transform, opacity;
+    backface-visibility: hidden;
+    transform: translateZ(0);
   }
 
   /* Floating Pure-CSS Passive Liquid Glass Chrome Bar — sticky desktop header & mobile bottom dock */
@@ -766,7 +769,7 @@
     backdrop-filter: var(--arena-glass-bar-filter);
     -webkit-backdrop-filter: var(--arena-glass-bar-filter);
     isolation: isolate;
-    contain: paint style;
+    contain: style;
   }
 
   /* Recessed nested well inside Liquid Glass sheets */
@@ -799,7 +802,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .arena-edit-modal-sheet {
+  .arena-edit-modal-sheet,
+  .arena-liquid-glass-subtle {
     will-change: auto;
   }
 }

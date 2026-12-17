@@ -297,26 +297,29 @@ export function VaultOverlayProvider({
     }
     if (authLoading || typeof window === "undefined") return;
     if (evaluatedHomeVisitRef.current) return;
-    evaluatedHomeVisitRef.current = true;
 
     const effectivePref = authenticated
       ? (preferences.showLandingSplash ?? true)
       : readGuestSplashPreference();
 
     if (
-      shouldAutoOpenLandingSplash({
+      !shouldAutoOpenLandingSplash({
         pathname,
         search: window.location.search,
         showLandingSplash: effectivePref,
         seenThisSession: readSessionSplashSeen(),
       })
     ) {
-      markSessionSplashSeen();
-      const timer = window.setTimeout(() => {
-        setOpen(true);
-      }, 0);
-      return () => window.clearTimeout(timer);
+      evaluatedHomeVisitRef.current = true;
+      return;
     }
+
+    const timer = window.setTimeout(() => {
+      evaluatedHomeVisitRef.current = true;
+      markSessionSplashSeen();
+      setOpen(true);
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [pathname, authLoading, authenticated, preferences.showLandingSplash]);
 
   // Strictly defer the 3 summary fetches until the splash overlay opens (cached 30s)

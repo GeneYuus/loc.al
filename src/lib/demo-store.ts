@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { slugifyTitle } from "@/lib/db-bootstrap";
+import { sanitizeExactArenaUsername } from "@/lib/arena-identity";
 import {
   isLikelySyncStampedTimestamp,
   parseArenaTimestamp,
@@ -1622,6 +1623,36 @@ function toChannelSummary(
   };
 }
 
+export async function syncDemoUserWithArenaIdentity(input: {
+  arenaUsername?: string | null;
+  arenaFullName?: string | null;
+}): Promise<void> {
+  const store = await ensureDemoStoreLoaded();
+  let changed = false;
+  const exactSlug = sanitizeExactArenaUsername(input.arenaUsername);
+  if (exactSlug && exactSlug !== store.user.username) {
+    store.user.username = exactSlug;
+    changed = true;
+  }
+  const trimmedName =
+    typeof input.arenaFullName === "string" && input.arenaFullName.trim()
+      ? input.arenaFullName.trim().slice(0, 120)
+      : null;
+  if (trimmedName && trimmedName !== store.user.fullName) {
+    store.user.fullName = trimmedName;
+    changed = true;
+  }
+  if (changed) {
+    for (const ch of store.channels) {
+      if (ch.ownerId === store.user.id) {
+        if (ch.ownerUsername) ch.ownerUsername = store.user.username;
+        if (ch.ownerFullName) ch.ownerFullName = store.user.fullName;
+      }
+    }
+    await persistDemoStore(store);
+  }
+}
+
 export async function getDemoAuthMe() {
   const store = await ensureDemoStoreLoaded();
   const arenaConnection = getDemoArenaConnectionSummary();
@@ -2442,11 +2473,16 @@ export async function getDemoProfile(
 ): Promise<ProfileResponse | null> {
   const store = await ensureDemoStoreLoaded();
   const allUsers = [store.user, ...(store.remoteUsers ?? [])];
+  const arenaConn = getDemoArenaConnectionSummary();
   const normalized = username ? username.trim().replace(/^@+/, "").toLowerCase() : "";
   const targetUser = normalized
     ? allUsers.find(
         (u) => u.username.toLowerCase() === normalized
-      ) ?? null
+      ) ??
+      (arenaConn?.arenaUsername &&
+      arenaConn.arenaUsername.trim().toLowerCase() === normalized
+        ? store.user
+        : null)
     : store.user;
 
   if (!targetUser) {

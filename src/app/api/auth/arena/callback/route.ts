@@ -1,8 +1,8 @@
-import { and, eq, isNull } from "drizzle-orm";
 import { NextResponse, type NextRequest } from "next/server";
 import { db } from "@/db";
-import { arenaCredentials, users } from "@/db/schema";
+import { arenaCredentials } from "@/db/schema";
 import { ensureDbAndOwner } from "@/lib/api-helpers";
+import { syncLocalUserWithArenaIdentity } from "@/lib/arena-identity";
 import {
   ARENA_OAUTH_NONCE_COOKIE,
   consumeArenaOAuthState,
@@ -139,17 +139,13 @@ export async function GET(request: NextRequest) {
         lastVerifiedAt: arenaCredentials.lastVerifiedAt,
       });
 
-    // Link users.arena_user_id if unset and not already claimed by another local user
-    try {
-      await db
-        .update(users)
-        .set({ arenaUserId: verified.arenaUserId })
-        .where(
-          and(eq(users.id, pending.userId), isNull(users.arenaUserId))
-        );
-    } catch {
-      // Unique constraint if another user linked the same Are.na ID; credentials remain valid
-    }
+    // Mirror exact Are.na username, display name, and arena_user_id onto local user
+    await syncLocalUserWithArenaIdentity({
+      userId: pending.userId,
+      arenaUserId: verified.arenaUserId,
+      arenaUsername: verified.arenaUsername,
+      arenaFullName: verified.arenaFullName,
+    });
 
     const connection: ArenaConnectionSummary = {
       connected: true,

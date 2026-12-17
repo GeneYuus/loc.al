@@ -16,6 +16,7 @@ import {
   resolveArenaTokenForUser,
   type ResolvedArenaToken,
 } from "@/lib/arena-credentials";
+import { syncLocalUserWithArenaIdentity } from "@/lib/arena-identity";
 import { generateOpaqueToken, sha256Hex } from "@/lib/crypto";
 import {
   applyCorsHeaders,
@@ -252,9 +253,30 @@ export async function getOptionalSession(
       }
     : null;
 
+  let resolvedUser = sessionRow.user;
+  if (
+    credRow?.arenaUsername &&
+    credRow.arenaUsername.trim() &&
+    credRow.arenaUsername.trim() !== resolvedUser.username
+  ) {
+    const mirrored = await syncLocalUserWithArenaIdentity({
+      userId: resolvedUser.id,
+      arenaUserId: credRow.arenaUserId ?? null,
+      arenaUsername: credRow.arenaUsername,
+    });
+    if (mirrored && mirrored.updated) {
+      resolvedUser = {
+        ...resolvedUser,
+        username: mirrored.username,
+        fullName: mirrored.fullName,
+        arenaUserId: mirrored.arenaUserId,
+      };
+    }
+  }
+
   return {
     sessionId: sessionRow.sessionId,
-    user: sessionRow.user,
+    user: resolvedUser,
     preferences,
     arenaConnection,
   };

@@ -694,3 +694,51 @@
 - **ESLint (`lint_applet` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
 - **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
 - **Unresolved Items**: None.
+
+---
+
+## 20. Pass 35 Update — TopBar Dropdown Visibility, Active Route Highlighting, Profile Navigation Race, First-Visit Splash & Continuous Infinite Scroll
+
+### Files Created / Modified
+- **Created**:
+  - `src/components/InfiniteScrollSentinel.tsx`: Shared `useInfiniteScrollBatch` hook and `IntersectionObserver`-backed `InfiniteScrollSentinel` (with `triggerKey` re-observation for automatic tall-viewport fill).
+  - `src/lib/pass35.test.ts`: 6 `node:test` unit and static regression tests covering `.arena-liquid-glass-bar` overflow safety, `TopBar` `usePathname()` active-link state, `fetchRouteSWR` single-flight abort recovery, `ProfileWorkspace`/`ChannelWorkspace` cache-hit state sync, `VaultOverlayProvider` first-visit splash commit ordering, and continuous infinite scroll across all 6 workspaces.
+- **Modified**:
+  - `src/app/globals.css`: Changed `.arena-liquid-glass-bar` from `contain: paint style;` to `contain: style;` (preserving `isolation: isolate;` and keeping `contain: paint style;` on elevated modals/popovers) so desktop TopBar dropdown popovers (`Search`, `New +`, `Notifications`, `Profile`) are no longer clipped to the 55px bar.
+  - `src/components/TopBar.tsx`: Added `usePathname()` so `Bridge`, `Offline`, and `Groups` share identical quiet resting styling and apply active highlight (`font-medium text-arena-fg` + `aria-current="page"`) strictly when the active route matches.
+  - `src/lib/route-cache.ts`: Added `isAbortError` recovery in `fetchRouteSWR` so coalesced callers with live signals transparently retry when an earlier unmounted caller aborts a shared in-flight promise.
+  - `src/components/ProfileWorkspace.tsx`, `src/components/ChannelWorkspace.tsx`, `src/components/HomeWorkspace.tsx`: Decoupled shared `fetchJsonRoute` SWR fetchers from effect-local abort signals and added `queueMicrotask` cache-hit state synchronization in `ProfileWorkspace` and `ChannelWorkspace` so client-side profile and channel navigation never stalls until reload.
+  - `src/components/VaultOverlayProvider.tsx`: Moved `evaluatedHomeVisitRef.current = true` and `markSessionSplashSeen()` inside the `setTimeout` open callback so effect re-runs during hydration/StrictMode never burn the session flag before the splash opens.
+  - `src/components/DiscoveryFeedPanel.tsx`, `src/components/HomeWorkspace.tsx`, `src/components/ChannelWorkspace.tsx`, `src/components/ProfileWorkspace.tsx`, `src/components/SearchWorkspace.tsx`, `src/components/OfflineVaultWorkspace.tsx`: Standardized on shared `useInfiniteScrollBatch` + `InfiniteScrollSentinel` continuous infinite scroll (removing `PaginationBar` slicing from Discover, Home Feed, Channels, Profiles, and Search, and chaining remote cursor loading automatically in Discover and Home Feed).
+  - `src/lib/pass33.test.ts`: Updated `.arena-liquid-glass-bar` containment assertion to enforce `contain: style;` without `paint` clipping and aligned `OfflineVaultWorkspace` observer coverage with shared `InfiniteScrollSentinel`.
+
+### Exact Verification Outputs (Pass 35)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **240 pass, 0 fail** across 33 files in `9.37s` (all 234 prior tests + 6 new tests in `src/lib/pass35.test.ts`).
+- **ESLint (`lint_applet` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
+- **Unresolved Items**: None.
+
+---
+
+## 21. Pass 36 Update — Exact Are.na Identity Mirroring & Zero-Snap Popovers / Profile Transitions
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/arena-identity.ts`: Worker-safe helper (`RESERVED_LOCAL_USERNAMES`, `sanitizeExactArenaUsername`, `syncLocalUserWithArenaIdentity`) preserving exact Are.na user slugs verbatim (including em-dashes `—`, en-dashes `–`, hyphens, dots, and Unicode) and mirroring exact Are.na username, display name, and `arenaUserId` onto the local `users` row with reserved-route and collision safety.
+  - `src/lib/pass36.test.ts`: 6 `node:test` unit and static regression tests covering Unicode-dash slug preservation & reserved-route rejection, `parseArenaInput` em-dash/en-dash handle & channel parsing, demo-store Are.na identity mirroring, auth/sync/profile/login wiring, zero-scale popover motion & persistent GPU layer CSS, and `TopBar` prefetch/origin + `ProfileWorkspace` skeleton.
+- **Modified**:
+  - `src/app/api/auth/arena/pat/route.ts`, `src/app/api/auth/arena/callback/route.ts`, `src/lib/auth.ts`, `src/lib/sync-engine.ts`, `src/lib/demo-arena-cred.ts`, `src/lib/demo-store.ts`: Automatically mirror exact Are.na username and display name onto the local user on PAT connect, OAuth callback, pull sync, and existing-session self-heal (plus demo-mode owner channel alignment).
+  - `src/app/api/auth/login/route.ts`, `src/app/api/users/[username]/route.ts`, `src/lib/arena-bridge-parser.ts`: Resolve local accounts by either `users.username` or connected `arena_credentials.arena_username` (stripping optional leading `@`) and support Unicode-dash handles (`—`, `–`) across `@handle` and `owner/slug` Bridge parsing.
+  - `src/lib/motion.ts` & `src/app/globals.css`: Removed `scale` jitter from `glassPopoverVariants` and `glassPopoverUpVariants` in favor of crisp `opacity` + vertical glide (`ease: [0.16, 1, 0.3, 1]`, `duration: 0.16`) and added persistent GPU compositor hints (`will-change: transform, opacity; backface-visibility: hidden; transform: translateZ(0);`) on `.arena-liquid-glass-subtle` (preserving `isolation: isolate;` and `contain: paint style;`) to eliminate backdrop-filter settle snapping.
+  - `src/components/TopBar.tsx`: Anchored desktop/mobile popovers (`origin-top-right`, `origin-top`, `origin-bottom`, `origin-bottom-right`), closed open menus synchronously on `pathname` change, closed `desktopCreateOpen` when toggling bell/profile orbs, deduplicated identical Are.na handles in the profile menu header, and attached `createRoutePrefetchHandlers(profileRouteKey(...))` to `Profile Index`.
+  - `src/components/ProfileWorkspace.tsx`: Replaced the single-line `"Loading profile..."` placeholder with a geometry-matched profile header + tabs + 3-column card skeleton and removed leftover `page: null` query resets.
+
+### Exact Verification Outputs (Pass 36)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **246 pass, 0 fail** across 34 files in `8.62s` (all 240 prior tests + 6 new tests in `src/lib/pass36.test.ts`, including Node 22 esbuild ESM/CJS worker bundle smoke tests).
+- **ESLint (`lint_applet` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
+- **Unresolved Items**: None.
+
+

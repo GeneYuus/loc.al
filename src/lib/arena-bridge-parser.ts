@@ -131,8 +131,8 @@ export function parseArenaInput(rawInput: string): ParsedArenaTarget {
     }
   }
 
-  // 2b. Explicit @username shorthand
-  if (/^@[a-z0-9][a-z0-9._-]{0,80}$/i.test(raw)) {
+  // 2b. Explicit @username shorthand (supports exact Are.na Unicode slugs including em-dashes)
+  if (/^@[^\s/\\?#]{1,80}$/u.test(raw)) {
     return { kind: "user", slug: raw.slice(1).toLowerCase(), raw };
   }
 
@@ -142,7 +142,7 @@ export function parseArenaInput(rawInput: string): ParsedArenaTarget {
     return { kind: "block", blockId: id, raw };
   }
 
-  if (/^[a-z0-9][a-z0-9._-]{0,80}\/[a-z0-9][a-z0-9_-]{1,120}\/?$/i.test(raw)) {
+  if (/^[^\s/\\?#]{1,80}\/[a-z0-9][a-z0-9_-]{1,120}\/?$/iu.test(raw)) {
     const [ownerSlug, slug] = raw.replace(/\/$/, "").split("/");
     return { kind: "channel", ownerSlug, slug, raw };
   }

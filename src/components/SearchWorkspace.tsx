@@ -6,15 +6,16 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { MessageSquare, RefreshCw, Search, X } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { BlockCard } from "@/components/BlockCard";
+import {
+  InfiniteScrollSentinel,
+  useInfiniteScrollBatch,
+} from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { useChromeSearchBinding } from "@/components/AppChrome";
-import { PaginationBar } from "@/components/PaginationBar";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import {
   buildUrlWithParams,
   DEFAULT_GRID_PAGE_SIZE,
-  paginateItems,
-  parsePageParam,
 } from "@/lib/pagination";
 import { safeReadJson } from "@/lib/route-cache";
 import type { ChannelVisibility } from "@/lib/tokens";
@@ -79,7 +80,6 @@ export function SearchWorkspace() {
   const urlQuery = searchParams.get("q") ?? "";
   const urlType = normalizeType(searchParams.get("type"));
   const urlOrigin = normalizeOrigin(searchParams.get("origin"));
-  const urlPage = parsePageParam(searchParams.get("page"));
 
   const [draftInput, setDraftInput] = useState<{
     baseUrlQuery: string;
@@ -110,18 +110,15 @@ export function SearchWorkspace() {
       q?: string;
       type?: SearchTypeFilter;
       origin?: SearchOriginFilter;
-      page?: number;
     }) => {
       const nextQ = next.q !== undefined ? next.q : urlQuery;
       const nextType = next.type !== undefined ? next.type : urlType;
       const nextOrigin = next.origin !== undefined ? next.origin : urlOrigin;
-      const nextPage = next.page !== undefined ? next.page : 1;
 
       return buildUrlWithParams("/search", {
         q: nextQ.trim() || undefined,
         type: nextType !== "All" ? nextType : undefined,
         origin: nextOrigin !== "All" ? nextOrigin : undefined,
-        page: nextPage > 1 ? String(nextPage) : undefined,
       });
     },
     [urlOrigin, urlQuery, urlType]
@@ -132,7 +129,6 @@ export function SearchWorkspace() {
       q?: string;
       type?: SearchTypeFilter;
       origin?: SearchOriginFilter;
-      page?: number;
     }) => {
       router.push(buildSearchHref(next), { scroll: false });
     },
@@ -207,14 +203,21 @@ export function SearchWorkspace() {
     setReloadTick((t) => t + 1);
   }, []);
 
-  const paginatedSearchBlocks = useMemo(
-    () => paginateItems(data?.blocks ?? [], urlPage, DEFAULT_GRID_PAGE_SIZE),
-    [data?.blocks, urlPage]
+  const searchBlocksBatch = useInfiniteScrollBatch(
+    data?.blocks.length ?? 0,
+    DEFAULT_GRID_PAGE_SIZE,
+    requestKey,
+    !loading
+  );
+
+  const visibleSearchBlocks = useMemo(
+    () => (data?.blocks ?? []).slice(0, searchBlocksBatch.visibleCount),
+    [data?.blocks, searchBlocksBatch.visibleCount]
   );
 
   const searchPageBlockIds = useMemo(
-    () => paginatedSearchBlocks.items.map((b) => b.id),
-    [paginatedSearchBlocks.items]
+    () => (data?.blocks ?? []).map((b) => b.id),
+    [data?.blocks]
   );
 
   const handleOpenSearchBlock = useCallback(
@@ -475,7 +478,7 @@ export function SearchWorkspace() {
                 </div>
 
                 <div className="arena-block-grid">
-                  {paginatedSearchBlocks.items.map((block) => (
+                  {visibleSearchBlocks.map((block) => (
                     <BlockCard
                       key={block.id}
                       block={block}
@@ -485,16 +488,11 @@ export function SearchWorkspace() {
                   ))}
                 </div>
 
-                {paginatedSearchBlocks.totalPages > 1 && (
-                  <PaginationBar
-                    page={paginatedSearchBlocks.page}
-                    totalPages={paginatedSearchBlocks.totalPages}
-                    totalItems={paginatedSearchBlocks.totalItems}
-                    itemLabel="blocks"
-                    onPageChange={(nextPage) =>
-                      updateUrl({ page: nextPage })
-                    }
-                    getPageHref={(page) => buildSearchHref({ page })}
+                {searchBlocksBatch.hasMore && (
+                  <InfiniteScrollSentinel
+                    className="mt-6"
+                    onIntersect={searchBlocksBatch.loadMore}
+                    triggerKey={searchBlocksBatch.visibleCount}
                   />
                 )}
               </section>

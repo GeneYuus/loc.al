@@ -11,15 +11,16 @@ import { useAuth } from "@/components/AuthProvider";
 import { BlockCard } from "@/components/BlockCard";
 import { ChannelHeader } from "@/components/ChannelHeader";
 import { ChannelTableView } from "@/components/ChannelTableView";
+import {
+  InfiniteScrollSentinel,
+  useInfiniteScrollBatch,
+} from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
-import { PaginationBar } from "@/components/PaginationBar";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import { subscribeBlockCreatedEvent } from "@/lib/create-flow";
 import {
   buildUrlWithParams,
   DEFAULT_GRID_PAGE_SIZE,
-  paginateItems,
-  parsePageParam,
 } from "@/lib/pagination";
 import {
   channelRouteKey,
@@ -82,7 +83,6 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     searchParams.get("view") ?? preferences.defaultChannelView
   );
   const sortMode = parseSortMode(searchParams.get("sort"));
-  const currentPage = parsePageParam(searchParams.get("page"));
   const lastNonPresentViewRef = useRef<"grid" | "table">(
     preferences.defaultChannelView
   );
@@ -139,19 +139,8 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     (nextSort: ChannelSortMode) => {
       const nextUrl = buildUrlWithParams(pathname, searchParams, {
         sort: nextSort === "manual" ? null : nextSort,
-        page: null,
       });
       router.push(nextUrl, { scroll: false });
-    },
-    [pathname, router, searchParams]
-  );
-
-  const handlePageChange = useCallback(
-    (nextPage: number) => {
-      const nextUrl = buildUrlWithParams(pathname, searchParams, {
-        page: nextPage > 1 ? nextPage : null,
-      });
-      router.push(nextUrl, { scroll: true });
     },
     [pathname, router, searchParams]
   );
@@ -175,9 +164,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     };
 
     const fetcher = async (): Promise<ChannelPayload> => {
-      const data = await fetchJsonRoute<ChannelPayload>(key, {
-        signal: controller.signal,
-      });
+      const data = await fetchJsonRoute<ChannelPayload>(key);
       if (!data.channel) {
         throw new RouteFetchError(data.error ?? "Channel not found.", {
           status: 404,
@@ -188,6 +175,9 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
 
     const cached = getCachedRoute<ChannelPayload>(key, { touch: true });
     if (cached?.data.channel && reloadTick === 0) {
+      queueMicrotask(() => {
+        applyPayload(cached.data);
+      });
       if (Date.now() - cached.fetchedAt >= ROUTE_CACHE_DEFAULT_STALE_MS) {
         void fetchRouteSWR<ChannelPayload>(key, fetcher, {
           signal: controller.signal,
@@ -274,9 +264,16 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     }
   }, [channel?.connections]);
 
-  const paginatedConnections = useMemo(
-    () => paginateItems(connections, currentPage, DEFAULT_GRID_PAGE_SIZE),
-    [connections, currentPage]
+  const connectionsBatch = useInfiniteScrollBatch(
+    connections.length,
+    DEFAULT_GRID_PAGE_SIZE,
+    `${slug}|${sortMode}|${viewMode}|${reloadTick}`,
+    viewMode !== "present" && !loading
+  );
+
+  const visibleConnections = useMemo(
+    () => connections.slice(0, connectionsBatch.visibleCount),
+    [connections, connectionsBatch.visibleCount]
   );
 
   const siblingBlockIds = useMemo(
@@ -740,7 +737,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
                     />
                   )}
 
-                  {paginatedConnections.items.map((conn, idx) => (
+                  {visibleConnections.map((conn, idx) => (
                     <BlockCard
                       key={conn.connectionId}
                       connectionId={conn.connectionId}
@@ -765,19 +762,11 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
                   ))}
                 </div>
 
-                {connections.length > 0 && (
-                  <PaginationBar
-                    className="mt-8"
-                    page={paginatedConnections.page}
-                    totalPages={paginatedConnections.totalPages}
-                    totalItems={paginatedConnections.totalItems}
-                    itemLabel={connections.length === 1 ? "block" : "blocks"}
-                    onPageChange={handlePageChange}
-                    getPageHref={(p) =>
-                      buildUrlWithParams(pathname, searchParams, {
-                        page: p > 1 ? p : null,
-                      })
-                    }
+                {connectionsBatch.hasMore && (
+                  <InfiniteScrollSentinel
+                    className="mt-6"
+                    onIntersect={connectionsBatch.loadMore}
+                    triggerKey={connectionsBatch.visibleCount}
                   />
                 )}
               </section>
@@ -787,7 +776,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
             {viewMode === "table" && (
               <div className="space-y-6">
                 <ChannelTableView
-                  connections={paginatedConnections.items}
+                  connections={visibleConnections}
                   readOnly={!isOwnChannel}
                   onOpenBlock={(b) => handleOpenBlock(b)}
                   onTogglePin={(conn) => void handleTogglePin(conn)}
@@ -796,18 +785,10 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
                   }
                   onConnectionsChanged={loadChannel}
                 />
-                {connections.length > 0 && (
-                  <PaginationBar
-                    page={paginatedConnections.page}
-                    totalPages={paginatedConnections.totalPages}
-                    totalItems={paginatedConnections.totalItems}
-                    itemLabel={connections.length === 1 ? "block" : "blocks"}
-                    onPageChange={handlePageChange}
-                    getPageHref={(p) =>
-                      buildUrlWithParams(pathname, searchParams, {
-                        page: p > 1 ? p : null,
-                      })
-                    }
+                {connectionsBatch.hasMore && (
+                  <InfiniteScrollSentinel
+                    onIntersect={connectionsBatch.loadMore}
+                    triggerKey={connectionsBatch.visibleCount}
                   />
                 )}
               </div>

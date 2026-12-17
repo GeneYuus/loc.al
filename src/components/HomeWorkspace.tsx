@@ -22,17 +22,18 @@ import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { BridgeConnectPopover } from "@/components/BridgeConnectPopover";
 import { ConnectPopover } from "@/components/ConnectPopover";
+import {
+  InfiniteScrollSentinel,
+  useInfiniteScrollBatch,
+} from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { MarkdownProse } from "@/components/MarkdownProse";
-import { PaginationBar } from "@/components/PaginationBar";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import { subscribeBlockCreatedEvent } from "@/lib/create-flow";
 import { isSafeHttpUrl, toMediaUrl } from "@/lib/media-url";
 import {
   buildCanonicalBlockId,
   buildUrlWithParams,
-  paginateItems,
-  parsePageParam,
 } from "@/lib/pagination";
 import {
   channelRouteKey,
@@ -700,7 +701,6 @@ export function HomeWorkspace() {
   const paramView = searchParams.get("view");
   const paramExplore = searchParams.get("explore");
   const paramSource = searchParams.get("source");
-  const currentPage = parsePageParam(searchParams.get("page"));
 
   const resolvedNav = resolveHomeNavigationFromQuery({
     view: paramView ?? (paramMode === "discovery" ? "explore" : paramMode),
@@ -718,11 +718,9 @@ export function HomeWorkspace() {
       view?: HomeView;
       explore?: "all" | "channels" | "blocks";
       source?: FeedSourceFilter;
-      page?: number;
     }) => {
       const targetView = next.view ?? activeView;
       const targetSource = next.source ?? feedSource;
-      const targetPage = next.page ?? 1;
       const href = buildUrlWithParams("/", {
         mode: targetView === "explore" ? "discovery" : undefined,
         explore:
@@ -733,7 +731,6 @@ export function HomeWorkspace() {
           targetView === "feed" && targetSource !== "all"
             ? targetSource
             : undefined,
-        page: targetPage > 1 ? String(targetPage) : undefined,
       });
       router.push(href, { scroll: false });
     },
@@ -833,15 +830,10 @@ export function HomeWorkspace() {
       setLoadedKey(currentKey);
     };
 
-    const fetchFeed = () =>
-      fetchJsonRoute<HomeFeedFetchPayload>(HOME_FEED_KEY, {
-        signal: controller.signal,
-      });
+    const fetchFeed = () => fetchJsonRoute<HomeFeedFetchPayload>(HOME_FEED_KEY);
 
     const fetchChannels = () =>
-      fetchJsonRoute<HomeChannelsFetchPayload>(HOME_CHANNELS_KEY, {
-        signal: controller.signal,
-      });
+      fetchJsonRoute<HomeChannelsFetchPayload>(HOME_CHANNELS_KEY);
 
     let latestFeed: HomeFeedFetchPayload | null = null;
     let latestChannels: HomeChannelsFetchPayload | null = null;
@@ -1029,18 +1021,16 @@ export function HomeWorkspace() {
     [filteredLocalFeedGroups, filteredArenaFeedItems, effectiveSourceFilter]
   );
 
-  const feedPagination = useMemo(
-    () => paginateItems(unifiedEntries, currentPage, 10),
-    [currentPage, unifiedEntries]
+  const feedBatch = useInfiniteScrollBatch(
+    unifiedEntries.length,
+    10,
+    `${effectiveSourceFilter}|${reloadTick}`,
+    activeView === "feed" && !loading
   );
 
-  const buildFeedPageHref = useCallback(
-    (targetPage: number) =>
-      buildUrlWithParams("/", {
-        source: feedSource !== "all" ? feedSource : undefined,
-        page: targetPage > 1 ? String(targetPage) : undefined,
-      }),
-    [feedSource]
+  const visibleFeedEntries = useMemo(
+    () => unifiedEntries.slice(0, feedBatch.visibleCount),
+    [feedBatch.visibleCount, unifiedEntries]
   );
 
   const openArenaFeedLightbox = useCallback(
@@ -1178,7 +1168,7 @@ export function HomeWorkspace() {
                 href="/"
                 onClick={(e) => {
                   e.preventDefault();
-                  navigateHome({ view: "feed", page: 1 });
+                  navigateHome({ view: "feed" });
                 }}
                 className="text-arena-fg-secondary transition-colors hover:text-arena-fg"
               >
@@ -1193,7 +1183,7 @@ export function HomeWorkspace() {
               <button
                 type="button"
                 aria-current={activeView === "feed" ? "page" : undefined}
-                onClick={() => navigateHome({ view: "feed", page: 1 })}
+                onClick={() => navigateHome({ view: "feed" })}
                 className={cn(
                   "relative cursor-pointer pb-0.5 transition-colors",
                   activeView === "feed"
@@ -1220,7 +1210,7 @@ export function HomeWorkspace() {
               <button
                 type="button"
                 aria-current={activeView === "explore" ? "page" : undefined}
-                onClick={() => navigateHome({ view: "explore", page: 1 })}
+                onClick={() => navigateHome({ view: "explore" })}
                 className={cn(
                   "relative cursor-pointer pb-0.5 transition-colors",
                   activeView === "explore"
@@ -1285,7 +1275,6 @@ export function HomeWorkspace() {
                           navigateHome({
                             view: "feed",
                             source: source.id,
-                            page: 1,
                           })
                         }
                         className={cn(
@@ -1419,7 +1408,6 @@ export function HomeWorkspace() {
                           navigateHome({
                             view: "explore",
                             explore: "channels",
-                            page: 1,
                           })
                         }
                         className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
@@ -1438,7 +1426,7 @@ export function HomeWorkspace() {
               </div>
             ) : (
               <div className="divide-y divide-arena-surface">
-                {feedPagination.items.map((entry, entryIdx) => {
+                {visibleFeedEntries.map((entry, entryIdx) => {
                   if (entry.source === "local") {
                     const group = entry.localGroup;
                     const groupBlockIds = group.blocks.map((b) => b.id);
@@ -1680,22 +1668,33 @@ export function HomeWorkspace() {
               </div>
             )}
 
-            {feedPagination.totalPages > 1 && (
-              <div className="px-[65px] pb-8 max-[520px]:px-[15px]">
-                <PaginationBar
-                  page={feedPagination.page}
-                  totalPages={feedPagination.totalPages}
-                  totalItems={feedPagination.totalItems}
-                  itemLabel="updates"
-                  onPageChange={(nextPage) =>
-                    navigateHome({ view: "feed", page: nextPage })
+            {(feedBatch.hasMore ||
+              (arenaConnected &&
+                effectiveSourceFilter !== "local" &&
+                arenaHasMore &&
+                arenaNextCursor)) && (
+              <InfiniteScrollSentinel
+                onIntersect={() => {
+                  if (feedBatch.hasMore) {
+                    feedBatch.loadMore();
+                    return;
                   }
-                  getPageHref={buildFeedPageHref}
-                />
-              </div>
+                  if (
+                    arenaConnected &&
+                    effectiveSourceFilter !== "local" &&
+                    arenaHasMore &&
+                    arenaNextCursor &&
+                    !arenaFeedLoadingMore
+                  ) {
+                    void handleLoadMoreArenaFeed();
+                  }
+                }}
+                disabled={loading || arenaFeedLoadingMore}
+                triggerKey={`${feedBatch.visibleCount}|${unifiedEntries.length}`}
+              />
             )}
 
-            {/* Cursor Pagination for Live Are.na Feed */}
+            {/* Cursor continuation fallback for Live Are.na Feed */}
             {arenaConnected &&
               effectiveSourceFilter !== "local" &&
               arenaHasMore &&

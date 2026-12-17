@@ -220,6 +220,13 @@ function runSingleFlight<T>(
   return promise;
 }
 
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === "AbortError") ||
+    (err instanceof Error && err.name === "AbortError")
+  );
+}
+
 /**
  * Stale-While-Revalidate route fetch with single-flight coalescing:
  * - Fresh hit (age <= staleMs, !force): returns cached data immediately with 0 network calls.
@@ -260,7 +267,14 @@ export async function fetchRouteSWR<T>(
     }
   }
 
-  return runSingleFlight(key, fetcher, { force, shouldCache });
+  try {
+    return await runSingleFlight(key, fetcher, { force, shouldCache });
+  } catch (err) {
+    if (isAbortError(err) && !signal?.aborted) {
+      return runSingleFlight(key, fetcher, { force: true, shouldCache });
+    }
+    throw err;
+  }
 }
 
 /**

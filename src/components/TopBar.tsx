@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { AnimatePresence } from "motion/react";
 import {
   Archive,
@@ -35,7 +35,12 @@ import { useVaultOverlay } from "@/components/VaultOverlayProvider";
 import { useTheme } from "@/hooks/use-theme";
 import { toMediaUrl } from "@/lib/media-url";
 import { glassPopoverUpVariants, glassPopoverVariants } from "@/lib/motion";
-import { invalidateRouteCache, safeReadJson } from "@/lib/route-cache";
+import {
+  createRoutePrefetchHandlers,
+  invalidateRouteCache,
+  profileRouteKey,
+  safeReadJson,
+} from "@/lib/route-cache";
 import {
   ARENA_THEME_METADATA,
   type ChannelVisibility,
@@ -125,6 +130,13 @@ export function TopBar({
   onChannelCreated,
 }: TopBarProps) {
   const router = useRouter();
+  const pathname = usePathname() ?? "/";
+  const isBridgeActive =
+    pathname === "/bridge" || pathname.startsWith("/bridge/");
+  const isOfflineActive =
+    pathname === "/offline" || pathname.startsWith("/offline/");
+  const isGroupsActive =
+    pathname === "/groups" || pathname.startsWith("/groups/");
   const { theme, themePreference, isDark, toggleTheme } = useTheme();
   const { openBlockModal } = useLightboxNav();
   const { openSplash, counts: vaultCounts } = useVaultOverlay();
@@ -320,6 +332,18 @@ export function TopBar({
     desktopCreateOpen ||
     mobileMenuOpen ||
     mobileCreateOpen;
+
+  // Close open popovers cleanly on route navigation so menus never linger or snap mid-transition
+  const [prevPathname, setPrevPathname] = useState(pathname);
+  if (prevPathname !== pathname) {
+    setPrevPathname(pathname);
+    if (searchFocused) setSearchFocused(false);
+    if (activityOpen) setActivityOpen(false);
+    if (profileOpen) setProfileOpen(false);
+    if (desktopCreateOpen) setDesktopCreateOpen(false);
+    if (mobileMenuOpen) setMobileMenuOpen(false);
+    if (mobileCreateOpen) setMobileCreateOpen(false);
+  }
 
   // Dismiss dropdowns on click-outside or Escape (only attached when a menu is open)
   useEffect(() => {
@@ -549,8 +573,11 @@ export function TopBar({
           </p>
           {arenaConnection?.connected && (
             <p className="arena-mono-axis mt-0.5 truncate text-[10px] text-arena-open-fg">
-              Are.na @{arenaConnection.arenaUsername || "connected"} (
-              {arenaConnection.scope})
+              {arenaConnection.arenaUsername &&
+              arenaConnection.arenaUsername.toLowerCase() ===
+                ownerUsername.toLowerCase()
+                ? `Are.na connected (${arenaConnection.scope})`
+                : `Are.na @${arenaConnection.arenaUsername || "connected"} (${arenaConnection.scope})`}
             </p>
           )}
         </div>
@@ -566,6 +593,12 @@ export function TopBar({
       <Link
         role="menuitem"
         href={`/${encodeURIComponent(ownerUsername)}`}
+        {...createRoutePrefetchHandlers(
+          profileRouteKey(
+            ownerUsername,
+            "sort=updated&visibility=all&origin=all"
+          )
+        )}
         onClick={onNavigate}
         className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
       >
@@ -839,7 +872,7 @@ export function TopBar({
                     initial="hidden"
                     animate="visible"
                     exit="exit"
-                    className="arena-liquid-glass-subtle absolute top-full right-0 left-0 z-[50] mt-2 overflow-hidden rounded-xl"
+                    className="arena-liquid-glass-subtle origin-top absolute top-full right-0 left-0 z-[50] mt-2 overflow-hidden rounded-xl"
                   >
                     {previewLoading ? (
                       <p className="px-3.5 py-4 text-xs text-arena-fg-muted">
@@ -966,21 +999,39 @@ export function TopBar({
           <div className="flex shrink-0 items-center gap-2.5">
             <Link
               href="/bridge"
-              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2 py-1 text-xs font-medium text-arena-fg-secondary transition-colors hover:text-arena-fg"
+              aria-current={isBridgeActive ? "page" : undefined}
+              className={cn(
+                "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2 py-1 text-xs transition-colors hover:text-arena-fg",
+                isBridgeActive
+                  ? "font-medium text-arena-fg"
+                  : "text-arena-fg-muted"
+              )}
             >
               <span>Bridge</span>
             </Link>
 
             <Link
               href="/offline"
-              className="hidden shrink-0 whitespace-nowrap px-1.5 py-1 text-xs text-arena-fg-muted transition-colors hover:text-arena-fg md:inline-flex"
+              aria-current={isOfflineActive ? "page" : undefined}
+              className={cn(
+                "hidden shrink-0 whitespace-nowrap px-1.5 py-1 text-xs transition-colors hover:text-arena-fg md:inline-flex",
+                isOfflineActive
+                  ? "font-medium text-arena-fg"
+                  : "text-arena-fg-muted"
+              )}
             >
               Offline
             </Link>
 
             <Link
               href="/groups"
-              className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap px-1.5 py-1 text-xs text-arena-fg-muted transition-colors hover:text-arena-fg lg:inline-flex"
+              aria-current={isGroupsActive ? "page" : undefined}
+              className={cn(
+                "hidden shrink-0 items-center gap-1.5 whitespace-nowrap px-1.5 py-1 text-xs transition-colors hover:text-arena-fg lg:inline-flex",
+                isGroupsActive
+                  ? "font-medium text-arena-fg"
+                  : "text-arena-fg-muted"
+              )}
             >
               <span>Groups</span>
             </Link>
@@ -1021,7 +1072,7 @@ export function TopBar({
                   initial="hidden"
                   animate="visible"
                   exit="exit"
-                  className="arena-liquid-glass-subtle absolute right-0 z-[50] mt-2 w-56 divide-y divide-arena-border/60 overflow-hidden rounded-xl py-1"
+                  className="arena-liquid-glass-subtle origin-top-right absolute right-0 z-[50] mt-2 w-56 divide-y divide-arena-border/60 overflow-hidden rounded-xl py-1"
                 >
                   <button
                     type="button"
@@ -1073,6 +1124,7 @@ export function TopBar({
                 onClick={() => {
                   setActivityOpen((prev) => !prev);
                   setProfileOpen(false);
+                  setDesktopCreateOpen(false);
                 }}
                 aria-label={
                   effectiveUnreadCount > 0
@@ -1108,7 +1160,7 @@ export function TopBar({
                   initial="hidden"
                   animate="visible"
                   exit="exit"
-                  className="arena-liquid-glass-subtle absolute right-0 z-[50] mt-2 w-80 overflow-hidden rounded-xl sm:w-[22rem]"
+                  className="arena-liquid-glass-subtle origin-top-right absolute right-0 z-[50] mt-2 w-80 overflow-hidden rounded-xl sm:w-[22rem]"
                 >
                   <div className="flex items-center justify-between gap-2 border-b border-arena-border px-3.5 py-2.5">
                     <span className="text-xs font-medium text-arena-fg">
@@ -1360,6 +1412,7 @@ export function TopBar({
                 onClick={() => {
                   setProfileOpen((prev) => !prev);
                   setActivityOpen(false);
+                  setDesktopCreateOpen(false);
                 }}
                 aria-label="Profile and settings menu"
                 aria-expanded={profileOpen}
@@ -1397,7 +1450,7 @@ export function TopBar({
                   initial="hidden"
                   animate="visible"
                   exit="exit"
-                  className="arena-liquid-glass-subtle absolute right-0 z-[50] mt-2 w-64 overflow-hidden rounded-xl py-1"
+                  className="arena-liquid-glass-subtle origin-top-right absolute right-0 z-[50] mt-2 w-64 overflow-hidden rounded-xl py-1"
                 >
                   {renderProfileMenuItems(() => setProfileOpen(false))}
                 </LiquidGlassSurface>
@@ -1434,7 +1487,7 @@ export function TopBar({
             initial="hidden"
             animate="visible"
             exit="exit"
-            className="arena-liquid-glass absolute bottom-full left-1/2 z-[50] mb-2.5 w-64 max-w-[calc(100%-1.5rem)] -translate-x-1/2 divide-y divide-arena-border/60 overflow-hidden rounded-2xl py-1"
+            className="arena-liquid-glass origin-bottom absolute bottom-full left-1/2 z-[50] mb-2.5 w-64 max-w-[calc(100%-1.5rem)] -translate-x-1/2 divide-y divide-arena-border/60 overflow-hidden rounded-2xl py-1"
           >
             <button
               type="button"
@@ -1489,7 +1542,7 @@ export function TopBar({
             initial="hidden"
             animate="visible"
             exit="exit"
-            className="arena-liquid-glass absolute right-3 bottom-full z-[50] mb-2.5 w-64 max-w-[calc(100%-1.5rem)] overflow-hidden rounded-2xl py-1"
+            className="arena-liquid-glass origin-bottom-right absolute right-3 bottom-full z-[50] mb-2.5 w-64 max-w-[calc(100%-1.5rem)] overflow-hidden rounded-2xl py-1"
           >
             {renderProfileMenuItems(() => setMobileMenuOpen(false))}
           </LiquidGlassSurface>

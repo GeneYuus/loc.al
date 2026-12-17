@@ -78,16 +78,19 @@ describe("Pass 33: Pure-CSS Passive Optical FX & Frontend Frame-Pacing", () => {
       assert.doesNotMatch(block, /--arena-glass-[a-z-]+-filter:[^\n]*brightness\(/);
     }
 
-    // Compositor isolation on all 3 elevated glass classes
+    // Compositor isolation on elevated glass modals/popovers + overflow-safe bar containment
     for (const classSelector of [
       ".arena-liquid-glass {",
       ".arena-liquid-glass-subtle {",
-      ".arena-liquid-glass-bar {",
     ]) {
       const block = extractCssBlock(css, classSelector);
       assert.match(block, /isolation:\s*isolate;/);
       assert.match(block, /contain:\s*paint style;/);
     }
+    const barBlock = extractCssBlock(css, ".arena-liquid-glass-bar {");
+    assert.match(barBlock, /isolation:\s*isolate;/);
+    assert.match(barBlock, /contain:\s*style;/);
+    assert.doesNotMatch(barBlock, /contain:\s*[^;]*paint/);
 
     // Archival grid cell intrinsic size fix
     const blockCell = extractCssBlock(css, ".arena-block-cell {");
@@ -159,9 +162,11 @@ describe("Pass 33: Pure-CSS Passive Optical FX & Frontend Frame-Pacing", () => {
 
   it("OfflineVaultWorkspace uses progressive infinite-scroll chunking and hoisted channel prefetch handlers", () => {
     const vault = readSource("src/components/OfflineVaultWorkspace.tsx");
+    const sentinel = readSource("src/components/InfiniteScrollSentinel.tsx");
 
     assert.match(vault, /useInfiniteScrollBatch/);
-    assert.match(vault, /new\s+IntersectionObserver/);
+    assert.match(vault, /InfiniteScrollSentinel/);
+    assert.match(sentinel, /new\s+IntersectionObserver/);
     assert.match(vault, /visiblePruned\.map/);
     assert.match(vault, /visibleChannels\.map/);
     assert.match(vault, /visibleBlocks\.map/);
