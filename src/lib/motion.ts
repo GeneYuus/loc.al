@@ -128,3 +128,17 @@ export const lightboxSlideVariants: Variants = {
     transition: { duration: 0.14, ease: [0.16, 1, 0.3, 1] },
   }),
 };
+
+export const settingsPanelVariants: Variants = {
+  hidden: { opacity: 0, y: 4 },
+  visible: {
+    opacity: 1,
+    y: 0,
+    transition: { duration: 0.14, ease: [0.16, 1, 0.3, 1] },
+  },
+  exit: {
+    opacity: 0,
+    y: -2,
+    transition: { duration: 0.1 },
+  },
+};

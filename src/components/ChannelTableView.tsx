@@ -401,6 +401,7 @@ export function ChannelTableView({
                     <div className="inline-flex items-center gap-2">
                       <button
                         type="button"
+                        data-connect-trigger="true"
                         onClick={() =>
                           setConnectTargetId(
                             isConnectOpen ? null : conn.connectionId

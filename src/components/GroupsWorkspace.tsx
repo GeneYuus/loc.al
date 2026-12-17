@@ -1,22 +1,34 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { ArrowRight, ExternalLink, RefreshCw, Search } from "lucide-react";
 import { ArenaIcon } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
-import { PaginationBar } from "@/components/PaginationBar";
-import { buildUrlWithParams, parsePageParam } from "@/lib/pagination";
+import {
+  InfiniteScrollSentinel,
+  useInfiniteScrollBatch,
+} from "@/components/InfiniteScrollSentinel";
+import { safeReadJson } from "@/lib/route-cache";
 import type { ArenaGroupsListResponse, ArenaGroupSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+const PAGE_SIZE = 24;
+
+function appendUniqueGroups(
+  prev: ArenaGroupSummary[],
+  incoming: ArenaGroupSummary[]
+): ArenaGroupSummary[] {
+  if (incoming.length === 0) return prev;
+  const seen = new Set(prev.map((g) => g.id));
+  const additions = incoming.filter((g) => !seen.has(g.id));
+  return additions.length > 0 ? [...prev, ...additions] : prev;
+}
+
 export function GroupsWorkspace() {
   const router = useRouter();
-  const searchParams = useSearchParams();
   const { authenticated, loading: authLoading } = useAuth();
-
-  const currentPage = parsePageParam(searchParams.get("page"));
 
   const [groups, setGroups] = useState<ArenaGroupSummary[]>([]);
   const [connected, setConnected] = useState(false);
@@ -25,28 +37,46 @@ export function GroupsWorkspace() {
   const [error, setError] = useState<string | null>(null);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
-  const [totalPages, setTotalPages] = useState(1);
-  const [totalItems, setTotalItems] = useState(0);
+  const [loadedPage, setLoadedPage] = useState(1);
+  const [hasMoreRemote, setHasMoreRemote] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [slugLookup, setSlugLookup] = useState("");
 
-  const requestKey = `${authenticated}|${currentPage}|${reloadTick}`;
+  const requestKey = `${authenticated}|${reloadTick}`;
   const loading = authLoading || loadedKey !== requestKey;
+
+  const activeKeyRef = useRef(requestKey);
+  const loadingMoreRef = useRef(false);
+  const moreControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    activeKeyRef.current = requestKey;
+  }, [requestKey]);
 
   useEffect(() => {
     if (authLoading) return;
     let cancelled = false;
-    const currentKey = `${authenticated}|${currentPage}|${reloadTick}`;
+    const controller = new AbortController();
+    moreControllerRef.current?.abort();
+    moreControllerRef.current = null;
+    loadingMoreRef.current = false;
 
-    fetch(`/api/arena/groups?page=${currentPage}&per=24`, {
+    const currentKey = requestKey;
+
+    fetch(`/api/arena/groups?page=1&per=${PAGE_SIZE}`, {
       cache: "no-store",
+      signal: controller.signal,
     })
       .then(async (res) => {
-        const data = (await res.json()) as ArenaGroupsListResponse & {
-          error?: string;
-        };
+        const data = await safeReadJson<
+          ArenaGroupsListResponse & {
+            error?: string;
+          }
+        >(res);
         if (cancelled) return;
-        if (!res.ok) {
-          setError(data.error ?? "Unable to load Are.na groups.");
+        if (!res.ok || !data) {
+          setError(data?.error ?? "Unable to load Are.na groups.");
+          setHasMoreRemote(false);
           return;
         }
         setError(null);
@@ -54,34 +84,95 @@ export function GroupsWorkspace() {
         setArenaUsername(data.arenaUsername ?? null);
         setNotice(data.notice ?? null);
         const list = data.groups ?? [];
-        const hasNext = Boolean(data.meta?.hasMorePages);
-        const per = Math.max(1, data.meta?.per ?? 24);
-        const metaPages = data.meta?.totalCount
-          ? Math.ceil(data.meta.totalCount / per)
-          : 1;
-        const computedTotalPages = Math.max(
-          metaPages,
-          hasNext ? currentPage + 1 : currentPage
-        );
-        setTotalPages(computedTotalPages);
-        setTotalItems(data.meta?.totalCount ?? list.length);
         setGroups(list);
+        setLoadedPage(1);
+        setHasMoreRemote(Boolean(data.meta?.hasMorePages) && list.length > 0);
       })
       .catch(() => {
-        if (!cancelled) {
+        if (!cancelled && !controller.signal.aborted) {
           setError("Unable to reach /api/arena/groups.");
+          setHasMoreRemote(false);
         }
       })
       .finally(() => {
         if (!cancelled) {
+          setLoadingMore(false);
           setLoadedKey(currentKey);
         }
       });
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [authLoading, authenticated, currentPage, reloadTick]);
+  }, [authLoading, requestKey]);
+
+  const groupsBatch = useInfiniteScrollBatch(
+    groups.length,
+    PAGE_SIZE,
+    requestKey,
+    !loading
+  );
+
+  const loadNextPage = useCallback(async () => {
+    if (loading || loadingMoreRef.current || !hasMoreRemote) return;
+    const requestSnapshot = requestKey;
+    const nextPage = loadedPage + 1;
+
+    moreControllerRef.current?.abort();
+    const controller = new AbortController();
+    moreControllerRef.current = controller;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+
+    try {
+      const res = await fetch(
+        `/api/arena/groups?page=${nextPage}&per=${PAGE_SIZE}`,
+        {
+          cache: "no-store",
+          signal: controller.signal,
+        }
+      );
+      const data = await safeReadJson<
+        ArenaGroupsListResponse & {
+          error?: string;
+        }
+      >(res);
+      if (controller.signal.aborted || activeKeyRef.current !== requestSnapshot) {
+        return;
+      }
+      if (!res.ok || !data) {
+        setHasMoreRemote(false);
+        return;
+      }
+      const list = data.groups ?? [];
+      setGroups((prev) => appendUniqueGroups(prev, list));
+      setLoadedPage(nextPage);
+      setHasMoreRemote(Boolean(data.meta?.hasMorePages) && list.length > 0);
+      if (list.length > 0) {
+        groupsBatch.loadMore();
+      }
+    } catch {
+      if (!controller.signal.aborted) {
+        setHasMoreRemote(false);
+      }
+    } finally {
+      if (activeKeyRef.current === requestSnapshot) {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      }
+    }
+  }, [groupsBatch, hasMoreRemote, loadedPage, loading, requestKey]);
+
+  const handleLoadMore = useCallback(() => {
+    if (groupsBatch.hasMore) {
+      groupsBatch.loadMore();
+      return;
+    }
+    if (hasMoreRemote && !loadingMoreRef.current) {
+      void loadNextPage();
+    }
+  }, [groupsBatch, hasMoreRemote, loadNextPage]);
 
   const handleOpenGroupSlug = (e: React.FormEvent) => {
     e.preventDefault();
@@ -93,10 +184,11 @@ export function GroupsWorkspace() {
     router.push(`/groups/${encodeURIComponent(cleaned)}`);
   };
 
+  const visibleGroups = groups.slice(0, groupsBatch.visibleCount);
+
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-
-      <main className="mx-auto max-w-[1440px] px-[65px] py-[35px] max-[520px]:p-[15px]">
+      <main className="arena-page-shell max-[520px]:pb-[86px]">
         <header className="flex flex-col justify-between gap-4 border-b border-arena-surface pb-6 md:flex-row md:items-end">
           <div className="min-w-0 space-y-1">
             <div className="flex items-center gap-2 text-xs text-arena-fg-muted">
@@ -205,7 +297,7 @@ export function GroupsWorkspace() {
         ) : (
           <div className="space-y-6 pt-8">
             <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-              {groups.map((group) => (
+              {visibleGroups.map((group) => (
                 <article
                   key={group.id}
                   className="flex min-w-0 flex-col justify-between rounded-[3px] border border-arena-border bg-arena-bg p-5 transition-colors hover:border-arena-border-strong hover:bg-arena-surface/60"
@@ -275,26 +367,18 @@ export function GroupsWorkspace() {
               ))}
             </div>
 
-            {totalPages > 1 && (
-              <PaginationBar
-                page={currentPage}
-                totalPages={totalPages}
-                totalItems={totalItems}
-                itemLabel="groups"
-                onPageChange={(targetPage) =>
-                  router.push(
-                    buildUrlWithParams("/groups", {
-                      page: targetPage > 1 ? String(targetPage) : undefined,
-                    }),
-                    { scroll: false }
-                  )
-                }
-                getPageHref={(targetPage) =>
-                  buildUrlWithParams("/groups", {
-                    page: targetPage > 1 ? String(targetPage) : undefined,
-                  })
-                }
+            {(groupsBatch.hasMore || hasMoreRemote) && (
+              <InfiniteScrollSentinel
+                onIntersect={handleLoadMore}
+                disabled={loading || loadingMore}
+                triggerKey={`${groupsBatch.visibleCount}|${groups.length}|${loadedPage}`}
               />
+            )}
+
+            {loadingMore && (
+              <p className="py-4 text-center text-xs text-arena-fg-muted">
+                Loading more…
+              </p>
             )}
           </div>
         )}

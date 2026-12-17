@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -17,14 +17,13 @@ import {
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { BridgeConnectPopover } from "@/components/BridgeConnectPopover";
+import {
+  InfiniteScrollSentinel,
+  useInfiniteScrollBatch,
+} from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { MarkdownProse } from "@/components/MarkdownProse";
-import { PaginationBar } from "@/components/PaginationBar";
-import {
-  buildCanonicalBlockId,
-  buildUrlWithParams,
-  parsePageParam,
-} from "@/lib/pagination";
+import { buildCanonicalBlockId, buildUrlWithParams } from "@/lib/pagination";
 import { safeReadJson } from "@/lib/route-cache";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
@@ -57,6 +56,26 @@ const VISIBILITY_BORDER: Record<ChannelVisibility, string> = {
   private: "border-arena-private-border",
 };
 
+const PAGE_SIZE = 36;
+
+function appendUniqueByKey<T>(
+  prev: T[],
+  incoming: T[],
+  getKey: (item: T) => string | number
+): T[] {
+  if (incoming.length === 0) return prev;
+  const seen = new Set(prev.map(getKey));
+  const additions: T[] = [];
+  for (const item of incoming) {
+    const key = getKey(item);
+    if (!seen.has(key)) {
+      seen.add(key);
+      additions.push(item);
+    }
+  }
+  return additions.length > 0 ? [...prev, ...additions] : prev;
+}
+
 export interface GroupDetailWorkspaceProps {
   slug: string;
 }
@@ -73,28 +92,22 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
   const rawType = searchParams.get("type");
   const contentFilter: ContentFilter =
     rawType === "Channel" || rawType === "Block" ? rawType : "all";
-  const currentPage = parsePageParam(searchParams.get("page"));
 
   const buildGroupHref = useCallback(
-    (overrides: { tab?: GroupTab; type?: ContentFilter; page?: number }) => {
+    (overrides: { tab?: GroupTab; type?: ContentFilter }) => {
       const nextTab = overrides.tab ?? activeTab;
       const nextType = overrides.type ?? contentFilter;
-      const nextPage = overrides.page ?? currentPage;
       return buildUrlWithParams(`/groups/${encodeURIComponent(slug)}`, {
         tab: nextTab !== "contents" ? nextTab : undefined,
         type:
           nextTab === "contents" && nextType !== "all" ? nextType : undefined,
-        page:
-          nextTab === "contents" && nextPage > 1
-            ? String(nextPage)
-            : undefined,
       });
     },
-    [activeTab, contentFilter, currentPage, slug]
+    [activeTab, contentFilter, slug]
   );
 
   const navigateGroup = useCallback(
-    (overrides: { tab?: GroupTab; type?: ContentFilter; page?: number }) => {
+    (overrides: { tab?: GroupTab; type?: ContentFilter }) => {
       router.push(buildGroupHref(overrides), { scroll: false });
     },
     [buildGroupHref, router]
@@ -103,6 +116,9 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
   const [data, setData] = useState<ArenaGroupDetailResponse | null>(null);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
+  const [loadedPage, setLoadedPage] = useState(1);
+  const [hasMoreRemote, setHasMoreRemote] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
 
@@ -117,23 +133,44 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
     null
   );
 
-  const requestKey = `${slug}|${contentFilter}|${currentPage}|${reloadTick}`;
+  const requestKey = `${slug}|${contentFilter}|${reloadTick}`;
   const loading = loadedKey !== requestKey;
+
+  const activeKeyRef = useRef(requestKey);
+  const loadingMoreRef = useRef(false);
+  const moreControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    activeKeyRef.current = requestKey;
+  }, [requestKey]);
+
+  const buildApiParams = useCallback(
+    (page: number) => {
+      const params = new URLSearchParams({
+        page: String(page),
+        per: String(PAGE_SIZE),
+      });
+      if (contentFilter !== "all") {
+        params.set("type", contentFilter);
+      }
+      return params;
+    },
+    [contentFilter]
+  );
 
   useEffect(() => {
     let cancelled = false;
-    const currentKey = `${slug}|${contentFilter}|${currentPage}|${reloadTick}`;
+    const controller = new AbortController();
+    moreControllerRef.current?.abort();
+    moreControllerRef.current = null;
+    loadingMoreRef.current = false;
 
-    const params = new URLSearchParams({
-      page: String(currentPage),
-      per: "36",
-    });
-    if (contentFilter !== "all") {
-      params.set("type", contentFilter);
-    }
+    const currentKey = requestKey;
+    const params = buildApiParams(1);
 
     fetch(`/api/arena/groups/${encodeURIComponent(slug)}?${params.toString()}`, {
       cache: "no-store",
+      signal: controller.signal,
     })
       .then(async (res) => {
         const json = await safeReadJson<
@@ -142,30 +179,136 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
           }
         >(res);
         if (cancelled) return;
-        if (!res.ok || !json.group) {
-          setError(json.error ?? "Unable to load Are.na group.");
+        if (!res.ok || !json?.group) {
+          setError(json?.error ?? "Unable to load Are.na group.");
           setData(null);
+          setHasMoreRemote(false);
           return;
         }
         setError(null);
-        setData(json as ArenaGroupDetailResponse);
-        setInvite(json.invite ?? null);
+        const detail = json as ArenaGroupDetailResponse;
+        setData(detail);
+        setInvite(detail.invite ?? null);
+        setLoadedPage(1);
+        const pageCount = detail.channels.length + detail.blocks.length;
+        setHasMoreRemote(Boolean(detail.meta?.hasMorePages) && pageCount > 0);
       })
       .catch(() => {
-        if (!cancelled) {
+        if (!cancelled && !controller.signal.aborted) {
           setError("Unable to reach Are.na group API.");
+          setHasMoreRemote(false);
         }
       })
       .finally(() => {
         if (!cancelled) {
+          setLoadingMore(false);
           setLoadedKey(currentKey);
         }
       });
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [slug, contentFilter, currentPage, reloadTick]);
+  }, [buildApiParams, requestKey, slug]);
+
+  const totalLoadedContents =
+    (data?.channels.length ?? 0) + (data?.blocks.length ?? 0);
+  const contentsBatch = useInfiniteScrollBatch(
+    totalLoadedContents,
+    PAGE_SIZE,
+    requestKey,
+    !loading && activeTab === "contents"
+  );
+
+  const loadNextPage = useCallback(async () => {
+    if (loading || loadingMoreRef.current || !hasMoreRemote) return;
+    const requestSnapshot = requestKey;
+    const nextPage = loadedPage + 1;
+
+    moreControllerRef.current?.abort();
+    const controller = new AbortController();
+    moreControllerRef.current = controller;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+
+    try {
+      const params = buildApiParams(nextPage);
+      const res = await fetch(
+        `/api/arena/groups/${encodeURIComponent(slug)}?${params.toString()}`,
+        {
+          cache: "no-store",
+          signal: controller.signal,
+        }
+      );
+      const json = await safeReadJson<
+        ArenaGroupDetailResponse & {
+          error?: string;
+        }
+      >(res);
+      if (controller.signal.aborted || activeKeyRef.current !== requestSnapshot) {
+        return;
+      }
+      if (!res.ok || !json?.group) {
+        setHasMoreRemote(false);
+        return;
+      }
+
+      const incomingChannels = json.channels ?? [];
+      const incomingBlocks = json.blocks ?? [];
+      const incomingCount = incomingChannels.length + incomingBlocks.length;
+
+      setData((prev) => {
+        if (!prev) return json as ArenaGroupDetailResponse;
+        return {
+          ...prev,
+          meta: json.meta ?? prev.meta,
+          channels: appendUniqueByKey(
+            prev.channels,
+            incomingChannels,
+            (ch) => ch.arenaChannelId
+          ),
+          blocks: appendUniqueByKey(
+            prev.blocks,
+            incomingBlocks,
+            (b) => b.arenaBlockId
+          ),
+        };
+      });
+      setLoadedPage(nextPage);
+      setHasMoreRemote(Boolean(json.meta?.hasMorePages) && incomingCount > 0);
+      if (incomingCount > 0) {
+        contentsBatch.loadMore();
+      }
+    } catch {
+      if (!controller.signal.aborted) {
+        setHasMoreRemote(false);
+      }
+    } finally {
+      if (activeKeyRef.current === requestSnapshot) {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      }
+    }
+  }, [
+    buildApiParams,
+    contentsBatch,
+    hasMoreRemote,
+    loadedPage,
+    loading,
+    requestKey,
+    slug,
+  ]);
+
+  const handleLoadMoreContents = useCallback(() => {
+    if (contentsBatch.hasMore) {
+      contentsBatch.loadMore();
+      return;
+    }
+    if (hasMoreRemote && !loadingMoreRef.current) {
+      void loadNextPage();
+    }
+  }, [contentsBatch, hasMoreRemote, loadNextPage]);
 
   const handleMirrorChannel = async (channel: BridgeRemoteChannelPreview) => {
     if (!authenticated) {
@@ -272,7 +415,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
 
-      <main className="mx-auto max-w-[1440px] px-4 py-8 sm:px-6 sm:py-10">
+      <main className="arena-page-shell max-[520px]:pb-[86px]">
         <div className="mb-5">
           <Link
             href="/groups"
@@ -389,7 +532,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                       type="button"
                       role="tab"
                       aria-selected={activeTab === tab.id}
-                      onClick={() => navigateGroup({ tab: tab.id, page: 1 })}
+                      onClick={() => navigateGroup({ tab: tab.id })}
                       className={cn(
                         "cursor-pointer whitespace-nowrap rounded-[2px] px-3 py-1 text-xs font-medium transition-colors",
                         activeTab === tab.id
@@ -418,9 +561,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() =>
-                          navigateGroup({ type: opt.id, page: 1 })
-                        }
+                        onClick={() => navigateGroup({ type: opt.id })}
                         className={cn(
                           "cursor-pointer whitespace-nowrap rounded-[2px] px-2.5 py-1 text-xs transition-colors",
                           contentFilter === opt.id
@@ -463,13 +604,19 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                   </div>
                 ) : (
                   <>
-                    {data.channels.length > 0 && (
+                    {(() => {
+                      const visibleChannels = data.channels.slice(
+                        0,
+                        contentsBatch.visibleCount
+                      );
+                      if (visibleChannels.length === 0) return null;
+                      return (
                       <section aria-label="Group channels" className="space-y-4">
                         <h2 className="text-xs font-medium uppercase tracking-wider text-arena-fg-subtle">
                           Channels ({data.channels.length})
                         </h2>
                         <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-                          {data.channels.map((ch) => (
+                          {visibleChannels.map((ch) => (
                             <article
                               key={ch.arenaChannelId}
                               className={cn(
@@ -545,15 +692,26 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                           ))}
                         </div>
                       </section>
-                    )}
+                      );
+                    })()}
 
-                    {data.blocks.length > 0 && (
+                    {(() => {
+                      const remainingForBlocks = Math.max(
+                        0,
+                        contentsBatch.visibleCount - data.channels.length
+                      );
+                      const visibleBlocks = data.blocks.slice(
+                        0,
+                        remainingForBlocks
+                      );
+                      if (visibleBlocks.length === 0) return null;
+                      return (
                       <section aria-label="Group blocks" className="space-y-4">
                         <h2 className="text-xs font-medium uppercase tracking-wider text-arena-fg-subtle">
                           Blocks ({data.blocks.length})
                         </h2>
                         <div className="arena-block-grid">
-                          {data.blocks.map((block) => {
+                          {visibleBlocks.map((block) => {
                             const isConnectOpen =
                               openConnectBlockId === block.arenaBlockId;
                             const canonicalId =
@@ -648,6 +806,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                                   </button>
                                   <button
                                     type="button"
+                                    data-connect-trigger="true"
                                     onClick={() =>
                                       setOpenConnectBlockId(
                                         isConnectOpen
@@ -662,7 +821,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                                 </div>
 
                                 {isConnectOpen && (
-                                  <div className="absolute top-full right-0 z-40 mt-2">
+                                  <div className="absolute top-full right-0 z-[25] mt-2">
                                     <BridgeConnectPopover
                                       arenaBlockId={block.arenaBlockId}
                                       blockTitle={block.title}
@@ -683,34 +842,22 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                           })}
                         </div>
                       </section>
-                    )}
-
-                    {(() => {
-                      const per = Math.max(1, data.meta?.per ?? 36);
-                      const metaPages = data.meta?.totalCount
-                        ? Math.ceil(data.meta.totalCount / per)
-                        : 1;
-                      const totalPages = Math.max(
-                        metaPages,
-                        data.meta?.hasMorePages
-                          ? currentPage + 1
-                          : currentPage
-                      );
-                      if (totalPages <= 1) return null;
-                      return (
-                        <PaginationBar
-                          page={currentPage}
-                          totalPages={totalPages}
-                          totalItems={
-                            data.meta?.totalCount ??
-                            data.channels.length + data.blocks.length
-                          }
-                          itemLabel="items"
-                          onPageChange={(page) => navigateGroup({ page })}
-                          getPageHref={(page) => buildGroupHref({ page })}
-                        />
                       );
                     })()}
+
+                    {(contentsBatch.hasMore || hasMoreRemote) && (
+                      <InfiniteScrollSentinel
+                        onIntersect={handleLoadMoreContents}
+                        disabled={loading || loadingMore}
+                        triggerKey={`${contentsBatch.visibleCount}|${totalLoadedContents}|${loadedPage}`}
+                      />
+                    )}
+
+                    {loadingMore && (
+                      <p className="py-4 text-center text-xs text-arena-fg-muted">
+                        Loading more…
+                      </p>
+                    )}
                   </>
                 )}
               </div>

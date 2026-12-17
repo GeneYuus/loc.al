@@ -91,6 +91,10 @@ export function BridgeConnectPopover({
   useEffect(() => {
     if (!open) return;
     const handleClickOutside = (event: MouseEvent) => {
+      const target = event.target as Element | null;
+      if (target?.closest?.("[data-connect-trigger]")) {
+        return;
+      }
       if (
         containerRef.current &&
         !containerRef.current.contains(event.target as Node)

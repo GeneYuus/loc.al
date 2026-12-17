@@ -231,7 +231,7 @@ export function SearchWorkspace() {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <main className="mx-auto max-w-[1440px] px-4 py-8 sm:px-6 sm:py-10">
+      <main className="arena-page-shell max-[520px]:pb-[86px]">
         {/* Search Header & Query Form */}
         <section className="border-b border-arena-border pb-8">
           <div className="flex flex-wrap items-baseline justify-between gap-4">

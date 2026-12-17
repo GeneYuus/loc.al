@@ -3,10 +3,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Check, CheckCircle2, Plus, X } from "lucide-react";
+import { Check, Plus, X } from "lucide-react";
 import { useAppChrome } from "@/components/AppChrome";
+import { ArenaFilterRail } from "@/components/ArenaFilterRail";
 import { useAuth } from "@/components/AuthProvider";
-import { BlockLightbox } from "@/components/BlockLightbox";
 import {
   InfiniteScrollSentinel,
   useInfiniteScrollBatch,
@@ -16,7 +16,6 @@ import { seedBlockPreviews } from "@/lib/block-cache";
 import { generateDiscoverySeed } from "@/lib/feed-ranker";
 import { toMediaUrl } from "@/lib/media-url";
 import {
-  buildCanonicalBlockId,
   buildUrlWithParams,
   DEFAULT_GRID_PAGE_SIZE,
 } from "@/lib/pagination";
@@ -319,7 +318,7 @@ export function DiscoveryFeedPanel({
 }: DiscoveryFeedPanelProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { openBlockModal } = useLightboxNav();
+  const { openBlockModal, openDiscoveryModal } = useLightboxNav();
   const { openArenaConnect } = useAppChrome();
   const { authenticated, arenaConnection, promptSignIn } = useAuth();
 
@@ -392,9 +391,6 @@ export function DiscoveryFeedPanel({
   const [promotedMap, setPromotedMap] = useState<
     Record<string, { localBlockId: string; channelTitle?: string }>
   >({});
-  const [activeLightboxIndex, setActiveLightboxIndex] = useState<number | null>(
-    null
-  );
 
   const arenaConnected = Boolean(authenticated && arenaConnection?.connected);
   const discoveryScope = includeMyBlocks ? "all" : "network";
@@ -576,7 +572,6 @@ export function DiscoveryFeedPanel({
   const handleSelectSort = (nextSort: ExploreSortMode) => {
     setOpenPromoteId(null);
     setNotice(null);
-    setActiveLightboxIndex(null);
     if (nextSort === "random") {
       setSeed(generateDiscoverySeed());
     }
@@ -585,13 +580,11 @@ export function DiscoveryFeedPanel({
 
   const handleSelectView = (nextView: ExploreViewFilter) => {
     setOpenPromoteId(null);
-    setActiveLightboxIndex(null);
     navigateExplore({ view: nextView });
   };
 
   const handleToggleIncludeMyBlocks = (nextMine: boolean) => {
     setOpenPromoteId(null);
-    setActiveLightboxIndex(null);
     navigateExplore({ mine: nextMine });
   };
 
@@ -731,167 +724,56 @@ export function DiscoveryFeedPanel({
         return;
       }
 
-      setActiveLightboxIndex(blockIdx);
-      const canonicalId = buildCanonicalBlockId({
-        localBlockId: null,
-        arenaBlockId: item.arenaBlockId,
+      const initialPromotedIds: Record<string, string> = {};
+      for (const [id, entry] of Object.entries(promotedMap)) {
+        initialPromotedIds[id] = entry.localBlockId;
+      }
+
+      openDiscoveryModal(visibleBlockItems, blockIdx, {
+        onMutated: onVaultUpdated,
+        initialPromotedIds,
+        onDiscoveryPromoted: (promotedItemId, newBlockId) => {
+          setPromotedMap((prev) => ({
+            ...prev,
+            [promotedItemId]: { localBlockId: newBlockId },
+          }));
+        },
       });
-      if (canonicalId && typeof window !== "undefined") {
-        window.history.pushState(
-          { locAlExploreLightbox: true, blockId: canonicalId },
-          "",
-          `/block/${encodeURIComponent(canonicalId)}`
-        );
-      }
     },
-    [onVaultUpdated, openBlockModal, promotedMap, visibleBlockItems]
+    [
+      onVaultUpdated,
+      openBlockModal,
+      openDiscoveryModal,
+      promotedMap,
+      visibleBlockItems,
+    ]
   );
-
-  const stepExploreLightbox = useCallback(
-    (nextIdx: number) => {
-      if (nextIdx < 0 || nextIdx >= visibleBlockItems.length) return;
-      setActiveLightboxIndex(nextIdx);
-      const nextItem = visibleBlockItems[nextIdx];
-      const canonicalId = nextItem
-        ? buildCanonicalBlockId({
-            localBlockId:
-              nextItem.localBlockId ??
-              promotedMap[nextItem.id]?.localBlockId ??
-              null,
-            arenaBlockId: nextItem.arenaBlockId,
-          })
-        : null;
-      if (canonicalId && typeof window !== "undefined") {
-        window.history.replaceState(
-          { locAlExploreLightbox: true, blockId: canonicalId },
-          "",
-          `/block/${encodeURIComponent(canonicalId)}`
-        );
-      }
-    },
-    [promotedMap, visibleBlockItems]
-  );
-
-  const closeExploreLightbox = useCallback(() => {
-    setActiveLightboxIndex(null);
-    if (
-      typeof window !== "undefined" &&
-      (window.history.state as { locAlExploreLightbox?: boolean } | null)
-        ?.locAlExploreLightbox
-    ) {
-      window.history.back();
-    }
-  }, []);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const onPopState = (event: PopStateEvent) => {
-      const state = event.state as { locAlExploreLightbox?: boolean } | null;
-      if (!state?.locAlExploreLightbox) {
-        setActiveLightboxIndex(null);
-      }
-    };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
-  }, []);
-
-  const activeItem =
-    activeLightboxIndex !== null &&
-    activeLightboxIndex >= 0 &&
-    activeLightboxIndex < visibleBlockItems.length
-      ? visibleBlockItems[activeLightboxIndex]
-      : null;
-
-  const activeLocalBlockId = activeItem
-    ? activeItem.localBlockId ?? promotedMap[activeItem.id]?.localBlockId ?? null
-    : null;
 
   const isGridLoading = loading && viewFilter !== "channels" && channels.length === 0;
 
   return (
-    <div className="space-y-8 px-[65px] py-[35px] max-[520px]:p-[15px] min-[521px]:space-y-10">
-      {/* Responsive Are.na Filter Bar: Desktop vertical rails (>= 521px) vs. Mobile stacked check-circle buttons (<= 520px) */}
+    <div className="space-y-8 pt-0 px-0 min-[521px]:space-y-10">
+      {/* Responsive Are.na Filter Bar: Desktop vertical rails (>= 521px) vs. Mobile flat check-circle pills (<= 520px) */}
       <section aria-label="Explore filters">
         {/* Desktop Vertical Filter Columns (>= 521px) */}
         <div className="hidden min-[521px]:flex min-[521px]:items-start min-[521px]:justify-between min-[521px]:gap-6">
           <div className="grid grid-cols-[minmax(160px,220px)_minmax(160px,220px)] gap-6">
-            {/* View Filter Column */}
-            <div>
-              <p className="border-b border-arena-border pb-1.5 text-xs text-arena-fg-muted">
-                View
-              </p>
-              <div
-                role="radiogroup"
-                aria-label="Filter Explore view"
-                className="mt-2.5 flex flex-col gap-1 border-l-2 border-arena-border pl-3"
-              >
-                {VIEW_OPTIONS.map((option) => {
-                  const active = viewFilter === option.id;
-                  return (
-                    <button
-                      key={option.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      onClick={() => handleSelectView(option.id)}
-                      className={cn(
-                        "relative flex w-full cursor-pointer items-center text-left text-xs leading-6 transition-colors",
-                        active
-                          ? "font-semibold text-arena-fg"
-                          : "text-arena-fg-muted hover:text-arena-fg"
-                      )}
-                    >
-                      {active && (
-                        <span
-                          aria-hidden="true"
-                          className="absolute -left-[15.5px] h-1.5 w-1.5 rounded-full bg-arena-fg-muted"
-                        />
-                      )}
-                      <span>{option.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Sort Filter Column */}
-            <div>
-              <p className="border-b border-arena-border pb-1.5 text-xs text-arena-fg-muted">
-                Sort
-              </p>
-              <div
-                role="radiogroup"
-                aria-label="Sort Explore items"
-                className="mt-2.5 flex flex-col gap-1 border-l-2 border-arena-border pl-3"
-              >
-                {SORT_OPTIONS.map((option) => {
-                  const active = sortMode === option.id;
-                  return (
-                    <button
-                      key={option.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      onClick={() => handleSelectSort(option.id)}
-                      className={cn(
-                        "relative flex w-full cursor-pointer items-center text-left text-xs leading-6 transition-colors",
-                        active
-                          ? "font-semibold text-arena-fg"
-                          : "text-arena-fg-muted hover:text-arena-fg"
-                      )}
-                    >
-                      {active && (
-                        <span
-                          aria-hidden="true"
-                          className="absolute -left-[15.5px] h-1.5 w-1.5 rounded-full bg-arena-fg-muted"
-                        />
-                      )}
-                      <span>{option.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <ArenaFilterRail
+              variant="desktop"
+              label="View"
+              ariaLabel="Filter Explore view"
+              options={VIEW_OPTIONS}
+              value={viewFilter}
+              onChange={handleSelectView}
+            />
+            <ArenaFilterRail
+              variant="desktop"
+              label="Sort"
+              ariaLabel="Sort Explore items"
+              options={SORT_OPTIONS}
+              value={sortMode}
+              onChange={handleSelectSort}
+            />
           </div>
 
           {/* Quiet Right-Aligned Secondary Controls */}
@@ -914,85 +796,26 @@ export function DiscoveryFeedPanel({
           </div>
         </div>
 
-        {/* Mobile Stacked Hairline & Surface Filter Buttons (<= 520px) */}
+        {/* Mobile Stacked Hairline & Flat Surface Filter Pills (<= 520px) */}
         <div className="space-y-5 min-[521px]:hidden">
-          <div>
-            <p className="border-b border-arena-border pb-1.5 text-xs text-arena-fg-muted">
-              View
-            </p>
-            <div
-              role="radiogroup"
-              aria-label="Filter Explore view"
-              className="mt-2.5 flex flex-wrap gap-2"
-            >
-              {VIEW_OPTIONS.map((option) => {
-                const active = viewFilter === option.id;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    onClick={() => handleSelectView(option.id)}
-                    className={cn(
-                      "inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border px-3.5 py-2 text-xs font-medium transition-colors",
-                      active
-                        ? "border-arena-border bg-arena-surface text-arena-fg"
-                        : "border-transparent bg-arena-surface/75 text-arena-fg-secondary hover:border-arena-border hover:text-arena-fg"
-                    )}
-                  >
-                    {active && (
-                      <CheckCircle2
-                        className="h-3.5 w-3.5 shrink-0 text-arena-fg-muted"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span>{option.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          <ArenaFilterRail
+            variant="mobile"
+            label="View"
+            ariaLabel="Filter Explore view"
+            options={VIEW_OPTIONS}
+            value={viewFilter}
+            onChange={handleSelectView}
+          />
+          <ArenaFilterRail
+            variant="mobile"
+            label="Sort"
+            ariaLabel="Sort Explore items"
+            options={SORT_OPTIONS}
+            value={sortMode}
+            onChange={handleSelectSort}
+          />
 
-          <div>
-            <p className="border-b border-arena-border pb-1.5 text-xs text-arena-fg-muted">
-              Sort
-            </p>
-            <div
-              role="radiogroup"
-              aria-label="Sort Explore items"
-              className="mt-2.5 flex flex-wrap gap-2"
-            >
-              {SORT_OPTIONS.map((option) => {
-                const active = sortMode === option.id;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    onClick={() => handleSelectSort(option.id)}
-                    className={cn(
-                      "inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border px-3.5 py-2 text-xs font-medium transition-colors",
-                      active
-                        ? "border-arena-border bg-arena-surface text-arena-fg"
-                        : "border-transparent bg-arena-surface/75 text-arena-fg-secondary hover:border-arena-border hover:text-arena-fg"
-                    )}
-                  >
-                    {active && (
-                      <CheckCircle2
-                        className="h-3.5 w-3.5 shrink-0 text-arena-fg-muted"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span>{option.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between border-t border-arena-border pt-3 text-xs">
+          <div className="flex items-center justify-between pt-1 text-xs">
             <label className="inline-flex cursor-pointer items-center gap-2 text-arena-fg-secondary">
               <input
                 type="checkbox"
@@ -1294,37 +1117,6 @@ export function DiscoveryFeedPanel({
             </div>
           )}
         </>
-      )}
-
-      {/* Frosted Inset Desktop / Full-Bleed Mobile Are.na Block Lightbox */}
-      {activeItem && (
-        <BlockLightbox
-          blockId={activeLocalBlockId}
-          discoveryItem={activeLocalBlockId ? null : activeItem}
-          mode="modal"
-          onClose={closeExploreLightbox}
-          onPrev={
-            activeLightboxIndex !== null && activeLightboxIndex > 0
-              ? () => stepExploreLightbox(activeLightboxIndex - 1)
-              : undefined
-          }
-          onNext={
-            activeLightboxIndex !== null &&
-            activeLightboxIndex < visibleBlockItems.length - 1
-              ? () => stepExploreLightbox(activeLightboxIndex + 1)
-              : undefined
-          }
-          onBlockChanged={() => {
-            onVaultUpdated?.();
-          }}
-          onDiscoveryPromoted={(newBlockId) => {
-            setPromotedMap((prev) => ({
-              ...prev,
-              [activeItem.id]: { localBlockId: newBlockId },
-            }));
-            onVaultUpdated?.();
-          }}
-        />
       )}
     </div>
   );

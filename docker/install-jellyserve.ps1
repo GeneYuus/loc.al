@@ -4,20 +4,22 @@
     Idempotent, rollback-safe Windows installer for loc.al on Jellyserve.
 
 .DESCRIPTION
-    1. Creates D:\Jellyserve\loc.al\{src,postgres,redis,media} if missing, and
-       clones the GitHub repository into D:\Jellyserve\loc.al\src if empty.
+    1. Creates D:\Jellyserve\loc.al\{postgres,redis,media} if missing. Only
+       clones/requires D:\Jellyserve\loc.al\src when -BuildLocal is passed.
     2. Backs up D:\Jellyserve\docker-compose.yml with a timestamped .bak file.
-    3. Injects loc-al-db, loc-al-redis, and loc-al into services: only if not
-       already present, writing UTF-8 without BOM with forward-slash bind mounts.
+    3. Injects pull-only loc-al-db, loc-al-redis, and loc-al into services: only
+       if not already present, writing UTF-8 without BOM with forward-slash bind mounts.
     4. Validates D:\Jellyserve\docker-compose.yml with `docker compose config --quiet`
        and automatically restores the backup if validation fails.
     5. Ensures SESSION_ENCRYPTION_KEY, LOC_AL_DB_PASSWORD, and LOCAL_API_KEY exist
        in D:\Jellyserve\.env (auto-generating strong random hex secrets if missing).
-    6. Builds (or pulls with -PullImage) and launches ONLY loc-al-db, loc-al-redis,
-       and loc-al so Jellyfin, Miniflux, Mealie, Tracearr, and *arr stay untouched.
+    6. Pulls ghcr.io/geneyuus/loc.al:latest (zero local build by default; pass
+       -BuildLocal to opt into local builds via docker/docker-compose.build.yml)
+       and launches ONLY loc-al-db, loc-al-redis, and loc-al so Jellyfin,
+       Miniflux, Mealie, Tracearr, and *arr stay untouched.
     7. Waits for http://127.0.0.1:3080/api/health, adds Windows Firewall rule
        "loc.al 3080" when elevated, and verifies Tugtainer protection labels via
-       PowerShell-safe `(docker inspect <container> | ConvertFrom-Json)[0]`.
+       PowerShell 5.1-safe JSON parsing.
 #>
 
 [CmdletBinding()]
@@ -26,6 +28,7 @@ param(
     [string]$BaseDir = "D:\Jellyserve\loc.al",
     [string]$RepoUrl = "https://github.com/GeneYuus/loc.al.git",
     [string]$Branch = "main",
+    [switch]$BuildLocal,
     [switch]$SkipBuild,
     [switch]$PullImage,
     [switch]$UseNamedPostgresVolume,
@@ -98,11 +101,37 @@ function Ensure-EnvSecret {
     return @{ Text = $updated; Generated = $true; KeptLegacy = $false }
 }
 
+function Get-LocAlServiceSection {
+    param([string]$ComposeText)
+    $lines = $ComposeText -split "\r?\n"
+    $inService = $false
+    $captured = New-Object System.Collections.Generic.List[string]
+    foreach ($line in $lines) {
+        if (-not $inService) {
+            if ($line -match '^[ \t]{2}loc-al:\s*$') {
+                $inService = $true
+                $captured.Add($line)
+            }
+        } else {
+            if ($line -match '^[ \t]{2}[A-Za-z0-9_-]+:\s*$' -or $line -match '^[A-Za-z0-9_-]+:\s*(#.*)?$') {
+                break
+            }
+            $captured.Add($line)
+        }
+    }
+    return ($captured -join "`n")
+}
+
+if ($PullImage -and -not $BuildLocal) {
+    Write-Ok "GHCR image pull is now the default mode (-PullImage is kept for backward compatibility)."
+}
+
 # -----------------------------------------------------------------------------
-# Step 1: Create D:\Jellyserve\loc.al\{src,postgres,redis,media} & ensure source
+# Step 1: Create host directories under $BaseDir (source clone only for -BuildLocal)
 # -----------------------------------------------------------------------------
 Write-Step "Step 1/7 - Ensuring host directories exist under $BaseDir"
-foreach ($sub in @("src", "postgres", "redis", "media")) {
+$subdirs = if ($BuildLocal) { @("src", "postgres", "redis", "media") } else { @("postgres", "redis", "media") }
+foreach ($sub in $subdirs) {
     $targetDir = Join-Path $BaseDir $sub
     if (-not (Test-Path -LiteralPath $targetDir)) {
         New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
@@ -113,19 +142,27 @@ foreach ($sub in @("src", "postgres", "redis", "media")) {
 }
 
 $srcDir = Join-Path $BaseDir "src"
-$srcDockerfile = Join-Path $srcDir "docker\Dockerfile"
-if (-not (Test-Path -LiteralPath $srcDockerfile)) {
-    $existingItems = @(Get-ChildItem -LiteralPath $srcDir -Force -ErrorAction SilentlyContinue)
-    if ($existingItems.Count -eq 0 -and (Get-Command git -ErrorAction SilentlyContinue)) {
-        Write-Ok "Cloning $RepoUrl (branch: $Branch) into $srcDir..."
-        & git clone --branch $Branch $RepoUrl $srcDir
-        if ($LASTEXITCODE -ne 0) {
-            throw "git clone failed with exit code $LASTEXITCODE. Clone $RepoUrl into '$srcDir' manually and re-run."
+$buildOverride = Join-Path $srcDir "docker\docker-compose.build.yml"
+if ($BuildLocal) {
+    $srcDockerfile = Join-Path $srcDir "docker\Dockerfile"
+    if (-not (Test-Path -LiteralPath $srcDockerfile)) {
+        $existingItems = @(Get-ChildItem -LiteralPath $srcDir -Force -ErrorAction SilentlyContinue)
+        if ($existingItems.Count -eq 0 -and (Get-Command git -ErrorAction SilentlyContinue)) {
+            Write-Ok "Cloning $RepoUrl (branch: $Branch) into $srcDir..."
+            & git clone --branch $Branch $RepoUrl $srcDir
+            if ($LASTEXITCODE -ne 0) {
+                throw "git clone failed with exit code $LASTEXITCODE. Clone $RepoUrl into '$srcDir' manually and re-run."
+            }
+        }
+        if (-not (Test-Path -LiteralPath $srcDockerfile)) {
+            throw "Expected repository source at '$srcDir' for -BuildLocal (missing $srcDockerfile). Clone $RepoUrl into '$srcDir' first."
         }
     }
-    if (-not (Test-Path -LiteralPath $srcDockerfile)) {
-        throw "Expected repository source at '$srcDir' (missing $srcDockerfile). Clone $RepoUrl into '$srcDir' first."
+    if (-not (Test-Path -LiteralPath $buildOverride)) {
+        throw "Local build override file not found at '$buildOverride'. Pull the latest repository revision into '$srcDir' first."
     }
+} else {
+    Write-Ok "Pull-only GHCR mode active (no local git checkout or Dockerfile required)."
 }
 
 if (-not (Test-Path -LiteralPath $ComposePath)) {
@@ -142,7 +179,7 @@ Copy-Item -LiteralPath $ComposePath -Destination $backupPath -Force
 Write-Ok "Backup saved to $backupPath"
 
 # -----------------------------------------------------------------------------
-# Step 3: Idempotently inject loc-al-db, loc-al-redis, and loc-al (UTF-8 no BOM)
+# Step 3: Idempotently inject pull-only loc-al-db, loc-al-redis, and loc-al
 # -----------------------------------------------------------------------------
 Write-Step "Step 3/7 - Checking and injecting loc.al services into $ComposePath"
 
@@ -155,6 +192,11 @@ $hasApp = $originalContent -match '(?m)^[ \t]{2}loc-al:\s*$'
 
 if ($hasDb -and $hasRedis -and $hasApp) {
     Write-Ok "All three loc.al services (loc-al-db, loc-al-redis, loc-al) are already present; skipping injection."
+    $existingLocAl = Get-LocAlServiceSection -ComposeText $originalContent
+    if ($existingLocAl -match '(?m)^[ \t]{4}build:\s*$' -or $existingLocAl -match 'loc\.al:latest') {
+        Write-WarnTip "Existing loc-al service in $ComposePath still contains a legacy 'build:' block or 'loc.al:latest' image default."
+        Write-WarnTip "Remove the 'build:' block under loc-al: and set image: `"`${LOC_AL_IMAGE:-ghcr.io/geneyuus/loc.al:latest}`" for zero-build GHCR pulls."
+    }
 } elseif ($hasDb -or $hasRedis -or $hasApp) {
     throw "Partial loc.al services detected in $ComposePath (loc-al-db=$hasDb, loc-al-redis=$hasRedis, loc-al=$hasApp). Please reconcile manually against docker/docker-compose.snippet.yml before re-running."
 } else {
@@ -201,12 +243,7 @@ if ($hasDb -and $hasRedis -and $hasApp) {
       retries: 5
 
   loc-al:
-    build:
-      context: $forwardBase/src
-      dockerfile: docker/Dockerfile
-      args:
-        NODE_BUILD_HEAP_MB: "`${LOC_AL_BUILD_HEAP_MB:-4096}"
-    image: "`${LOC_AL_IMAGE:-loc.al:latest}"
+    image: "`${LOC_AL_IMAGE:-ghcr.io/geneyuus/loc.al:latest}"
     container_name: loc-al
     restart: unless-stopped
     labels:
@@ -305,9 +342,9 @@ if ($hasDb -and $hasRedis -and $hasApp) {
 
     [System.IO.File]::WriteAllText($ComposePath, $updatedContent, $utf8NoBom)
     if ($UseNamedPostgresVolume) {
-        Write-Ok "Injected loc-al-db (named volume loc_al_postgres), loc-al-redis, and loc-al (UTF-8 without BOM)."
+        Write-Ok "Injected pull-only loc-al-db (named volume loc_al_postgres), loc-al-redis, and loc-al (UTF-8 without BOM)."
     } else {
-        Write-Ok "Injected loc-al-db, loc-al-redis, and loc-al (UTF-8 without BOM)."
+        Write-Ok "Injected pull-only loc-al-db, loc-al-redis, and loc-al (UTF-8 without BOM)."
     }
 }
 
@@ -315,7 +352,11 @@ if ($hasDb -and $hasRedis -and $hasApp) {
 # Step 4: Validate Compose syntax (auto-restore backup on failure)
 # -----------------------------------------------------------------------------
 Write-Step "Step 4/7 - Validating Compose configuration & .env secrets"
-& docker compose -f $ComposePath config --quiet
+if ($BuildLocal) {
+    & docker compose -f $ComposePath -f $buildOverride config --quiet
+} else {
+    & docker compose -f $ComposePath config --quiet
+}
 if ($LASTEXITCODE -ne 0) {
     Write-Host "  [ERROR] docker compose config validation failed! Restoring backup from $backupPath..." -ForegroundColor Red
     Copy-Item -LiteralPath $backupPath -Destination $ComposePath -Force
@@ -331,6 +372,10 @@ $envText = if (Test-Path -LiteralPath $envFile) {
     ""
 }
 $envModified = $false
+
+if (-not $BuildLocal -and $envText -match '(?m)^LOC_AL_IMAGE=["'']?loc\.al:latest["'']?\s*$') {
+    Write-WarnTip "$envFile pins LOC_AL_IMAGE=loc.al:latest. Change it to LOC_AL_IMAGE=ghcr.io/geneyuus/loc.al:latest (or remove the line) for zero-build GHCR pulls."
+}
 
 $dbRes = Ensure-EnvSecret -EnvText $envText -KeyName "LOC_AL_DB_PASSWORD" -LegacyKeyName "ARENA_DB_PASSWORD" -ByteCount 24 -CommentLine "Auto-generated PostgreSQL 17 password for loc.al"
 $envText = $dbRes.Text
@@ -355,17 +400,18 @@ if ($envModified) {
 }
 
 # -----------------------------------------------------------------------------
-# Step 5: Build (or pull) and start ONLY the loc.al services
+# Step 5: Pull GHCR image (default) or build locally (-BuildLocal) & launch
 # -----------------------------------------------------------------------------
 Write-Step "Step 5/7 - Launching loc-al-db, loc-al-redis, and loc-al (existing Jellyserve services untouched)"
-if ($PullImage) {
+if (-not $BuildLocal) {
     & docker compose -f $ComposePath pull loc-al
     if ($LASTEXITCODE -ne 0) {
+        Write-WarnTip "If GHCR returned unauthorized/denied, set the ghcr.io/geneyuus/loc.al package visibility to Public on GitHub or run 'docker login ghcr.io' on this host."
         throw "docker compose pull loc-al failed with exit code $LASTEXITCODE."
     }
-    $composeArgs = @("compose", "-f", $ComposePath, "up", "-d", "loc-al-db", "loc-al-redis", "loc-al")
+    $composeArgs = @("compose", "-f", $ComposePath, "up", "-d", "--no-build", "loc-al-db", "loc-al-redis", "loc-al")
 } else {
-    $composeArgs = @("compose", "-f", $ComposePath, "up", "-d")
+    $composeArgs = @("compose", "-f", $ComposePath, "-f", $buildOverride, "up", "-d")
     if (-not $SkipBuild) {
         $composeArgs += "--build"
     }
@@ -439,7 +485,11 @@ foreach ($svc in @("loc-al-db", "loc-al-redis", "loc-al")) {
     }
 
     $container = ($inspectJson | ConvertFrom-Json)[0]
-    $protectedLabel = $container.Config.Labels.'dev.quenary.tugtainer.protected'
+    $protectedLabel = if ($null -ne $container.Config.Labels -and $container.Config.Labels.PSObject.Properties['dev.quenary.tugtainer.protected']) {
+        $container.Config.Labels.'dev.quenary.tugtainer.protected'
+    } else {
+        ""
+    }
     $mountSummary = ($container.Mounts | ForEach-Object { "$($_.Source) -> $($_.Destination)" }) -join "; "
 
     if ($protectedLabel -eq "true") {
@@ -456,5 +506,5 @@ Write-Host "  - Tailscale: http://100.78.162.22:3080"
 Write-Host "  - MagicDNS:  http://media-server.tail315fc7.ts.net:3080"
 Write-Host "  - Settings:  http://100.78.162.22:3080/settings"
 Write-Host "  - Setup:     http://100.78.162.22:3080/setup"
-Write-Host "`nTo pull future GitHub revisions:" -ForegroundColor White
-Write-Host "  powershell -ExecutionPolicy Bypass -File $BaseDir\src\docker\update-jellyserve.ps1" -ForegroundColor Gray
+Write-Host "`nTo pull future GHCR releases (zero local build):" -ForegroundColor White
+Write-Host "  docker compose -f `"$ComposePath`" up -d --pull always --no-build --force-recreate --no-deps loc-al" -ForegroundColor Gray

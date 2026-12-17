@@ -5,12 +5,10 @@ import Link from "next/link";
 import {
   ArrowRight,
   Download,
-  LayoutGrid,
   Pencil,
-  Play,
   SlidersHorizontal,
-  Table2,
 } from "lucide-react";
+import { ArenaFilterRail } from "@/components/ArenaFilterRail";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { ConnectPopover } from "@/components/ConnectPopover";
@@ -386,8 +384,8 @@ export function ChannelHeader({
   ];
 
   return (
-    <section className="border-b border-arena-border pb-8">
-      <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
+    <section className="pb-6">
+      <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-start">
         <div className="min-w-0 space-y-2.5">
           {/* Authentic Are.na Breadcrumb: Username / Channel Title */}
           <h1 className="flex flex-wrap items-baseline gap-2 text-2xl font-medium tracking-tight md:text-4xl">
@@ -477,15 +475,16 @@ export function ChannelHeader({
           )}
         </div>
 
-        {/* Resting Channel Controls: Connect Channel, Sort (Grid/Present), View Switcher, Single Edit / Manage Toggle */}
+        {/* Quiet Flat Resting Triggers: Connect Channel & Edit / Manage */}
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           {/* Connect Channel -> (Channel-inside-Channel Nesting) */}
           <div className="relative">
             <button
               type="button"
+              data-connect-trigger="true"
               onClick={() => setConnectOpen((prev) => !prev)}
               aria-expanded={connectOpen}
-              className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface"
+              className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:bg-arena-surface-hover"
             >
               <span>Connect Channel</span>
               <ArrowRight className="h-3 w-3" aria-hidden="true" />
@@ -503,59 +502,6 @@ export function ChannelHeader({
             )}
           </div>
 
-          {/* Sort Mode Selector (hidden in Table view where columns own sorting) */}
-          {viewMode !== "table" && (
-            <label className="inline-flex items-center">
-              <span className="sr-only">Sort blocks</span>
-              <select
-                value={sortMode}
-                onChange={(e) =>
-                  onSortModeChange(e.target.value as ChannelSortMode)
-                }
-                aria-label="Sort blocks in channel"
-                className="cursor-pointer rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg focus:border-arena-focus focus:outline-none"
-              >
-                <option value="manual">Position</option>
-                <option value="newest">Newest</option>
-                <option value="oldest">Oldest</option>
-              </select>
-            </label>
-          )}
-
-          {/* View Switcher */}
-          <div
-            role="group"
-            aria-label="Channel view mode"
-            className="inline-flex items-center gap-1 rounded-[3px] border border-arena-border bg-arena-surface p-1"
-          >
-            {(
-              [
-                { id: "grid", label: "Grid", icon: LayoutGrid },
-                { id: "table", label: "Table", icon: Table2 },
-                { id: "present", label: "Present", icon: Play },
-              ] as const
-            ).map((item) => {
-              const Icon = item.icon;
-              const active = viewMode === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onViewModeChange(item.id)}
-                  className={cn(
-                    "inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[2px] px-2.5 py-1 text-xs font-medium transition-colors",
-                    active
-                      ? "border border-arena-border bg-arena-bg text-arena-fg"
-                      : "border border-transparent text-arena-fg-muted hover:text-arena-fg"
-                  )}
-                >
-                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
-
           {/* Single Quiet Edit / Manage Trigger */}
           {isOwnChannel ? (
             <button
@@ -563,7 +509,7 @@ export function ChannelHeader({
               onClick={openModal}
               aria-haspopup="dialog"
               aria-expanded={modalOpen}
-              className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
+              className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:bg-arena-surface-hover hover:text-arena-fg"
             >
               <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Edit</span>
@@ -574,13 +520,42 @@ export function ChannelHeader({
               onClick={openModal}
               aria-haspopup="dialog"
               aria-expanded={modalOpen}
-              className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
+              className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:bg-arena-surface-hover hover:text-arena-fg"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Manage</span>
             </button>
           )}
         </div>
+      </div>
+
+      {/* Are.na Underlined Filter Rails: View & Sort */}
+      <div className="mt-7 grid grid-cols-1 gap-5 min-[521px]:grid-cols-[minmax(140px,200px)_minmax(140px,200px)] min-[521px]:gap-6">
+        <ArenaFilterRail
+          label="View"
+          ariaLabel="Channel view mode"
+          options={[
+            { id: "grid", label: "Grid" },
+            { id: "table", label: "Table" },
+            { id: "present", label: "Present" },
+          ]}
+          value={viewMode}
+          onChange={onViewModeChange}
+        />
+
+        {viewMode !== "table" && (
+          <ArenaFilterRail
+            label="Sort"
+            ariaLabel="Sort blocks in channel"
+            options={[
+              { id: "manual", label: "Position" },
+              { id: "newest", label: "Newest" },
+              { id: "oldest", label: "Oldest" },
+            ]}
+            value={sortMode}
+            onChange={onSortModeChange}
+          />
+        )}
       </div>
 
       {/* Portaled Channel Edit / Manage Modal */}

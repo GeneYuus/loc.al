@@ -36,6 +36,7 @@ const VALID_VIEWS = new Set<DefaultChannelViewPreference>(["grid", "table"]);
 const VALID_DENSITIES = new Set<GridDensityPreference>([
   "compact",
   "comfortable",
+  "spacious",
 ]);
 
 function parseBoundedInt(
@@ -136,7 +137,10 @@ export async function PATCH(request: NextRequest) {
         !VALID_DENSITIES.has(body.gridDensity as GridDensityPreference)
       ) {
         return NextResponse.json(
-          { error: "Invalid gridDensity. Must be compact or comfortable." },
+          {
+            error:
+              "Invalid gridDensity. Must be compact, comfortable, or spacious.",
+          },
           { status: 400 }
         );
       }

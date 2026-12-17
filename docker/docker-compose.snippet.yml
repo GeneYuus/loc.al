@@ -1,8 +1,10 @@
-# loc.al - Jellyserve Docker Compose Snippet
+# loc.al - Jellyserve Docker Compose Snippet (Pull-Only GHCR Default)
 # Paste the three services below into the `services:` block of:
 #   D:/Jellyserve/docker-compose.yml
-# Or run the idempotent installer:
+# Or run the idempotent installer (pulls ghcr.io/geneyuus/loc.al:latest by default):
 #   powershell -ExecutionPolicy Bypass -File D:/Jellyserve/loc.al/src/docker/install-jellyserve.ps1
+# For opt-in local Docker builds instead of GHCR pulls, layer docker/docker-compose.build.yml
+# (or pass -BuildLocal to install-jellyserve.ps1 / update-jellyserve.ps1).
 #
 # Invariants:
 #   1. All Windows host bind mounts MUST use forward slashes (D:/Jellyserve/loc.al/...)
@@ -48,12 +50,7 @@ services:
       retries: 5
 
   loc-al:
-    build:
-      context: D:/Jellyserve/loc.al/src
-      dockerfile: docker/Dockerfile
-      args:
-        NODE_BUILD_HEAP_MB: "${LOC_AL_BUILD_HEAP_MB:-4096}"
-    image: "${LOC_AL_IMAGE:-loc.al:latest}"
+    image: "${LOC_AL_IMAGE:-ghcr.io/geneyuus/loc.al:latest}"
     container_name: loc-al
     restart: unless-stopped
     labels:

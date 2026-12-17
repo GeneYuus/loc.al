@@ -3,14 +3,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { motion } from "motion/react";
 import {
   Archive,
   ArrowRight,
+  ExternalLink,
   FileText,
   HardDrive,
   Link2,
   PanelTop,
+  Play,
   RefreshCw,
   RotateCcw,
   Search,
@@ -18,6 +19,7 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
+import { ArenaFilterRail } from "@/components/ArenaFilterRail";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { EditToggleModal } from "@/components/EditToggleModal";
 import {
@@ -27,7 +29,6 @@ import {
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { useVaultOverlay } from "@/components/VaultOverlayProvider";
 import { toMediaUrl } from "@/lib/media-url";
-import { IOS_SPRING_TAB } from "@/lib/motion";
 import {
   channelRouteKey,
   createRoutePrefetchHandlers,
@@ -398,7 +399,7 @@ export function OfflineVaultWorkspace() {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <main className="mx-auto max-w-[1440px] px-[65px] py-[35px] pb-24 max-[520px]:px-[15px] max-[520px]:pt-[15px]">
+      <main className="arena-page-shell pb-24 max-[520px]:pb-[86px]">
         {/* Clean Are.na Breadcrumb Header */}
         <section aria-label="Offline replication header" className="pb-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
@@ -443,51 +444,20 @@ export function OfflineVaultWorkspace() {
             </span>
           </p>
 
-          {/* Segmented iOS spring tabs + instant local search */}
-          <div className="mt-6 flex flex-wrap items-center justify-between gap-4">
-            <div
-              role="tablist"
-              aria-label="Offline replication views"
-              className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-arena-border bg-arena-surface p-1"
-            >
-              {tabs.map((tab) => {
-                const isActive = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    onClick={() => setTab(tab.id)}
-                    className={cn(
-                      "relative cursor-pointer rounded-lg px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors",
-                      isActive
-                        ? "text-arena-fg"
-                        : "text-arena-fg-muted hover:text-arena-fg"
-                    )}
-                  >
-                    {isActive && (
-                      <motion.span
-                        layoutId="offline-tab-indicator"
-                        transition={IOS_SPRING_TAB}
-                        aria-hidden="true"
-                        className="absolute inset-0 rounded-lg border border-arena-border/70 bg-arena-bg shadow-xs"
-                      />
-                    )}
-                    <span className="relative z-10 inline-flex items-center gap-1.5">
-                      <span>{tab.label}</span>
-                      <span className="arena-mono-axis text-[11px] text-arena-fg-muted">
-                        {tab.count}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+          {/* Are.na Underlined View Rail + Flat Borderless Local Search */}
+          <div className="mt-7 flex flex-col gap-5 min-[521px]:flex-row min-[521px]:items-start min-[521px]:justify-between min-[521px]:gap-6">
+            <ArenaFilterRail
+              label="View"
+              ariaLabel="Offline replication views"
+              options={tabs}
+              value={activeTab}
+              onChange={setTab}
+              className="min-[521px]:min-w-[200px]"
+            />
 
-            <div className="relative w-full max-w-xs">
+            <div className="relative w-full min-[521px]:max-w-xs min-[521px]:border-b min-[521px]:border-arena-border min-[521px]:pb-1">
               <Search
-                className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-arena-fg-muted"
+                className="pointer-events-none absolute top-1/2 left-0 h-3.5 w-3.5 -translate-y-1/2 text-arena-fg-muted"
                 aria-hidden="true"
               />
               <input
@@ -496,14 +466,14 @@ export function OfflineVaultWorkspace() {
                 onChange={(e) => setLocalQuery(e.target.value)}
                 placeholder="Filter local archive..."
                 aria-label="Filter local channels, blocks, and pruned files"
-                className="w-full rounded-lg border border-arena-border bg-arena-surface py-1.5 pr-8 pl-8 text-xs text-arena-fg placeholder:text-arena-fg-muted transition-colors focus:border-arena-border-strong focus:bg-arena-bg focus:outline-none"
+                className="w-full border-0 bg-transparent py-1 pr-6 pl-6 text-xs text-arena-fg placeholder:text-arena-fg-muted focus:outline-none"
               />
               {localQuery && (
                 <button
                   type="button"
                   onClick={() => setLocalQuery("")}
                   aria-label="Clear filter"
-                  className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer text-arena-fg-muted hover:text-arena-fg"
+                  className="absolute top-1/2 right-0 -translate-y-1/2 cursor-pointer text-arena-fg-muted hover:text-arena-fg"
                 >
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
@@ -511,8 +481,6 @@ export function OfflineVaultWorkspace() {
             </div>
           </div>
         </section>
-
-        <div aria-hidden="true" className="h-px w-full bg-arena-surface" />
 
         {restoreNotice && (
           <div className="mt-5 rounded-lg border border-arena-border bg-arena-surface px-4 py-2.5 text-xs text-arena-fg">
@@ -757,7 +725,7 @@ export function OfflineVaultWorkspace() {
                           </div>
 
                           {previews.length > 0 && (
-                            <div className="mt-3.5 grid grid-cols-4 gap-1.5">
+                            <div className="mt-3.5 grid grid-cols-4 gap-2">
                               {previews.map((blk) => {
                                 const thumb = toMediaUrl(
                                   blk.thumbFilePath || blk.localFilePath
@@ -765,7 +733,12 @@ export function OfflineVaultWorkspace() {
                                 return (
                                   <div
                                     key={blk.id}
-                                    className="flex aspect-square items-center justify-center overflow-hidden rounded-[2px] border border-arena-border/70 bg-arena-bg text-[10px] text-arena-fg-muted"
+                                    className={cn(
+                                      "flex aspect-square items-center justify-center overflow-hidden text-[10px] text-arena-fg-muted",
+                                      thumb
+                                        ? "bg-transparent"
+                                        : "rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg"
+                                    )}
                                   >
                                     {thumb ? (
                                       // eslint-disable-next-line @next/next/no-img-element
@@ -775,7 +748,7 @@ export function OfflineVaultWorkspace() {
                                         loading="lazy"
                                         decoding="async"
                                         referrerPolicy="no-referrer"
-                                        className="h-full w-full object-cover"
+                                        className="max-h-full max-w-full object-contain"
                                       />
                                     ) : (
                                       <span className="truncate px-1">
@@ -831,6 +804,20 @@ export function OfflineVaultWorkspace() {
                         block.syncState === "archived_local_only" ||
                         Boolean(block.onlinePrunedAt);
                       const isPriority = idx < 4;
+                      const isBordered =
+                        block.type === "Channel" ||
+                        block.type === "Text" ||
+                        ((block.type === "Attachment" || block.type === "Link") &&
+                          !imgUrl);
+                      const attachmentChip =
+                        (block.mimeType?.toLowerCase().includes("pdf")
+                          ? "PDF"
+                          : block.mimeType
+                              ?.split("/")
+                              .pop()
+                              ?.replace(/^vnd\./i, "")
+                              .slice(0, 6)
+                              ?.toUpperCase()) || "FILE";
                       return (
                         <article
                           key={block.id}
@@ -846,21 +833,52 @@ export function OfflineVaultWorkspace() {
                                 block
                               )
                             }
-                            className="arena-block-cell flex w-full cursor-pointer items-center justify-center overflow-hidden p-0 text-left"
+                            className={cn(
+                              "arena-block-cell relative flex w-full cursor-pointer items-center justify-center overflow-hidden p-0 text-left",
+                              isBordered
+                                ? "arena-block-frame"
+                                : "arena-block-stage"
+                            )}
                           >
                             {imgUrl ? (
-                              // eslint-disable-next-line @next/next/no-img-element
-                              <img
-                                src={imgUrl}
-                                alt={block.title || `${block.type} block`}
-                                loading={isPriority ? "eager" : "lazy"}
-                                decoding="async"
-                                fetchPriority={isPriority ? "high" : undefined}
-                                referrerPolicy="no-referrer"
-                                className="h-full w-full object-contain bg-arena-surface/40"
-                              />
+                              <div className="relative flex h-full w-full items-center justify-center bg-transparent">
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={imgUrl}
+                                  alt={block.title || `${block.type} block`}
+                                  loading={isPriority ? "eager" : "lazy"}
+                                  decoding="async"
+                                  fetchPriority={isPriority ? "high" : undefined}
+                                  referrerPolicy="no-referrer"
+                                  className="max-h-full max-w-full object-contain"
+                                />
+                                {block.type === "Link" && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center justify-center rounded-[2px] bg-black/75 px-1.5 text-white"
+                                  >
+                                    <ExternalLink className="h-3 w-3" />
+                                  </span>
+                                )}
+                                {block.type === "Attachment" && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="arena-mono-axis pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center rounded-[2px] bg-black/75 px-1.5 text-[10px] font-medium tracking-wide text-white uppercase"
+                                  >
+                                    {attachmentChip}
+                                  </span>
+                                )}
+                                {block.type === "Media" && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center justify-center rounded-[2px] bg-black/75 px-1.5 text-white"
+                                  >
+                                    <Play className="h-3 w-3 fill-current" />
+                                  </span>
+                                )}
+                              </div>
                             ) : block.type === "Text" ? (
-                              <div className="h-full w-full overflow-hidden p-4 text-xs leading-relaxed text-arena-fg-secondary">
+                              <div className="h-full w-full overflow-hidden bg-arena-bg p-4 text-xs leading-relaxed text-arena-fg-secondary">
                                 <p className="line-clamp-8 whitespace-pre-wrap">
                                   {block.contentMd || block.title || "Text block"}
                                 </p>
@@ -882,7 +900,7 @@ export function OfflineVaultWorkspace() {
                             )}
                           </button>
 
-                          <div className="mt-2 px-1 text-center">
+                          <div className="mt-[10px] px-1 text-center">
                             <button
                               type="button"
                               onClick={() =>
@@ -893,14 +911,15 @@ export function OfflineVaultWorkspace() {
                                   block
                                 )
                               }
-                              className="block w-full cursor-pointer truncate text-xs font-medium text-arena-fg hover:underline"
+                              className="block w-full cursor-pointer truncate text-center text-xs text-arena-fg-muted transition-colors hover:text-arena-fg hover:underline"
                             >
                               {block.title || `Untitled ${block.type}`}
                             </button>
-                            <p className="mt-0.5 truncate text-[11px] text-arena-fg-muted">
-                              {block.type}
-                              {isPruned ? " · Pruned" : ""}
-                            </p>
+                            {isPruned && (
+                              <p className="mt-0.5 truncate text-center text-[11px] text-arena-fg-subtle">
+                                Archived locally
+                              </p>
+                            )}
                           </div>
                         </article>
                       );

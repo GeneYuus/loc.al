@@ -198,6 +198,8 @@ describe("Docker, GitHub Actions CI & Node 22 Boot Audit", () => {
       "docker/install-jellyserve.ps1",
       "docker/update-jellyserve.ps1",
       "docker/docker-compose.snippet.yml",
+      "docker/docker-compose.build.yml",
+      "docker/.env.example",
       "docker/Dockerfile",
       "docker/entrypoint.sh",
       ".github/workflows/docker-publish.yml",
@@ -234,7 +236,97 @@ describe("Docker, GitHub Actions CI & Node 22 Boot Audit", () => {
     assert.doesNotMatch(updatePs1, /\$raw\s*\|\s*ConvertFrom-Json/);
     assert.match(
       updatePs1,
-      /up -d --pull always --force-recreate --no-deps loc-al/
+      /up -d --pull always --no-build --force-recreate --no-deps loc-al/
     );
+  });
+
+  it("Pass 41: enforces pull-only GHCR defaults, opt-in -BuildLocal override, OCI labels, and hardened docker-publish.yml", () => {
+    const snippet = readRepoFile("docker/docker-compose.snippet.yml");
+    const snippetNonComments = snippet
+      .split(/\r?\n/)
+      .filter((line) => !line.trimStart().startsWith("#"))
+      .join("\n");
+    assert.match(
+      snippetNonComments,
+      /image:\s*"\$\{LOC_AL_IMAGE:-ghcr\.io\/geneyuus\/loc\.al:latest\}"/
+    );
+    assert.doesNotMatch(
+      snippetNonComments,
+      /^\s+build:\s*$/m,
+      "docker-compose.snippet.yml must have zero build: block"
+    );
+
+    const buildOverride = readRepoFile("docker/docker-compose.build.yml");
+    assert.match(buildOverride, /^\s+build:\s*$/m);
+    assert.match(buildOverride, /context:\s*D:\/Jellyserve\/loc\.al\/src/);
+    assert.match(buildOverride, /dockerfile:\s*docker\/Dockerfile/);
+    assert.match(buildOverride, /NODE_BUILD_HEAP_MB:\s*"\$\{LOC_AL_BUILD_HEAP_MB:-4096\}"/);
+    assert.match(buildOverride, /image:\s*"\$\{LOC_AL_IMAGE:-loc\.al:latest\}"/);
+
+    const dockerEnv = readRepoFile("docker/.env.example");
+    const rootEnv = readRepoFile(".env.example");
+    assert.match(dockerEnv, /^LOC_AL_IMAGE=ghcr\.io\/geneyuus\/loc\.al:latest$/m);
+    assert.match(rootEnv, /^LOC_AL_IMAGE="ghcr\.io\/geneyuus\/loc\.al:latest"$/m);
+
+    const installPs1 = readRepoFile("docker/install-jellyserve.ps1");
+    assert.match(installPs1, /\[switch\]\$BuildLocal/);
+    assert.match(installPs1, /\[switch\]\$PullImage/);
+    assert.match(installPs1, /image:\s*"`\$\{LOC_AL_IMAGE:-ghcr\.io\/geneyuus\/loc\.al:latest\}"/);
+    assert.match(installPs1, /"up",\s*"-d",\s*"--no-build",\s*"loc-al-db",\s*"loc-al-redis",\s*"loc-al"/);
+    assert.match(installPs1, /docker\\docker-compose\.build\.yml/);
+    assert.match(installPs1, /if \(\$BuildLocal\)/);
+    assert.doesNotMatch(installPs1, /^\s+build:\s*$/m);
+
+    const updatePs1 = readRepoFile("docker/update-jellyserve.ps1");
+    assert.match(updatePs1, /\[switch\]\$BuildLocal/);
+    assert.match(updatePs1, /\[switch\]\$PullImage/);
+    assert.match(updatePs1, /if \(-not \$BuildLocal\)/);
+    assert.match(updatePs1, /up -d --pull always --no-build --force-recreate --no-deps loc-al/);
+    assert.match(updatePs1, /docker\\docker-compose\.build\.yml/);
+    assert.match(updatePs1, /\$info\.Config\.Labels\.'org\.opencontainers\.image\.revision'/);
+
+    const workflow = readRepoFile(".github/workflows/docker-publish.yml");
+    assert.match(workflow, /pull_request:\s*\n\s+branches:\s*\n\s+-\s*main/);
+    assert.match(
+      workflow,
+      /cancel-in-progress:\s*\$\{\{\s*github\.ref != 'refs\/heads\/main'\s*\}\}/
+    );
+    assert.match(workflow, /verify:\s*\n[\s\S]*?actions\/setup-node@v6[\s\S]*?node --test src\/lib\/docker-ci\.test\.ts/);
+    assert.match(workflow, /build-and-push:\s*\n\s+needs:\s*verify/);
+    assert.match(workflow, /type=sha,prefix=sha-,format=short/);
+    assert.match(
+      workflow,
+      /org\.opencontainers\.image\.source=https:\/\/github\.com\/\$\{\{\s*github\.repository\s*\}\}/
+    );
+    assert.match(
+      workflow,
+      /push:\s*\$\{\{\s*github\.event_name != 'pull_request'\s*\}\}/
+    );
+    assert.match(workflow, /provenance:\s*false/);
+    assert.match(workflow, /sbom:\s*false/);
+    assert.match(workflow, /cache-from:\s*type=gha,scope=loc-al-amd64/);
+    assert.match(workflow, /cache-to:\s*type=gha,mode=max,scope=loc-al-amd64/);
+    assert.match(workflow, /docker buildx imagetools inspect/);
+
+    const dockerfile = readRepoFile("docker/Dockerfile");
+    assert.match(
+      dockerfile,
+      /LABEL org\.opencontainers\.image\.source="https:\/\/github\.com\/GeneYuus\/loc\.al"/
+    );
+
+    const dockerignore = readRepoFile(".dockerignore");
+    for (const entry of [
+      "HANDOFF.md",
+      "DEPLOY_JELLYSERVE.md",
+      "tsconfig.tsbuildinfo",
+      "bun.lock",
+      ".github",
+    ]) {
+      assert.match(
+        dockerignore,
+        new RegExp(`^${entry.replace(/\./g, "\\.")}$`, "m"),
+        `.dockerignore must include ${entry}`
+      );
+    }
   });
 });

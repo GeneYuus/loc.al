@@ -57,10 +57,12 @@ const STARTUP_DDL_STATEMENTS: readonly string[] = [
   END $$;`,
 
   `DO $$ BEGIN
-    CREATE TYPE grid_density AS ENUM ('compact', 'comfortable');
+    CREATE TYPE grid_density AS ENUM ('compact', 'comfortable', 'spacious');
   EXCEPTION
     WHEN duplicate_object THEN NULL;
   END $$;`,
+
+  `ALTER TYPE grid_density ADD VALUE IF NOT EXISTS 'spacious';`,
 
   `DO $$ BEGIN
     CREATE TYPE arena_auth_method AS ENUM ('pat', 'oauth2');

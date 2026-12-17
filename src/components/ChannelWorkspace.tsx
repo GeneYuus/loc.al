@@ -650,7 +650,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
         </div>
       )}
 
-      <main className="mx-auto max-w-[1440px] px-4 py-8 max-[520px]:pb-[78px] sm:px-6 sm:py-10">
+      <main className="arena-page-shell max-[520px]:pb-[86px]">
         {loading ? (
           <p className="py-16 text-center text-sm text-arena-fg-muted">
             Loading channel...
@@ -690,9 +690,12 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
               onSortModeChange={handleSortModeChange}
               onChannelUpdated={handleChannelUpdated}
               onChannelDeleted={() => {
+                invalidateRouteCache(channelRouteKey(slug));
                 invalidateRouteCache("/api/channels");
                 invalidateRouteCache("/api/feed");
                 invalidateRouteCache("/api/users");
+                invalidateRouteCache("/api/sync/status");
+                invalidateRouteCache("/api/sync/quota");
                 router.push("/");
               }}
             />
@@ -723,13 +726,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
             {/* VIEW 1: GRID */}
             {viewMode === "grid" && (
               <section className="pt-8" aria-label="Channel block grid">
-                <div
-                  className={
-                    preferences.gridDensity === "compact"
-                      ? "arena-block-grid-compact"
-                      : "arena-block-grid"
-                  }
-                >
+                <div className="arena-block-grid">
                   {isOwnChannel && (
                     <AddBlockCard
                       channelId={channel.id}

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, Download, ExternalLink, Pencil, RefreshCw } from "lucide-react";
 import { useChromeChannelCreated } from "@/components/AppChrome";
-import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
+import { ArenaFilterRail } from "@/components/ArenaFilterRail";
 import { useAuth } from "@/components/AuthProvider";
 import { BlockCard } from "@/components/BlockCard";
 import { EditToggleModal } from "@/components/EditToggleModal";
@@ -14,6 +14,7 @@ import {
   useInfiniteScrollBatch,
 } from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
+import { formatRelativeTime } from "@/components/settings/settings-types";
 import { useTheme } from "@/hooks/use-theme";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import { subscribeBlockCreatedEvent } from "@/lib/create-flow";
@@ -54,11 +55,12 @@ type ProfileTab = "channels" | "blocks" | "collected";
 type VisibilityFilter = "all" | ChannelVisibility;
 type OriginFilter = "all" | BlockOrigin;
 
-const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
-  open: "Open",
-  closed: "Closed",
-  private: "Private",
-};
+function formatJoinedDate(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleDateString(undefined, { month: "short", year: "numeric" });
+}
 
 const VISIBILITY_TEXT: Record<ChannelVisibility, string> = {
   open: "text-arena-open-fg",
@@ -490,34 +492,51 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <main className="mx-auto max-w-[1440px] px-[65px] py-[35px] max-[520px]:p-[15px] max-[520px]:pb-[78px]">
+      <main className="arena-page-shell max-[520px]:pb-[86px]">
         {loading && !data ? (
           <div
             aria-busy="true"
             aria-label="Loading profile"
             className="animate-pulse"
           >
-            <section className="border-b border-arena-surface pb-8">
+            <section className="pb-6">
               <div className="space-y-3">
                 <div className="h-3.5 w-28 rounded-[2px] bg-arena-surface" />
                 <div className="h-9 w-64 max-w-full rounded-[2px] bg-arena-surface md:h-10" />
-                <div className="h-3.5 w-44 rounded-[2px] bg-arena-surface" />
               </div>
-              <div className="mt-7 flex flex-wrap items-center justify-between gap-4">
-                <div className="h-9 w-72 max-w-full rounded-[3px] border border-arena-border bg-arena-surface" />
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <div className="h-9 w-36 rounded-[3px] border border-arena-border bg-arena-surface" />
-                  <div className="h-9 w-48 rounded-[3px] border border-arena-border bg-arena-surface" />
-                </div>
+              <div className="mt-7 grid grid-cols-1 gap-6 min-[521px]:grid-cols-2 lg:grid-cols-5">
+                {Array.from({ length: 5 }).map((_, idx) => (
+                  <div key={idx} className="space-y-2.5">
+                    <div className="h-4 w-16 rounded-[2px] bg-arena-surface" />
+                    <div className="space-y-1.5 border-l border-arena-border pl-2.5">
+                      <div className="h-3.5 w-24 rounded-[2px] bg-arena-surface" />
+                      <div className="h-3.5 w-20 rounded-[2px] bg-arena-surface" />
+                      <div className="h-3.5 w-28 rounded-[2px] bg-arena-surface" />
+                    </div>
+                  </div>
+                ))}
               </div>
             </section>
-            <section className="pt-8">
-              <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-                {Array.from({ length: 6 }).map((_, idx) => (
+            <section className="pt-6">
+              <div className="flex flex-col gap-6">
+                {Array.from({ length: 4 }).map((_, idx) => (
                   <div
                     key={idx}
-                    className="h-[240px] rounded-[3px] border border-arena-border bg-arena-surface/70 p-4"
-                  />
+                    className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg p-5"
+                  >
+                    <div className="grid grid-cols-1 gap-5 min-[769px]:grid-cols-4 min-[769px]:items-center">
+                      <div className="flex flex-col items-center gap-2 py-4">
+                        <div className="h-5 w-36 rounded-[2px] bg-arena-surface" />
+                        <div className="h-3.5 w-24 rounded-[2px] bg-arena-surface" />
+                        <div className="h-3.5 w-20 rounded-[2px] bg-arena-surface" />
+                      </div>
+                      <div className="grid grid-cols-3 gap-4 min-[769px]:col-span-3">
+                        <div className="aspect-square bg-arena-surface/60" />
+                        <div className="aspect-square bg-arena-surface/60" />
+                        <div className="aspect-square bg-arena-surface/60" />
+                      </div>
+                    </div>
+                  </div>
                 ))}
               </div>
             </section>
@@ -587,52 +606,15 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
             )}
 
             {/* Profile Header */}
-            <section className="border-b border-arena-surface pb-8">
-              <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
-                <div className="min-w-0 space-y-2">
+            <section className="pb-6">
+              <div className="flex flex-col justify-between gap-4 md:flex-row md:items-start">
+                <div className="min-w-0 space-y-1.5">
                   <p className="arena-mono-axis truncate text-xs text-arena-fg-muted">
                     @{data.user.username}
                   </p>
                   <h1 className="arena-wrap-anywhere text-balance text-2xl font-medium tracking-tight text-arena-fg md:text-4xl">
                     {data.user.fullName || data.user.username}
                   </h1>
-                  {data.user.bio && (
-                    <p className="max-w-2xl text-xs leading-relaxed text-arena-fg-secondary">
-                      {data.user.bio}
-                    </p>
-                  )}
-                  <p className="text-xs text-arena-fg-muted">
-                    <span className="arena-mono-axis">{data.counts.channels}</span>{" "}
-                    {data.counts.channels === 1 ? "channel" : "channels"}
-                    {!isRemoteArenaProfile && (
-                      <>
-                        {" "}
-                        ·{" "}
-                        <span className="arena-mono-axis">
-                          {data.counts.blocks}
-                        </span>{" "}
-                        {data.counts.blocks === 1 ? "block" : "blocks"}
-                      </>
-                    )}
-                    {isRemoteArenaProfile &&
-                      typeof data.user.followerCount === "number" && (
-                        <>
-                          {" "}
-                          ·{" "}
-                          <span className="arena-mono-axis">
-                            {data.user.followerCount}
-                          </span>{" "}
-                          followers
-                        </>
-                      )}
-                    {collectedCount > 0 && (
-                      <>
-                        {" "}
-                        · <span className="arena-mono-axis">{collectedCount}</span>{" "}
-                        collected
-                      </>
-                    )}
-                  </p>
                 </div>
 
                 {isViewingOwnProfile && (
@@ -641,7 +623,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                     onClick={handleOpenEditProfile}
                     aria-haspopup="dialog"
                     aria-expanded={editProfileOpen}
-                    className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 self-start rounded-[3px] border border-arena-border bg-arena-bg px-3.5 py-2 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg md:self-auto"
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 self-start rounded-[3px] bg-arena-surface px-3.5 py-2 text-xs font-medium text-arena-fg-secondary transition-colors hover:bg-arena-surface-hover hover:text-arena-fg md:self-auto"
                   >
                     <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Edit Profile</span>
@@ -649,160 +631,161 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                 )}
               </div>
 
-              {/* Tabs, Sort, and Filters */}
-              <div className="mt-7 flex flex-wrap items-center justify-between gap-4">
-                {/* Channels / My Blocks / Collected Tabs */}
-                <div
-                  role="tablist"
-                  aria-label="Profile sections"
-                  className="inline-flex flex-wrap items-center gap-1 rounded-[3px] border border-arena-border bg-arena-surface p-1"
-                >
-                  {(
-                    [
-                      {
-                        id: "channels",
-                        label: `Channels (${data.counts.channels})`,
-                      },
-                      ...(isRemoteArenaProfile
-                        ? []
-                        : [
-                            {
-                              id: "blocks" as const,
-                              label: isViewingOwnProfile
-                                ? `My Blocks (${data.counts.blocks})`
-                                : `Blocks (${data.counts.blocks})`,
-                            },
-                            {
-                              id: "collected" as const,
-                              label: `Collected (${collectedCount})`,
-                            },
-                          ]),
-                    ] as const
-                  ).map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={activeTab === tab.id}
-                      onClick={() =>
-                        updateUrlParams({
-                          tab: tab.id === "channels" ? null : tab.id,
-                        })
-                      }
-                      className={cn(
-                        "cursor-pointer whitespace-nowrap rounded-[2px] px-3 py-1 text-xs font-medium transition-colors",
-                        activeTab === tab.id
-                          ? "border border-arena-border bg-arena-bg text-arena-fg"
-                          : "border border-transparent text-arena-fg-muted hover:text-arena-fg"
-                      )}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                  {showFollowingTab && (
-                    <Link
-                      href={`/${encodeURIComponent(data.user.username)}/following`}
-                      className="whitespace-nowrap rounded-[2px] border border-transparent px-3 py-1 text-xs font-medium text-arena-fg-muted transition-colors hover:text-arena-fg"
-                    >
-                      Following
-                    </Link>
-                  )}
-                </div>
-
-                {/* Sort & Filter Controls */}
-                <div className="flex flex-wrap items-center gap-2.5">
-                  {/* Sort Selector */}
-                  <label className="inline-flex items-center gap-1.5 text-xs text-arena-fg-muted">
-                    <span>Sort</span>
-                    <select
-                      value={sort}
-                      onChange={(e) => {
-                        const nextSort = e.target.value as ProfileSortMode;
-                        updateUrlParams({
-                          sort: nextSort === "updated" ? null : nextSort,
-                        });
-                      }}
-                      aria-label="Sort profile items"
-                      className="rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs font-medium text-arena-fg focus:border-arena-focus focus:outline-none"
-                    >
-                      <option value="updated">Recently Updated</option>
-                      <option value="alpha">Alphabetical</option>
-                      <option value="connections">Most Connected</option>
-                    </select>
-                  </label>
-
-                  {/* Visibility Filter (Channels tab) */}
-                  {activeTab === "channels" && (
-                    <div
-                      role="group"
-                      aria-label="Filter by visibility"
-                      className="inline-flex items-center gap-1 rounded-[3px] border border-arena-border bg-arena-surface p-1"
-                    >
-                      {(["all", "open", "closed", "private"] as const).map(
-                        (vis) => (
-                          <button
-                            key={vis}
-                            type="button"
-                            onClick={() =>
-                              updateUrlParams({
-                                visibility: vis === "all" ? null : vis,
-                              })
-                            }
-                            className={cn(
-                              "cursor-pointer whitespace-nowrap rounded-[2px] px-2.5 py-1 text-xs capitalize transition-colors",
-                              visibility === vis
-                                ? "border border-arena-border bg-arena-bg font-medium text-arena-fg"
-                                : "border border-transparent text-arena-fg-muted hover:text-arena-fg"
-                            )}
-                          >
-                            {vis}
-                          </button>
-                        )
-                      )}
-                    </div>
-                  )}
-
-                  {/* Origin Filter */}
-                  {!isRemoteArenaProfile && (
-                    <div
-                      role="group"
-                      aria-label="Filter by origin"
-                      className="inline-flex items-center gap-1 rounded-[3px] border border-arena-border bg-arena-surface p-1"
-                    >
-                      {(
-                        [
-                          { id: "all", label: "All" },
-                          { id: "local", label: "Local" },
-                          { id: "arena_bridged", label: "Are.na" },
-                        ] as const
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() =>
-                            updateUrlParams({
-                              origin: opt.id === "all" ? null : opt.id,
-                            })
-                          }
-                          className={cn(
-                            "cursor-pointer whitespace-nowrap rounded-[2px] px-2.5 py-1 text-xs transition-colors",
-                            origin === opt.id
-                              ? "border border-arena-border bg-arena-bg font-medium text-arena-fg"
-                              : "border border-transparent text-arena-fg-muted hover:text-arena-fg"
+              {/* Are.na Side-by-Side Underlined Columns: Info, View, Order, Visibility, Origin */}
+              <div className="mt-7 grid grid-cols-1 gap-6 min-[521px]:grid-cols-2 lg:grid-cols-[minmax(200px,1.5fr)_repeat(auto-fit,minmax(130px,1fr))]">
+                {/* Info Column */}
+                <div className="min-w-0">
+                  <p className="mb-2 border-b border-arena-border pb-1.5 text-xs text-arena-fg-muted">
+                    Info
+                  </p>
+                  <div className="space-y-2 border-l border-arena-border pl-2.5 text-xs">
+                    {data.user.bio && (
+                      <p className="arena-wrap-anywhere leading-relaxed text-arena-fg-secondary">
+                        {data.user.bio}
+                      </p>
+                    )}
+                    <dl className="space-y-1">
+                      <div className="flex items-baseline justify-between gap-3 leading-6">
+                        <dt className="text-arena-fg-muted">Joined</dt>
+                        <dd className="arena-mono-axis text-arena-fg">
+                          {formatJoinedDate(data.user.createdAt)}
+                        </dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-3 leading-6">
+                        <dt className="text-arena-fg-muted">Following</dt>
+                        <dd className="arena-mono-axis text-arena-fg">
+                          {showFollowingTab ? (
+                            <Link
+                              href={`/${encodeURIComponent(data.user.username)}/following`}
+                              className="transition-colors hover:underline"
+                            >
+                              {typeof data.user.followingCount === "number"
+                                ? data.user.followingCount
+                                : "View"}
+                            </Link>
+                          ) : typeof data.user.followingCount === "number" ? (
+                            data.user.followingCount
+                          ) : (
+                            "—"
                           )}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                        </dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-3 leading-6">
+                        <dt className="text-arena-fg-muted">Followers</dt>
+                        <dd className="arena-mono-axis text-arena-fg">
+                          {typeof data.user.followerCount === "number"
+                            ? data.user.followerCount
+                            : "—"}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
                 </div>
+
+                {/* View Column */}
+                <ArenaFilterRail<ProfileTab | "following">
+                  label="View"
+                  ariaLabel="Profile sections"
+                  options={[
+                    {
+                      id: "channels",
+                      label: "Channels",
+                      count: data.counts.channels,
+                    },
+                    ...(isRemoteArenaProfile
+                      ? []
+                      : [
+                          {
+                            id: "blocks" as const,
+                            label: "Blocks",
+                            count: data.counts.blocks,
+                          },
+                          {
+                            id: "collected" as const,
+                            label: "Collected",
+                            count: collectedCount,
+                          },
+                        ]),
+                    ...(showFollowingTab
+                      ? [
+                          {
+                            id: "following" as const,
+                            label: "Following",
+                            href: `/${encodeURIComponent(data.user.username)}/following`,
+                          },
+                        ]
+                      : []),
+                  ]}
+                  value={activeTab}
+                  onChange={(nextTab) => {
+                    if (nextTab === "following") return;
+                    updateUrlParams({
+                      tab: nextTab === "channels" ? null : nextTab,
+                    });
+                  }}
+                />
+
+                {/* Order Column */}
+                <ArenaFilterRail<ProfileSortMode>
+                  label="Order"
+                  ariaLabel="Sort profile items"
+                  options={[
+                    { id: "updated", label: "Recently updated" },
+                    { id: "alpha", label: "Alphabetical" },
+                    { id: "connections", label: "Most connected" },
+                  ]}
+                  value={sort}
+                  onChange={(nextSort) =>
+                    updateUrlParams({
+                      sort: nextSort === "updated" ? null : nextSort,
+                    })
+                  }
+                />
+
+                {/* Visibility Column (Channels tab) */}
+                {activeTab === "channels" && (
+                  <ArenaFilterRail<VisibilityFilter>
+                    label="Visibility"
+                    ariaLabel="Filter by visibility"
+                    options={[
+                      { id: "all", label: "All" },
+                      { id: "open", label: "Open" },
+                      { id: "closed", label: "Closed" },
+                      { id: "private", label: "Private" },
+                    ]}
+                    value={visibility}
+                    onChange={(nextVis) =>
+                      updateUrlParams({
+                        visibility: nextVis === "all" ? null : nextVis,
+                      })
+                    }
+                  />
+                )}
+
+                {/* Origin Column */}
+                {!isRemoteArenaProfile && (
+                  <ArenaFilterRail<OriginFilter>
+                    label="Origin"
+                    ariaLabel="Filter by origin"
+                    options={[
+                      { id: "all", label: "All" },
+                      { id: "local", label: "Local" },
+                      { id: "arena_bridged", label: "Are.na" },
+                    ]}
+                    value={origin}
+                    onChange={(nextOrigin) =>
+                      updateUrlParams({
+                        origin: nextOrigin === "all" ? null : nextOrigin,
+                      })
+                    }
+                  />
+                )}
               </div>
             </section>
 
             {/* Body */}
             {activeTab === "channels" || isRemoteArenaProfile ? (
-              <section aria-label="Profile channels" className="pt-8">
+              <section aria-label="Profile channels" className="pt-6">
                 {mirrorActionNotice && (
                   <p
                     role="status"
@@ -828,7 +811,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                     </p>
                   </div>
                 ) : (
-                  <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+                  <div className="flex flex-col gap-6">
                     {visibleChannels.map((channel) => {
                       const mirroring = mirroringChannelId === channel.id;
                       const channelHref = isRemoteArenaProfile
@@ -836,12 +819,16 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                             `${channel.ownerUsername}/${channel.arenaSlug || channel.slug}`
                           )}`
                         : `/${encodeURIComponent(channel.ownerUsername)}/${encodeURIComponent(channel.slug)}`;
+                      const previewBlocks = (channel.previewBlocks ?? []).slice(0, 3);
+                      const relativeUpdated = formatRelativeTime(
+                        channel.updatedAt || channel.createdAt
+                      );
 
                       return (
                         <div
                           key={channel.id}
                           className={cn(
-                            "group flex min-w-0 flex-col justify-between rounded-[3px] border bg-arena-bg transition-colors hover:bg-arena-surface",
+                            "group min-w-0 rounded-[var(--arena-radius-1)] border bg-arena-bg transition-colors hover:border-arena-border-strong",
                             VISIBILITY_BORDER[channel.visibility]
                           )}
                         >
@@ -852,101 +839,86 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                               : createRoutePrefetchHandlers(
                                   channelRouteKey(channel.slug)
                                 ))}
-                            className="flex min-w-0 flex-1 flex-col justify-between p-5"
+                            className="block p-5"
                           >
-                            <div className="min-w-0 space-y-1.5">
-                              <div className="flex items-center justify-between gap-2 text-xs text-arena-fg-muted">
-                                <span
+                            <div className="grid grid-cols-1 gap-5 min-[769px]:grid-cols-4 min-[769px]:items-center">
+                              {/* Col 1 (Left 1/4): Centered Channel Metadata */}
+                              <div className="flex min-w-0 flex-col items-center justify-center text-center min-[769px]:px-2">
+                                <h2
                                   className={cn(
-                                    "inline-flex items-center gap-1.5 capitalize",
+                                    "arena-wrap-anywhere line-clamp-2 text-lg font-normal leading-snug tracking-tight",
                                     VISIBILITY_TEXT[channel.visibility]
                                   )}
                                 >
-                                  <ArenaIcon
-                                    name={VISIBILITY_ICON[channel.visibility]}
-                                    size={12}
-                                  />
-                                  <span>{channel.visibility}</span>
-                                </span>
-                                <div className="flex shrink-0 items-center gap-2">
-                                  {channel.arenaChannelId && (
-                                    <span className="text-[11px] font-medium text-arena-fg">
-                                      ↗ Are.na
-                                    </span>
-                                  )}
-                                  <span className="arena-mono-axis">
-                                    {channel.blockCount}{" "}
-                                    {channel.blockCount === 1
-                                      ? "block"
-                                      : "blocks"}
-                                  </span>
-                                </div>
+                                  {channel.title}
+                                </h2>
+                                <p className="mt-2 max-w-full truncate text-xs font-semibold text-arena-fg">
+                                  by {channel.ownerUsername}
+                                </p>
+                                <p className="arena-mono-axis mt-0.5 text-xs text-arena-fg-muted">
+                                  {channel.blockCount}{" "}
+                                  {channel.blockCount === 1
+                                    ? "block"
+                                    : "blocks"}
+                                </p>
+                                <p className="mt-0.5 text-xs text-arena-fg-muted">
+                                  {relativeUpdated}
+                                </p>
                               </div>
 
-                              <h2
-                                className={cn(
-                                  "truncate text-lg font-medium tracking-tight",
-                                  VISIBILITY_TEXT[channel.visibility]
-                                )}
-                              >
-                                {channel.title}
-                              </h2>
+                              {/* Cols 2-4 (Right 3/4): 3-Block Horizontal Preview */}
+                              <div className="grid grid-cols-3 gap-4 min-[769px]:col-span-3">
+                                {[0, 1, 2].map((slot) => {
+                                  const preview = previewBlocks[slot];
+                                  if (!preview) {
+                                    return (
+                                      <div
+                                        key={slot}
+                                        aria-hidden="true"
+                                        className="aspect-square bg-transparent"
+                                      />
+                                    );
+                                  }
 
-                              {channel.descriptionMd && (
-                                <p className="arena-wrap-anywhere line-clamp-2 text-xs leading-relaxed text-arena-fg-muted">
-                                  {channel.descriptionMd}
-                                </p>
-                              )}
-                            </div>
+                                  const thumbUrl = toMediaUrl(
+                                    preview.thumbFilePath ||
+                                      preview.localFilePath
+                                  );
 
-                            {/* 4-slot preview strip (local mirrored channels) */}
-                            {!isRemoteArenaProfile && (
-                              <div className="mt-4 grid grid-cols-4 gap-2">
-                                {[0, 1, 2, 3].map((slot) => {
-                                  const preview = channel.previewBlocks?.[slot];
-                                  const thumbUrl = preview
-                                    ? toMediaUrl(
-                                        preview.thumbFilePath ||
-                                          preview.localFilePath
-                                      )
-                                    : null;
+                                  if (thumbUrl) {
+                                    return (
+                                      <div
+                                        key={preview.id}
+                                        className="flex aspect-square items-center justify-center overflow-hidden bg-transparent"
+                                      >
+                                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                                        <img
+                                          src={thumbUrl}
+                                          alt={preview.title || preview.type}
+                                          loading="lazy"
+                                          decoding="async"
+                                          referrerPolicy="no-referrer"
+                                          className="max-h-full max-w-full object-contain"
+                                        />
+                                      </div>
+                                    );
+                                  }
 
                                   return (
                                     <div
-                                      key={slot}
-                                      className="flex aspect-square items-center justify-center overflow-hidden rounded-[2px] border border-arena-border bg-arena-surface"
+                                      key={preview.id}
+                                      className="flex aspect-square flex-col justify-between overflow-hidden rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg p-4 text-left"
                                     >
-                                      {preview ? (
-                                        thumbUrl ? (
-                                          // eslint-disable-next-line @next/next/no-img-element
-                                          <img
-                                            src={thumbUrl}
-                                            alt={preview.title || preview.type}
-                                            loading="lazy"
-                                            decoding="async"
-                                            referrerPolicy="no-referrer"
-                                            className="h-full w-full object-cover"
-                                          />
-                                        ) : (
-                                          <span className="line-clamp-3 p-1.5 text-[10px] leading-tight text-arena-fg-muted">
-                                            {preview.title ||
-                                              preview.contentMd ||
-                                              preview.type}
-                                          </span>
-                                        )
-                                      ) : (
-                                        <span
-                                          aria-hidden="true"
-                                          className="text-arena-fg-subtle opacity-30"
-                                        >
-                                          ·
-                                        </span>
-                                      )}
+                                      <p className="arena-wrap-anywhere line-clamp-6 text-xs leading-relaxed text-arena-fg-secondary">
+                                        {preview.contentMd ||
+                                          preview.title ||
+                                          preview.type}
+                                      </p>
                                     </div>
                                   );
                                 })}
                               </div>
-                            )}
+                            </div>
                           </Link>
 
                           {isRemoteArenaProfile && (
@@ -970,7 +942,6 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                               </button>
                             </div>
                           )}
-
                         </div>
                       );
                     })}

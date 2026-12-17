@@ -6,17 +6,42 @@ on:
       - main
     tags:
       - "v*"
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 concurrency:
   group: docker-publish-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   REGISTRY: ghcr.io
 
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Docker & CI verification tests
+        run: node --test src/lib/docker-ci.test.ts
+
   build-and-push:
+    needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -47,6 +72,7 @@ jobs:
               mirrors = ["mirror.gcr.io"]
 
       - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
         uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
@@ -60,9 +86,11 @@ jobs:
           images: ${{ steps.repo.outputs.image }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
-            type=sha,prefix=sha-
+            type=sha,prefix=sha-,format=short
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
 
       - name: Build and push loc.al image
         uses: docker/build-push-action@v7
@@ -70,10 +98,23 @@ jobs:
           context: .
           file: docker/Dockerfile
           platforms: linux/amd64
-          push: true
+          push: ${{ github.event_name != 'pull_request' }}
+          provenance: false
+          sbom: false
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             NODE_BUILD_HEAP_MB=4096
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=loc-al-amd64
+          cache-to: type=gha,mode=max,scope=loc-al-amd64
+
+      - name: Verify published GHCR manifest
+        if: github.event_name != 'pull_request'
+        env:
+          IMAGE: ${{ steps.repo.outputs.image }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          docker buildx imagetools inspect "${IMAGE}:sha-${SHORT_SHA}"
+          if [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            docker buildx imagetools inspect "${IMAGE}:latest"
+          fi

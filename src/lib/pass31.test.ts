@@ -50,11 +50,23 @@ describe("Pass 31 — Unified Are.na-Grade Settings Hub", () => {
     const settingsWorkspace = readSrc("components/SettingsWorkspace.tsx");
     for (const id of expectedIds) {
       assert.ok(
-        settingsWorkspace.includes(`id="${id}"`),
-        `SettingsWorkspace must render section landmark #${id}`
+        settingsWorkspace.includes(`case "${id}":`),
+        `SettingsWorkspace must handle section "${id}" in single-panel switcher`
       );
     }
-    assert.ok(settingsWorkspace.includes("IntersectionObserver"));
+    assert.ok(
+      settingsWorkspace.includes("id={activeSection}"),
+      "SettingsWorkspace must render a single active section panel landmark"
+    );
+    assert.ok(
+      settingsWorkspace.includes('role="tabpanel"'),
+      "SettingsWorkspace active section must expose tabpanel semantics"
+    );
+    assert.equal(
+      settingsWorkspace.includes("IntersectionObserver"),
+      false,
+      "SettingsWorkspace must use section switching instead of IntersectionObserver scroll-spy"
+    );
     assert.ok(settingsWorkspace.includes("arena-settings-rail"));
     assert.ok(settingsWorkspace.includes("arena-settings-grid"));
     assert.ok(settingsWorkspace.includes("arena-settings-nav-item"));

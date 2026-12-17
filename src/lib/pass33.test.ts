@@ -72,9 +72,9 @@ describe("Pass 33: Pure-CSS Passive Optical FX & Frontend Frame-Pacing", () => {
       assert.match(block, /--arena-glass-bevel-top:/);
       assert.match(block, /--arena-glass-rim-bottom:/);
       assert.match(block, /--arena-glass-sheen:\s*linear-gradient\(\s*165deg,/);
-      assert.match(block, /--arena-glass-bar-filter:\s*blur\(14px\)\s+saturate\((?:140|135)%\);/);
-      assert.match(block, /--arena-glass-popover-filter:\s*blur\(16px\)\s+saturate\(145%\);/);
-      assert.match(block, /--arena-glass-modal-filter:\s*blur\(18px\)\s+saturate\((?:150|145)%\);/);
+      assert.match(block, /--arena-glass-bar-filter:\s*blur\(20px\)\s+saturate\((?:160|155|150)%\);/);
+      assert.match(block, /--arena-glass-popover-filter:\s*blur\(22px\)\s+saturate\((?:165|160|155)%\);/);
+      assert.match(block, /--arena-glass-modal-filter:\s*blur\(24px\)\s+saturate\((?:170|165|160)%\);/);
       assert.doesNotMatch(block, /--arena-glass-[a-z-]+-filter:[^\n]*brightness\(/);
     }
 

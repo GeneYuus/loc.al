@@ -234,6 +234,8 @@ export interface BlockLightboxProps {
   discoveryItem?: DiscoveryFeedItem | null;
   mode?: "modal" | "page";
   onClose?: () => void;
+  /** Invoked when an internal <Link> inside the lightbox navigates away (clears modal state without history.back()). */
+  onNavigate?: () => void;
   onPrev?: () => void;
   onNext?: () => void;
   onBlockChanged?: () => void;
@@ -246,6 +248,7 @@ export function BlockLightbox({
   discoveryItem,
   mode = "modal",
   onClose,
+  onNavigate,
   onPrev,
   onNext,
   onBlockChanged,
@@ -1177,15 +1180,15 @@ export function BlockLightbox({
       ref={layoutRef}
       style={{ "--sidebar-width": `${sidebarWidth}px` } as React.CSSProperties}
       className={cn(
-        "relative w-full max-w-full min-w-0 overflow-x-hidden bg-arena-bg max-[520px]:block min-[521px]:flex min-[521px]:flex-row",
+        "relative w-full max-w-full min-w-0 overflow-x-hidden max-[520px]:block min-[521px]:flex min-[521px]:flex-row",
         mode === "modal"
-          ? "h-full max-[520px]:overflow-y-auto min-[521px]:overflow-hidden"
-          : "min-h-[calc(100dvh-57px)]"
+          ? "h-full bg-transparent max-[520px]:overflow-y-auto min-[521px]:overflow-hidden"
+          : "min-h-[calc(100dvh-57px)] bg-arena-bg"
       )}
     >
       {/* Mobile Top-Left Navigation Strip (<= 520px): Exact Are.na order ×  <  > */}
       {mode === "modal" && (
-        <div className="flex w-full max-w-full min-w-0 box-border items-center gap-6 bg-arena-bg px-4 py-3.5 min-[521px]:hidden">
+        <div className="flex w-full max-w-full min-w-0 box-border items-center gap-6 bg-transparent px-4 py-3.5 min-[521px]:hidden">
           {onClose && (
             <button
               type="button"
@@ -1398,7 +1401,7 @@ export function BlockLightbox({
             {displayType === "Channel" && block?.linkedChannel && (
               <Link
                 href={`/${encodeURIComponent(block.linkedChannel.ownerUsername)}/${encodeURIComponent(block.linkedChannel.slug)}`}
-                onClick={() => onClose?.()}
+                onClick={() => onNavigate?.()}
                 className={cn(
                   "mx-4 flex aspect-square w-full max-w-xs flex-col justify-between rounded-[var(--arena-radius-1)] border p-8 transition-opacity hover:opacity-85",
                   block.linkedChannel.visibility === "open" && "arena-channel-open",
@@ -1480,7 +1483,10 @@ export function BlockLightbox({
               }
             : undefined
         }
-        className="flex w-full max-w-full min-w-0 box-border shrink-0 flex-col overflow-x-hidden bg-arena-bg min-[521px]:h-full min-[521px]:overflow-y-auto"
+        className={cn(
+          "flex w-full max-w-full min-w-0 box-border shrink-0 flex-col overflow-x-hidden min-[521px]:h-full min-[521px]:overflow-y-auto",
+          mode === "modal" ? "bg-transparent" : "bg-arena-bg"
+        )}
       >
         {/* Desktop Top-Right Utility Bar (>= 521px): Exact Are.na <  >  × */}
         <div className="hidden w-full max-w-full min-w-0 box-border shrink-0 items-center justify-between gap-2 px-5 pt-3.5 pb-1 min-[521px]:flex">
@@ -1653,7 +1659,7 @@ export function BlockLightbox({
                         {!isEphemeralDiscovery && block?.authorUsername ? (
                           <Link
                             href={`/${encodeURIComponent(block.authorUsername)}`}
-                            onClick={() => onClose?.()}
+                            onClick={() => onNavigate?.()}
                             className="hover:underline"
                           >
                             {displayAuthor}
@@ -1737,7 +1743,7 @@ export function BlockLightbox({
                       Created by{" "}
                       <Link
                         href={`/${encodeURIComponent(block.authorUsername)}`}
-                        onClick={() => onClose?.()}
+                        onClick={() => onNavigate?.()}
                         className="font-medium text-arena-fg-secondary hover:text-arena-fg hover:underline"
                       >
                         @{block.authorUsername}
@@ -1752,6 +1758,7 @@ export function BlockLightbox({
               <div className="flex w-full min-w-0 box-border items-center justify-between gap-2.5 rounded-[var(--arena-radius-1)] border border-arena-border px-3 py-2.5">
                 <button
                   type="button"
+                  data-connect-trigger="true"
                   onClick={() => {
                     setConnectOpen((prev) => !prev);
                   }}
@@ -1984,7 +1991,7 @@ export function BlockLightbox({
                             >
                               <Link
                                 href={`/${encodeURIComponent(conn.ownerUsername)}/${encodeURIComponent(conn.slug)}`}
-                                onClick={() => onClose?.()}
+                                onClick={() => onNavigate?.()}
                                 className="flex min-w-0 flex-1 items-center justify-between gap-3 hover:underline"
                               >
                                 <span className="flex min-w-0 items-center gap-2">

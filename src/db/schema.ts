@@ -69,6 +69,7 @@ export const defaultChannelViewEnum = pgEnum("default_channel_view", [
 export const gridDensityEnum = pgEnum("grid_density", [
   "compact",
   "comfortable",
+  "spacious",
 ]);
 
 export const arenaAuthMethodEnum = pgEnum("arena_auth_method", [

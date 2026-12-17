@@ -15,9 +15,45 @@ import { invalidateRouteCache, safeReadJson } from "@/lib/route-cache";
 import type {
   ArenaConnectionSummary,
   AuthMeResponse,
+  GridDensityPreference,
   UserPreferencesSummary,
   UserSummary,
 } from "@/lib/types";
+
+const DENSITY_STORAGE_KEY = "loc-al-density";
+
+function isGridDensity(value: unknown): value is GridDensityPreference {
+  return value === "compact" || value === "comfortable" || value === "spacious";
+}
+
+function readStoredDensity(): GridDensityPreference | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(DENSITY_STORAGE_KEY);
+    return isGridDensity(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function applyDensityPreference(
+  density: GridDensityPreference,
+  persistLocal = true
+): void {
+  const safeDensity: GridDensityPreference = isGridDensity(density)
+    ? density
+    : "comfortable";
+  if (typeof document !== "undefined") {
+    document.documentElement.dataset.density = safeDensity;
+  }
+  if (persistLocal && typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(DENSITY_STORAGE_KEY, safeDensity);
+    } catch {
+      // Ignore storage quota or private-mode errors
+    }
+  }
+}
 
 const DEFAULT_PREFERENCES: UserPreferencesSummary = {
   theme: "system",
@@ -115,9 +151,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(snapshot.user);
     }
     if (snapshot.preferences !== undefined) {
-      setPreferences(snapshot.preferences);
+      const guestStoredDensity =
+        !nextAuth && snapshot.authenticated !== undefined
+          ? readStoredDensity()
+          : null;
+      const nextDensity = isGridDensity(
+        guestStoredDensity ?? snapshot.preferences.gridDensity
+      )
+        ? (guestStoredDensity ?? snapshot.preferences.gridDensity)
+        : "comfortable";
+      const resolvedPreferences: UserPreferencesSummary = {
+        ...snapshot.preferences,
+        gridDensity: nextDensity,
+      };
+      setPreferences(resolvedPreferences);
+      applyDensityPreference(resolvedPreferences.gridDensity, true);
       if (snapshot.authenticated) {
-        applyThemePreference(snapshot.preferences.theme);
+        applyThemePreference(resolvedPreferences.theme);
       }
     }
     if (snapshot.arenaConnection !== undefined) {
@@ -175,12 +225,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (cancelled) return;
         setAuthenticated(false);
         setUser(null);
+        const fallbackDensity = readStoredDensity();
+        if (fallbackDensity) {
+          setPreferences((prev) =>
+            prev.gridDensity === fallbackDensity
+              ? prev
+              : { ...prev, gridDensity: fallbackDensity }
+          );
+        }
       } finally {
         if (!cancelled) {
           setLoading(false);
         }
       }
     }
+
+    applyDensityPreference(readStoredDensity() ?? "comfortable", false);
 
     void loadInitialAuth();
     return () => {
@@ -203,7 +263,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthenticated(false);
     setUser(null);
     setArenaConnection(null);
-    setPreferences(DEFAULT_PREFERENCES);
+    const guestDensity = readStoredDensity() ?? DEFAULT_PREFERENCES.gridDensity;
+    setPreferences({ ...DEFAULT_PREFERENCES, gridDensity: guestDensity });
+    applyDensityPreference(guestDensity, false);
     void refreshAuth();
   }, [refreshAuth]);
 

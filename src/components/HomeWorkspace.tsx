@@ -4,7 +4,6 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { motion } from "motion/react";
 import {
   ArrowRight,
   ExternalLink,
@@ -33,6 +32,7 @@ import { subscribeBlockCreatedEvent } from "@/lib/create-flow";
 import { isSafeHttpUrl, toMediaUrl } from "@/lib/media-url";
 import {
   buildCanonicalBlockId,
+  buildLightboxHashUrl,
   buildUrlWithParams,
 } from "@/lib/pagination";
 import {
@@ -60,7 +60,6 @@ import type {
   FeedResponse,
   UserSummary,
 } from "@/lib/types";
-import { IOS_SPRING_TAB } from "@/lib/motion";
 import { resolveHomeNavigationFromQuery } from "@/lib/vault-navigation";
 import { cn } from "@/lib/utils";
 
@@ -234,14 +233,20 @@ function FeedLocalBlockCard({
           }
         }}
         className={cn(
-          "relative aspect-square w-full cursor-pointer overflow-hidden border border-arena-surface-subtle bg-arena-bg text-left transition-colors group-hover:border-arena-border focus-visible:outline-2 focus-visible:outline-arena-focus",
+          "arena-block-cell relative w-full cursor-pointer overflow-hidden text-left focus-visible:outline-2 focus-visible:outline-arena-focus",
+          block.type === "Channel" ||
+            block.type === "Text" ||
+            ((block.type === "Attachment" || block.type === "Link") &&
+              !(previewImageUrl && !imgFailed))
+            ? "arena-block-frame"
+            : "arena-block-stage",
           block.type === "Channel" &&
             block.linkedChannel &&
             VISIBILITY_SURFACE[block.linkedChannel.visibility]
         )}
       >
         {block.type === "Image" && (
-          <div className="flex h-full w-full items-center justify-center bg-arena-bg p-2">
+          <div className="flex h-full w-full items-center justify-center bg-transparent">
             {previewImageUrl && !imgFailed ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
@@ -279,63 +284,89 @@ function FeedLocalBlockCard({
           </div>
         )}
 
-        {block.type === "Link" && (
-          <div className="flex h-full w-full flex-col bg-arena-bg">
-            {previewImageUrl && !imgFailed ? (
-              <div className="relative flex-1 overflow-hidden bg-arena-surface">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={previewImageUrl}
-                  alt={block.altText || displayTitle}
-                  loading={priority ? "eager" : "lazy"}
-                  decoding="async"
-                  fetchPriority={priority ? "high" : undefined}
-                  referrerPolicy="no-referrer"
-                  onError={() => setImgFailed(true)}
-                  className="h-full w-full object-cover"
-                />
-              </div>
-            ) : (
-              <div className="flex flex-1 flex-col justify-between p-5">
-                <Globe className="h-4 w-4 text-arena-fg-muted" aria-hidden="true" />
-                <p className="line-clamp-6 text-xs leading-relaxed text-arena-fg-secondary">
-                  {block.descriptionMd || block.contentMd || safeSourceUrl}
-                </p>
-              </div>
-            )}
-            <div className="flex items-center justify-between gap-2 border-t border-arena-surface-subtle bg-arena-bg px-3 py-2 text-[11px] text-arena-fg-muted">
-              <span className="arena-mono-axis truncate">{host || "Link"}</span>
-              <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
-            </div>
-          </div>
-        )}
-
-        {block.type === "Attachment" && (
-          <div className="flex h-full w-full flex-col justify-between bg-arena-surface/50 p-5">
-            <div className="flex items-center justify-between text-xs text-arena-fg-muted">
-              <FileText className="h-4 w-4" aria-hidden="true" />
-              <span className="arena-mono-axis uppercase">
-                {block.mimeType?.split("/").pop()?.slice(0, 8) || "FILE"}
+        {block.type === "Link" &&
+          (previewImageUrl && !imgFailed ? (
+            <div className="relative flex h-full w-full items-center justify-center bg-transparent">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={previewImageUrl}
+                alt={block.altText || displayTitle}
+                loading={priority ? "eager" : "lazy"}
+                decoding="async"
+                fetchPriority={priority ? "high" : undefined}
+                referrerPolicy="no-referrer"
+                onError={() => setImgFailed(true)}
+                className="max-h-full max-w-full object-contain"
+              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center justify-center rounded-[2px] bg-black/75 px-1.5 text-white"
+              >
+                <ExternalLink className="h-3 w-3" />
               </span>
             </div>
-            <div className="space-y-1">
-              <p className="line-clamp-3 text-sm font-medium text-arena-fg">
-                {displayTitle}
+          ) : (
+            <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-5">
+              <Globe className="h-4 w-4 text-arena-fg-muted" aria-hidden="true" />
+              <p className="line-clamp-6 text-xs leading-relaxed text-arena-fg-secondary">
+                {block.descriptionMd || block.contentMd || safeSourceUrl}
               </p>
-              {block.fileSizeBytes ? (
-                <p className="arena-mono-axis text-xs text-arena-fg-muted">
-                  {formatFileSize(block.fileSizeBytes)}
-                </p>
-              ) : null}
+              <span className="arena-mono-axis truncate text-[11px] text-arena-fg-muted">
+                {host || "Link"}
+              </span>
             </div>
-            <p className="arena-mono-axis truncate text-[11px] text-arena-fg-subtle">
-              {block.mimeType || "Attachment"}
-            </p>
-          </div>
-        )}
+          ))}
+
+        {block.type === "Attachment" &&
+          (previewImageUrl && !imgFailed ? (
+            <div className="relative flex h-full w-full items-center justify-center bg-transparent">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={previewImageUrl}
+                alt={block.altText || displayTitle}
+                loading={priority ? "eager" : "lazy"}
+                decoding="async"
+                fetchPriority={priority ? "high" : undefined}
+                referrerPolicy="no-referrer"
+                onError={() => setImgFailed(true)}
+                className="max-h-full max-w-full object-contain"
+              />
+              <span
+                aria-hidden="true"
+                className="arena-mono-axis pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center rounded-[2px] bg-black/75 px-1.5 text-[10px] font-medium tracking-wide text-white uppercase"
+              >
+                {(block.mimeType?.toLowerCase().includes("pdf")
+                  ? "PDF"
+                  : block.mimeType?.split("/").pop()?.replace(/^vnd\./i, "").slice(0, 6)?.toUpperCase()) ||
+                  "FILE"}
+              </span>
+            </div>
+          ) : (
+            <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-5">
+              <div className="flex items-center justify-between text-xs text-arena-fg-muted">
+                <FileText className="h-4 w-4" aria-hidden="true" />
+                <span className="arena-mono-axis uppercase">
+                  {block.mimeType?.split("/").pop()?.slice(0, 8) || "FILE"}
+                </span>
+              </div>
+              <div className="space-y-1">
+                <p className="line-clamp-3 text-sm font-medium text-arena-fg">
+                  {displayTitle}
+                </p>
+                {block.fileSizeBytes ? (
+                  <p className="arena-mono-axis text-xs text-arena-fg-muted">
+                    {formatFileSize(block.fileSizeBytes)}
+                  </p>
+                ) : null}
+              </div>
+              <p className="arena-mono-axis truncate text-[11px] text-arena-fg-subtle">
+                {block.mimeType || "Attachment"}
+              </p>
+            </div>
+          ))}
 
         {block.type === "Media" && (
-          <div className="relative flex h-full w-full items-center justify-center bg-arena-surface/60">
+          <div className="relative flex h-full w-full items-center justify-center bg-transparent">
             {previewImageUrl && !imgFailed ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
@@ -346,18 +377,19 @@ function FeedLocalBlockCard({
                 fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}
-                className="h-full w-full object-cover"
+                className="max-h-full max-w-full object-contain"
               />
             ) : (
               <div className="p-5 text-center text-xs text-arena-fg-muted">
                 {displayTitle}
               </div>
             )}
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-arena-fg/20">
-              <span className="flex h-10 w-10 items-center justify-center rounded-full border border-arena-bg/80 bg-arena-bg/90 text-arena-fg">
-                <Play className="ml-0.5 h-4 w-4" aria-hidden="true" />
-              </span>
-            </div>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center justify-center rounded-[2px] bg-black/75 px-1.5 text-white"
+            >
+              <Play className="h-3 w-3 fill-current" />
+            </span>
           </div>
         )}
 
@@ -381,7 +413,7 @@ function FeedLocalBlockCard({
         {/* Quiet hover Connect action */}
         <div
           className={cn(
-            "absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-1.5 p-2.5 transition-opacity duration-150",
+            "pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-1.5 p-2.5 transition-opacity duration-150",
             connectOpen
               ? "opacity-100"
               : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
@@ -389,11 +421,12 @@ function FeedLocalBlockCard({
         >
           <button
             type="button"
+            data-connect-trigger="true"
             onClick={(e) => {
               e.stopPropagation();
               setConnectOpen((prev) => !prev);
             }}
-            className="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg/95 px-2.5 py-1 text-xs font-medium text-arena-fg transition-colors hover:bg-arena-surface"
+            className="pointer-events-auto inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg/95 px-2.5 py-1 text-xs font-medium text-arena-fg transition-colors hover:bg-arena-surface"
           >
             <span>Connect</span>
             <ArrowRight className="h-3 w-3" aria-hidden="true" />
@@ -407,7 +440,7 @@ function FeedLocalBlockCard({
               onClick={(e) => e.stopPropagation()}
               title={`Open ${host || "source"}`}
               aria-label={`Open external source ${host || ""}`}
-              className="inline-flex items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg/95 p-1.5 text-arena-fg transition-colors hover:bg-arena-surface"
+              className="pointer-events-auto inline-flex items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg/95 p-1.5 text-arena-fg transition-colors hover:bg-arena-surface"
             >
               <ExternalLink className="h-3 w-3" aria-hidden="true" />
             </a>
@@ -499,10 +532,17 @@ function FeedArenaBlockCard({
             if (!isConnectOpen) onOpenLightbox();
           }
         }}
-        className="relative aspect-square w-full cursor-pointer overflow-hidden border border-arena-surface-subtle bg-arena-bg text-left transition-colors group-hover:border-arena-border focus-visible:outline-2 focus-visible:outline-arena-focus"
+        className={cn(
+          "arena-block-cell relative w-full cursor-pointer overflow-hidden text-left focus-visible:outline-2 focus-visible:outline-arena-focus",
+          block.type === "Text" ||
+            ((block.type === "Attachment" || block.type === "Link") &&
+              !(previewUrl && !imgFailed))
+            ? "arena-block-frame"
+            : "arena-block-stage"
+        )}
       >
         {block.type === "Image" && (
-          <div className="flex h-full w-full items-center justify-center bg-arena-bg p-2">
+          <div className="flex h-full w-full items-center justify-center bg-transparent">
             {previewUrl && !imgFailed ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
@@ -540,64 +580,90 @@ function FeedArenaBlockCard({
           </div>
         )}
 
-        {block.type === "Link" && (
-          <div className="flex h-full w-full flex-col bg-arena-bg">
-            {previewUrl && !imgFailed ? (
-              <div className="relative flex-1 overflow-hidden bg-arena-surface">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={previewUrl}
-                  alt={displayTitle}
-                  loading={priority ? "eager" : "lazy"}
-                  decoding="async"
-                  fetchPriority={priority ? "high" : undefined}
-                  referrerPolicy="no-referrer"
-                  onError={() => setImgFailed(true)}
-                  className="h-full w-full object-cover"
-                />
-              </div>
-            ) : (
-              <div className="flex flex-1 flex-col justify-between p-5">
-                <Globe className="h-4 w-4 text-arena-fg-muted" aria-hidden="true" />
-                <p className="line-clamp-6 text-xs leading-relaxed text-arena-fg-secondary">
-                  {block.descriptionMd || block.contentMd || safeSourceUrl}
-                </p>
-              </div>
-            )}
-            <div className="flex items-center justify-between gap-2 border-t border-arena-surface-subtle bg-arena-bg px-3 py-2 text-[11px] text-arena-fg-muted">
-              <span className="arena-mono-axis truncate">{host || "Link"}</span>
-              <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+        {block.type === "Link" &&
+          (previewUrl && !imgFailed ? (
+            <div className="relative flex h-full w-full items-center justify-center bg-transparent">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={previewUrl}
+                alt={displayTitle}
+                loading={priority ? "eager" : "lazy"}
+                decoding="async"
+                fetchPriority={priority ? "high" : undefined}
+                referrerPolicy="no-referrer"
+                onError={() => setImgFailed(true)}
+                className="max-h-full max-w-full object-contain"
+              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center justify-center rounded-[2px] bg-black/75 px-1.5 text-white"
+              >
+                <ExternalLink className="h-3 w-3" />
+              </span>
             </div>
-          </div>
-        )}
+          ) : (
+            <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-5">
+              <Globe className="h-4 w-4 text-arena-fg-muted" aria-hidden="true" />
+              <p className="line-clamp-6 text-xs leading-relaxed text-arena-fg-secondary">
+                {block.descriptionMd || block.contentMd || safeSourceUrl}
+              </p>
+              <span className="arena-mono-axis truncate text-[11px] text-arena-fg-muted">
+                {host || "Link"}
+              </span>
+            </div>
+          ))}
 
-        {block.type === "Attachment" && (
-          <div className="flex h-full w-full flex-col justify-between bg-arena-surface/50 p-5">
-            <div className="flex items-center justify-between text-xs text-arena-fg-muted">
-              <FileText className="h-4 w-4" aria-hidden="true" />
-              <span className="arena-mono-axis uppercase">
-                {block.attachmentContentType?.split("/").pop()?.slice(0, 8) ||
+        {block.type === "Attachment" &&
+          (previewUrl && !imgFailed ? (
+            <div className="relative flex h-full w-full items-center justify-center bg-transparent">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={previewUrl}
+                alt={displayTitle}
+                loading={priority ? "eager" : "lazy"}
+                decoding="async"
+                fetchPriority={priority ? "high" : undefined}
+                referrerPolicy="no-referrer"
+                onError={() => setImgFailed(true)}
+                className="max-h-full max-w-full object-contain"
+              />
+              <span
+                aria-hidden="true"
+                className="arena-mono-axis pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center rounded-[2px] bg-black/75 px-1.5 text-[10px] font-medium tracking-wide text-white uppercase"
+              >
+                {(block.attachmentContentType?.toLowerCase().includes("pdf")
+                  ? "PDF"
+                  : block.attachmentContentType?.split("/").pop()?.replace(/^vnd\./i, "").slice(0, 6)?.toUpperCase()) ||
                   "FILE"}
               </span>
             </div>
-            <div className="space-y-1">
-              <p className="line-clamp-3 text-sm font-medium text-arena-fg">
-                {block.attachmentFilename || displayTitle}
-              </p>
-              {block.attachmentFileSize ? (
-                <p className="arena-mono-axis text-xs text-arena-fg-muted">
-                  {formatFileSize(block.attachmentFileSize)}
+          ) : (
+            <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-5">
+              <div className="flex items-center justify-between text-xs text-arena-fg-muted">
+                <FileText className="h-4 w-4" aria-hidden="true" />
+                <span className="arena-mono-axis uppercase">
+                  {block.attachmentContentType?.split("/").pop()?.slice(0, 8) ||
+                    "FILE"}
+                </span>
+              </div>
+              <div className="space-y-1">
+                <p className="line-clamp-3 text-sm font-medium text-arena-fg">
+                  {block.attachmentFilename || displayTitle}
                 </p>
-              ) : null}
+                {block.attachmentFileSize ? (
+                  <p className="arena-mono-axis text-xs text-arena-fg-muted">
+                    {formatFileSize(block.attachmentFileSize)}
+                  </p>
+                ) : null}
+              </div>
+              <p className="arena-mono-axis truncate text-[11px] text-arena-fg-subtle">
+                {block.attachmentContentType || "Attachment"}
+              </p>
             </div>
-            <p className="arena-mono-axis truncate text-[11px] text-arena-fg-subtle">
-              {block.attachmentContentType || "Attachment"}
-            </p>
-          </div>
-        )}
+          ))}
 
         {block.type === "Media" && (
-          <div className="relative flex h-full w-full items-center justify-center bg-arena-surface/60">
+          <div className="relative flex h-full w-full items-center justify-center bg-transparent">
             {previewUrl && !imgFailed ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
@@ -608,25 +674,26 @@ function FeedArenaBlockCard({
                 fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}
-                className="h-full w-full object-cover"
+                className="max-h-full max-w-full object-contain"
               />
             ) : (
               <div className="p-5 text-center text-xs text-arena-fg-muted">
                 {displayTitle}
               </div>
             )}
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-arena-fg/20">
-              <span className="flex h-10 w-10 items-center justify-center rounded-full border border-arena-bg/80 bg-arena-bg/90 text-arena-fg">
-                <Play className="ml-0.5 h-4 w-4" aria-hidden="true" />
-              </span>
-            </div>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center justify-center rounded-[2px] bg-black/75 px-1.5 text-white"
+            >
+              <Play className="h-3 w-3 fill-current" />
+            </span>
           </div>
         )}
 
         {/* Quiet hover Connect action */}
         <div
           className={cn(
-            "absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-1.5 p-2.5 transition-opacity duration-150",
+            "pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-1.5 p-2.5 transition-opacity duration-150",
             isConnectOpen
               ? "opacity-100"
               : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
@@ -634,11 +701,12 @@ function FeedArenaBlockCard({
         >
           <button
             type="button"
+            data-connect-trigger="true"
             onClick={(e) => {
               e.stopPropagation();
               onToggleConnect();
             }}
-            className="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg/95 px-2.5 py-1 text-xs font-medium text-arena-fg transition-colors hover:bg-arena-surface"
+            className="pointer-events-auto inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg/95 px-2.5 py-1 text-xs font-medium text-arena-fg transition-colors hover:bg-arena-surface"
           >
             <span>Connect</span>
             <ArrowRight className="h-3 w-3" aria-hidden="true" />
@@ -652,7 +720,7 @@ function FeedArenaBlockCard({
               onClick={(e) => e.stopPropagation()}
               title={`Open ${host || "source"}`}
               aria-label={`Open external source ${host || ""}`}
-              className="inline-flex items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg/95 p-1.5 text-arena-fg transition-colors hover:bg-arena-surface"
+              className="pointer-events-auto inline-flex items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg/95 p-1.5 text-arena-fg transition-colors hover:bg-arena-surface"
             >
               <ExternalLink className="h-3 w-3" aria-hidden="true" />
             </a>
@@ -1047,7 +1115,11 @@ export function HomeWorkspace() {
         window.history.pushState(
           { locAlRemoteLightbox: true, blockId: canonicalId },
           "",
-          `/block/${encodeURIComponent(canonicalId)}`
+          buildLightboxHashUrl(
+            window.location.pathname,
+            window.location.search,
+            canonicalId
+          )
         );
       }
     },
@@ -1068,7 +1140,11 @@ export function HomeWorkspace() {
         window.history.replaceState(
           { locAlRemoteLightbox: true, blockId: canonicalId },
           "",
-          `/block/${encodeURIComponent(canonicalId)}`
+          buildLightboxHashUrl(
+            window.location.pathname,
+            window.location.search,
+            canonicalId
+          )
         );
       }
       return { ...prev, index: nextIndex };
@@ -1077,12 +1153,18 @@ export function HomeWorkspace() {
 
   const closeArenaFeedLightbox = useCallback(() => {
     setActiveArenaLightbox(null);
+    if (typeof window === "undefined") return;
     if (
-      typeof window !== "undefined" &&
       (window.history.state as { locAlRemoteLightbox?: boolean } | null)
         ?.locAlRemoteLightbox
     ) {
       window.history.back();
+    } else if (window.location.hash.startsWith("#block=")) {
+      window.history.replaceState(
+        window.history.state,
+        "",
+        `${window.location.pathname}${window.location.search}`
+      );
     }
   }, []);
 
@@ -1156,9 +1238,9 @@ export function HomeWorkspace() {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <main className="w-full">
+      <main className="arena-page-shell max-[520px]:pb-[86px]">
         {/* Exact Are.na Breadcrumb-Switcher Page Header */}
-        <section className="px-[65px] py-[35px] max-[520px]:p-[15px]">
+        <section className="pb-3">
           <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
             <nav
               aria-label="Home views"
@@ -1185,21 +1267,13 @@ export function HomeWorkspace() {
                 aria-current={activeView === "feed" ? "page" : undefined}
                 onClick={() => navigateHome({ view: "feed" })}
                 className={cn(
-                  "relative cursor-pointer pb-0.5 transition-colors",
+                  "cursor-pointer transition-colors",
                   activeView === "feed"
-                    ? "text-arena-fg-secondary"
+                    ? "text-arena-fg"
                     : "text-arena-fg-subtle hover:text-arena-fg"
                 )}
               >
                 <span>Feed</span>
-                {activeView === "feed" && (
-                  <motion.span
-                    layoutId="home-nav-underline"
-                    transition={IOS_SPRING_TAB}
-                    aria-hidden="true"
-                    className="absolute inset-x-0 -bottom-0.5 h-[2px] rounded-full bg-arena-fg-secondary"
-                  />
-                )}
               </button>
 
               <span
@@ -1212,21 +1286,13 @@ export function HomeWorkspace() {
                 aria-current={activeView === "explore" ? "page" : undefined}
                 onClick={() => navigateHome({ view: "explore" })}
                 className={cn(
-                  "relative cursor-pointer pb-0.5 transition-colors",
+                  "cursor-pointer transition-colors",
                   activeView === "explore"
-                    ? "text-arena-fg-secondary"
+                    ? "text-arena-fg"
                     : "text-arena-fg-subtle hover:text-arena-fg"
                 )}
               >
                 <span>Explore</span>
-                {activeView === "explore" && (
-                  <motion.span
-                    layoutId="home-nav-underline"
-                    transition={IOS_SPRING_TAB}
-                    aria-hidden="true"
-                    className="absolute inset-x-0 -bottom-0.5 h-[2px] rounded-full bg-arena-fg-secondary"
-                  />
-                )}
               </button>
 
               <span
@@ -1294,11 +1360,8 @@ export function HomeWorkspace() {
           </div>
         </section>
 
-        {/* Full-bleed 1px hairline separator */}
-        <div aria-hidden="true" className="h-px w-full bg-arena-surface" />
-
         {connectBanner && (
-          <div className="px-[65px] pt-5 max-[520px]:px-[15px]">
+          <div className="pt-5">
             <div className="flex items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border border-arena-open-border bg-arena-open-bg px-4 py-2.5 text-xs text-arena-open-fg">
               <span className="arena-wrap-anywhere">{connectBanner}</span>
               <Link
@@ -1313,7 +1376,7 @@ export function HomeWorkspace() {
 
         {/* PostgreSQL Offline / Error / Loading / Active View */}
         {dbUnavailable ? (
-          <div className="px-[65px] py-16 max-[520px]:px-[15px]">
+          <div className="py-16">
             <section className="mx-auto max-w-xl rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-6 sm:p-8">
               <div className="flex items-center gap-2 text-xs text-arena-fg-muted">
                 <ArenaIcon name="ArenaLogo" size={13} />
@@ -1353,7 +1416,7 @@ export function HomeWorkspace() {
             </section>
           </div>
         ) : errorMessage ? (
-          <div className="px-[65px] py-10 max-[520px]:px-[15px]">
+          <div className="py-10">
             <section className="rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg p-5 text-sm text-arena-private-fg">
               {errorMessage}
             </section>
@@ -1377,7 +1440,7 @@ export function HomeWorkspace() {
           /* VIEW 1: EXACT ARE.NA CENTERED CHRONOLOGICAL FEED */
           <div>
             {activeArenaFeedNotice && arenaConnected && feedSource !== "local" && (
-              <div className="px-[65px] pt-6 max-[520px]:px-[15px]">
+              <div className="pt-6">
                 <div className="mx-auto max-w-3xl rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-4 py-2.5 text-center text-xs text-arena-fg-muted">
                   {activeArenaFeedNotice}
                 </div>
@@ -1385,7 +1448,7 @@ export function HomeWorkspace() {
             )}
 
             {unifiedEntries.length === 0 ? (
-              <div className="px-[65px] py-16 max-[520px]:px-[15px]">
+              <div className="py-16">
                 <div className="mx-auto max-w-xl rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-6 py-12 text-center">
                   <p className="text-sm font-medium text-arena-fg">
                     {arenaFeedLoading
@@ -1435,7 +1498,7 @@ export function HomeWorkspace() {
                       <section
                         key={entry.key}
                         aria-label={`Activity in ${group.channel.title}`}
-                        className="px-[65px] py-[35px] max-[520px]:p-[15px]"
+                        className="py-[var(--arena-section-gap)]"
                       >
                         {/* Centered Are.na Activity Header */}
                         <div className="mx-auto flex max-w-3xl flex-col items-center gap-[5px] text-center">
@@ -1555,7 +1618,7 @@ export function HomeWorkspace() {
                     <section
                       key={entry.key}
                       aria-label={`Are.na activity by ${group.actor.name}`}
-                      className="px-[65px] py-[35px] max-[520px]:p-[15px]"
+                      className="py-[var(--arena-section-gap)]"
                     >
                       {/* Centered Are.na Activity Header */}
                       <div className="mx-auto flex max-w-3xl flex-col items-center gap-[5px] text-center">
@@ -1699,7 +1762,7 @@ export function HomeWorkspace() {
               effectiveSourceFilter !== "local" &&
               arenaHasMore &&
               arenaNextCursor && (
-                <div className="border-t border-arena-surface px-[65px] py-8 text-center max-[520px]:px-[15px]">
+                <div className="border-t border-arena-surface py-8 text-center">
                   <button
                     type="button"
                     disabled={arenaFeedLoadingMore}
@@ -1714,12 +1777,6 @@ export function HomeWorkspace() {
               )}
           </div>
         )}
-
-        {/* 78px bottom spacer on <= 520px so fixed bottom nav never covers last feed row */}
-        <div
-          aria-hidden="true"
-          className="h-[78px] min-[521px]:hidden"
-        />
       </main>
 
       {/* Modal BlockLightbox for Are.na network feed blocks */}
@@ -1729,6 +1786,7 @@ export function HomeWorkspace() {
           discoveryItem={activeArenaLightboxItem}
           mode="modal"
           onClose={closeArenaFeedLightbox}
+          onNavigate={() => setActiveArenaLightbox(null)}
           onPrev={
             activeArenaLightbox.index > 0
               ? () => stepArenaFeedLightbox(activeArenaLightbox.index - 1)

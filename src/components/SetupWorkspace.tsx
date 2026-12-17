@@ -1033,26 +1033,30 @@ export function SetupWorkspace() {
 
                 <div className="flex flex-col justify-between gap-2">
                   <p className="text-xs font-medium text-arena-fg">
-                    Grid Density
+                    Visual Spacing &amp; Density
                   </p>
-                  <div className="grid grid-cols-2 gap-2">
-                    {(["comfortable", "compact"] as GridDensityPreference[]).map(
-                      (opt) => (
-                        <button
-                          key={opt}
-                          type="button"
-                          onClick={() => setDensityPref(opt)}
-                          className={cn(
-                            "cursor-pointer rounded-[3px] border px-3 py-2 text-xs font-medium capitalize transition-colors",
-                            densityPref === opt
-                              ? "border-arena-fg bg-arena-fg text-arena-bg"
-                              : "border-arena-border bg-arena-surface text-arena-fg-secondary hover:border-arena-border-strong hover:text-arena-fg"
-                          )}
-                        >
-                          {opt}
-                        </button>
-                      )
-                    )}
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        "compact",
+                        "comfortable",
+                        "spacious",
+                      ] as GridDensityPreference[]
+                    ).map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => setDensityPref(opt)}
+                        className={cn(
+                          "cursor-pointer rounded-[3px] border px-2.5 py-2 text-xs font-medium capitalize transition-colors",
+                          densityPref === opt
+                            ? "border-arena-fg bg-arena-fg text-arena-bg"
+                            : "border-arena-border bg-arena-surface text-arena-fg-secondary hover:border-arena-border-strong hover:text-arena-fg"
+                        )}
+                      >
+                        {opt}
+                      </button>
+                    ))}
                   </div>
                 </div>
               </div>

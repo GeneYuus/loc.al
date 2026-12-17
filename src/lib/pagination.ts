@@ -149,3 +149,22 @@ export function parseArenaBlockPermalinkId(id: string): number | null {
   const parsed = Number.parseInt(match[1], 10);
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
+
+/**
+ * Builds a query-preserving hash URL for opening an overlay BlockLightbox without
+ * changing `window.location.pathname` or `window.location.search`.
+ */
+export function buildLightboxHashUrl(
+  pathname: string,
+  search: string,
+  canonicalBlockId: string
+): string {
+  const safePath = pathname && pathname.startsWith("/") ? pathname : "/";
+  const normalizedSearch = search
+    ? search.startsWith("?")
+      ? search
+      : `?${search}`
+    : "";
+  return `${safePath}${normalizedSearch}#block=${encodeURIComponent(canonicalBlockId)}`;
+}
+

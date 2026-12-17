@@ -206,8 +206,13 @@ describe("Pass 22 — CI/CD Docker ABI Parity, Node 24 Actions, Worker Decouplin
       path.join(REPO_ROOT, "docker/docker-compose.snippet.yml"),
       "utf8"
     );
+    const buildOverride = fs.readFileSync(
+      path.join(REPO_ROOT, "docker/docker-compose.build.yml"),
+      "utf8"
+    );
 
-    assert.match(snippet, /D:\/Jellyserve\/loc\.al\/src/);
+    assert.match(snippet, /ghcr\.io\/geneyuus\/loc\.al:latest/);
+    assert.match(buildOverride, /D:\/Jellyserve\/loc\.al\/src/);
     assert.match(snippet, /D:\/Jellyserve\/loc\.al\/postgres:\/var\/lib\/postgresql\/data/);
     assert.match(snippet, /D:\/Jellyserve\/loc\.al\/redis:\/data/);
     assert.match(snippet, /D:\/Jellyserve\/loc\.al\/media:\/data\/media/);

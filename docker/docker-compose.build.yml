@@ -1,0 +1,12 @@
+# loc.al - Opt-in Local Docker Build Override for Jellyserve
+# Layer this file only when compiling loc.al locally instead of pulling GHCR:
+#   docker compose -f D:/Jellyserve/docker-compose.yml -f D:/Jellyserve/loc.al/src/docker/docker-compose.build.yml up -d --build --no-deps loc-al
+
+services:
+  loc-al:
+    build:
+      context: D:/Jellyserve/loc.al/src
+      dockerfile: docker/Dockerfile
+      args:
+        NODE_BUILD_HEAP_MB: "${LOC_AL_BUILD_HEAP_MB:-4096}"
+    image: "${LOC_AL_IMAGE:-loc.al:latest}"

@@ -55,12 +55,13 @@ describe("Pass 32 — Duplicate-Button Purge & Smooth Expanding EditToggleModal"
     assert.match(discovery, /openArenaConnect/);
   });
 
-  it("gates desktop-duplicated TopBar profile menu items while keeping Sync Settings visible on desktop", () => {
+  it("consolidates secondary navigation into the Avatar menu, keeps Notifications desktop-only, and keeps Sync Settings visible", () => {
     const topBar = readSrc("src/components/TopBar.tsx");
 
-    assert.match(topBar, /href="\/groups"[\s\S]{0,200}lg:hidden/);
-    assert.match(topBar, /href="\/offline"[\s\S]{0,200}md:hidden/);
-    assert.match(topBar, /href="\/notifications"[\s\S]{0,200}min-\[521px\]:hidden/);
+    assert.match(topBar, /href="\/bridge"/);
+    assert.match(topBar, /href="\/groups"/);
+    assert.match(topBar, /href="\/offline"/);
+    assert.match(topBar, /surface === "desktop"[\s\S]{0,160}href="\/notifications"/);
     assert.match(topBar, /href="\/login"[\s\S]{0,280}min-\[521px\]:hidden/);
     // Sync Settings stays visible on desktop (TopBar links to /bridge, profile menu links to /settings#autopilot)
     const syncMenuMatch = topBar.match(/href="\/settings#autopilot"[\s\S]{0,340}Sync Settings/);
@@ -142,7 +143,7 @@ describe("Pass 32 — Duplicate-Button Purge & Smooth Expanding EditToggleModal"
     assert.doesNotMatch(home, /top-11 left-2\.5 z-50/);
     assert.match(header, /top-10 right-0 z-\[25\]/);
     assert.doesNotMatch(header, /top-10 right-0 z-50/);
-    assert.match(channelWs, /max-\[520px\]:pb-\[78px\]/);
-    assert.match(profileWs, /max-\[520px\]:pb-\[78px\]/);
+    assert.match(channelWs, /max-\[520px\]:pb-\[86px\]/);
+    assert.match(profileWs, /max-\[520px\]:pb-\[86px\]/);
   });
 });

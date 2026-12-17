@@ -27,7 +27,7 @@ const VARIANT_GLASS_CLASS: Record<LiquidGlassVariant, string> = {
   bar: "arena-liquid-glass-bar",
   popover: "arena-liquid-glass-subtle",
   modal: "arena-liquid-glass",
-  pill: "arena-liquid-glass-subtle",
+  pill: "arena-liquid-glass-pill",
 };
 
 function mergeClasses(
@@ -42,7 +42,8 @@ function mergeClasses(
     (cls) =>
       cls === "arena-liquid-glass" ||
       cls === "arena-liquid-glass-subtle" ||
-      cls === "arena-liquid-glass-bar"
+      cls === "arena-liquid-glass-bar" ||
+      cls === "arena-liquid-glass-pill"
   );
 
   if (!hasExplicitGlassClass) {

@@ -124,6 +124,10 @@ export function ConnectPopover({
   useEffect(() => {
     if (!open) return;
     const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as Element | null;
+      if (target?.closest?.("[data-connect-trigger]")) {
+        return;
+      }
       if (
         containerRef.current &&
         !containerRef.current.contains(event.target as Node)

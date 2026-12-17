@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -12,8 +12,11 @@ import {
 } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
-import { PaginationBar } from "@/components/PaginationBar";
-import { buildUrlWithParams, parsePageParam } from "@/lib/pagination";
+import {
+  InfiniteScrollSentinel,
+  useInfiniteScrollBatch,
+} from "@/components/InfiniteScrollSentinel";
+import { buildUrlWithParams } from "@/lib/pagination";
 import { safeReadJson } from "@/lib/route-cache";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
@@ -26,6 +29,8 @@ import type {
 import { cn } from "@/lib/utils";
 
 type FollowingFilter = "all" | "User" | "Channel" | "Group";
+
+const PAGE_SIZE = 24;
 
 const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
   open: "Open",
@@ -44,6 +49,24 @@ const VISIBILITY_BORDER: Record<ChannelVisibility, string> = {
   closed: "border-arena-closed-border",
   private: "border-arena-private-border",
 };
+
+function appendUniqueByKey<T>(
+  prev: T[],
+  incoming: T[],
+  getKey: (item: T) => string | number
+): T[] {
+  if (incoming.length === 0) return prev;
+  const seen = new Set(prev.map(getKey));
+  const additions: T[] = [];
+  for (const item of incoming) {
+    const key = getKey(item);
+    if (!seen.has(key)) {
+      seen.add(key);
+      additions.push(item);
+    }
+  }
+  return additions.length > 0 ? [...prev, ...additions] : prev;
+}
 
 export interface FollowingWorkspaceProps {
   username: string;
@@ -65,22 +88,20 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
     rawType === "User" || rawType === "Channel" || rawType === "Group"
       ? rawType
       : "all";
-  const currentPage = parsePageParam(searchParams.get("page"));
 
   const buildFollowingHref = useCallback(
-    (overrides: { type?: FollowingFilter; page?: number }) => {
+    (overrides: { type?: FollowingFilter }) => {
       const nextType = overrides.type ?? filter;
-      const nextPage = overrides.page ?? currentPage;
       return buildUrlWithParams(`/${encodeURIComponent(username)}/following`, {
         type: nextType !== "all" ? nextType : undefined,
-        page: nextPage > 1 ? String(nextPage) : undefined,
       });
     },
-    [currentPage, filter, username]
+    [filter, username]
   );
 
-  const [totalPages, setTotalPages] = useState(1);
-  const [totalItems, setTotalItems] = useState(0);
+  const [loadedPage, setLoadedPage] = useState(1);
+  const [hasMoreRemote, setHasMoreRemote] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -102,27 +123,48 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
       authUser.username.toLowerCase() === username.toLowerCase()
   );
 
-  const requestKey = `${username}|${filter}|${currentPage}|${isOwnLocalProfile}|${arenaConnected}|${reloadTick}`;
+  const requestKey = `${username}|${filter}|${isOwnLocalProfile}|${arenaConnected}|${reloadTick}`;
   const loading = authLoading || loadedKey !== requestKey;
+
+  const activeKeyRef = useRef(requestKey);
+  const loadingMoreRef = useRef(false);
+  const moreControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    activeKeyRef.current = requestKey;
+  }, [requestKey]);
+
+  const buildApiParams = useCallback(
+    (page: number) => {
+      const params = new URLSearchParams({
+        page: String(page),
+        per: String(PAGE_SIZE),
+      });
+      if (filter !== "all") {
+        params.set("type", filter);
+      }
+      if (!isOwnLocalProfile || !arenaConnected) {
+        params.set("username", username);
+      }
+      return params;
+    },
+    [arenaConnected, filter, isOwnLocalProfile, username]
+  );
 
   useEffect(() => {
     if (authLoading) return;
     let cancelled = false;
-    const currentKey = `${username}|${filter}|${currentPage}|${isOwnLocalProfile}|${arenaConnected}|${reloadTick}`;
+    const controller = new AbortController();
+    moreControllerRef.current?.abort();
+    moreControllerRef.current = null;
+    loadingMoreRef.current = false;
 
-    const params = new URLSearchParams({
-      page: String(currentPage),
-      per: "24",
-    });
-    if (filter !== "all") {
-      params.set("type", filter);
-    }
-    if (!isOwnLocalProfile || !arenaConnected) {
-      params.set("username", username);
-    }
+    const currentKey = requestKey;
+    const params = buildApiParams(1);
 
     fetch(`/api/arena/following?${params.toString()}`, {
       cache: "no-store",
+      signal: controller.signal,
     })
       .then(async (res) => {
         const data = await safeReadJson<
@@ -133,6 +175,7 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
         if (cancelled) return;
         if (!res.ok || !data) {
           setError(data?.error ?? "Unable to load Are.na following list.");
+          setHasMoreRemote(false);
           return;
         }
         setError(null);
@@ -142,44 +185,117 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
         const nextChannels = data.channels ?? [];
         const nextGroups = data.groups ?? [];
         const hasNext = Boolean(data.meta?.hasMorePages);
-        const per = Math.max(1, data.meta?.per ?? 24);
-        const metaPages = data.meta?.totalCount
-          ? Math.ceil(data.meta.totalCount / per)
-          : 1;
-        setTotalPages(
-          Math.max(metaPages, hasNext ? currentPage + 1 : currentPage)
-        );
-        setTotalItems(
-          data.meta?.totalCount ??
-            nextUsers.length + nextChannels.length + nextGroups.length
-        );
+        const pageCount =
+          nextUsers.length + nextChannels.length + nextGroups.length;
+        setLoadedPage(1);
+        setHasMoreRemote(hasNext && pageCount > 0);
         setUsers(nextUsers);
         setChannels(nextChannels);
         setGroups(nextGroups);
       })
       .catch(() => {
-        if (!cancelled) {
+        if (!cancelled && !controller.signal.aborted) {
           setError("Unable to reach /api/arena/following.");
+          setHasMoreRemote(false);
         }
       })
       .finally(() => {
         if (!cancelled) {
+          setLoadingMore(false);
           setLoadedKey(currentKey);
         }
       });
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
+  }, [authLoading, buildApiParams, requestKey]);
+
+  const totalLoaded = channels.length + users.length + groups.length;
+  const itemsBatch = useInfiniteScrollBatch(
+    totalLoaded,
+    PAGE_SIZE,
+    requestKey,
+    !loading
+  );
+
+  const loadNextPage = useCallback(async () => {
+    if (loading || loadingMoreRef.current || !hasMoreRemote) return;
+    const requestSnapshot = requestKey;
+    const nextPage = loadedPage + 1;
+
+    moreControllerRef.current?.abort();
+    const controller = new AbortController();
+    moreControllerRef.current = controller;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+
+    try {
+      const params = buildApiParams(nextPage);
+      const res = await fetch(`/api/arena/following?${params.toString()}`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      const data = await safeReadJson<
+        ArenaFollowingResponse & {
+          error?: string;
+        }
+      >(res);
+      if (controller.signal.aborted || activeKeyRef.current !== requestSnapshot) {
+        return;
+      }
+      if (!res.ok || !data) {
+        setHasMoreRemote(false);
+        return;
+      }
+
+      const nextUsers = data.users ?? [];
+      const nextChannels = data.channels ?? [];
+      const nextGroups = data.groups ?? [];
+      const incomingCount =
+        nextUsers.length + nextChannels.length + nextGroups.length;
+
+      setUsers((prev) =>
+        appendUniqueByKey(prev, nextUsers, (u) => u.arenaUserId)
+      );
+      setChannels((prev) =>
+        appendUniqueByKey(prev, nextChannels, (ch) => ch.arenaChannelId)
+      );
+      setGroups((prev) => appendUniqueByKey(prev, nextGroups, (g) => g.id));
+      setLoadedPage(nextPage);
+      setHasMoreRemote(Boolean(data.meta?.hasMorePages) && incomingCount > 0);
+      if (incomingCount > 0) {
+        itemsBatch.loadMore();
+      }
+    } catch {
+      if (!controller.signal.aborted) {
+        setHasMoreRemote(false);
+      }
+    } finally {
+      if (activeKeyRef.current === requestSnapshot) {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      }
+    }
   }, [
-    authLoading,
-    filter,
-    currentPage,
-    isOwnLocalProfile,
-    arenaConnected,
-    username,
-    reloadTick,
+    buildApiParams,
+    hasMoreRemote,
+    itemsBatch,
+    loadedPage,
+    loading,
+    requestKey,
   ]);
+
+  const handleLoadMore = useCallback(() => {
+    if (itemsBatch.hasMore) {
+      itemsBatch.loadMore();
+      return;
+    }
+    if (hasMoreRemote && !loadingMoreRef.current) {
+      void loadNextPage();
+    }
+  }, [hasMoreRemote, itemsBatch, loadNextPage]);
 
   const handleMirrorChannel = async (channel: BridgeRemoteChannelPreview) => {
     if (!authenticated) {
@@ -215,12 +331,18 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
     }
   };
 
-  const totalShown = users.length + channels.length + groups.length;
+  let remainingSlots = itemsBatch.visibleCount;
+  const visibleChannels = channels.slice(0, remainingSlots);
+  remainingSlots = Math.max(0, remainingSlots - visibleChannels.length);
+  const visibleUsers = users.slice(0, remainingSlots);
+  remainingSlots = Math.max(0, remainingSlots - visibleUsers.length);
+  const visibleGroups = groups.slice(0, remainingSlots);
+
+  const totalShown = totalLoaded;
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-
-      <main className="mx-auto max-w-[1440px] px-4 py-8 sm:px-6 sm:py-10">
+      <main className="arena-page-shell max-[520px]:pb-[86px]">
         <div className="mb-5">
           <Link
             href={`/${encodeURIComponent(username)}`}
@@ -268,10 +390,9 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
                   role="tab"
                   aria-selected={filter === tab.id}
                   onClick={() =>
-                    router.push(
-                      buildFollowingHref({ type: tab.id, page: 1 }),
-                      { scroll: false }
-                    )
+                    router.push(buildFollowingHref({ type: tab.id }), {
+                      scroll: false,
+                    })
                   }
                   className={cn(
                     "cursor-pointer whitespace-nowrap rounded-[2px] px-2.5 py-1 text-xs font-medium transition-colors",
@@ -341,13 +462,13 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
         ) : (
           <div className="space-y-10 pt-8">
             {/* Followed Channels */}
-            {channels.length > 0 && (
+            {visibleChannels.length > 0 && (
               <section aria-label="Followed channels" className="space-y-4">
                 <h2 className="text-xs font-medium uppercase tracking-wider text-arena-fg-subtle">
                   Channels ({channels.length})
                 </h2>
                 <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-                  {channels.map((ch) => (
+                  {visibleChannels.map((ch) => (
                     <article
                       key={ch.arenaChannelId}
                       className={cn(
@@ -423,13 +544,13 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
             )}
 
             {/* Followed Users */}
-            {users.length > 0 && (
+            {visibleUsers.length > 0 && (
               <section aria-label="Followed users" className="space-y-4">
                 <h2 className="text-xs font-medium uppercase tracking-wider text-arena-fg-subtle">
                   Users ({users.length})
                 </h2>
                 <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-                  {users.map((u) => (
+                  {visibleUsers.map((u) => (
                     <article
                       key={u.arenaUserId}
                       className="flex min-w-0 flex-col justify-between rounded-[3px] border border-arena-border bg-arena-bg p-5"
@@ -503,13 +624,13 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
             )}
 
             {/* Followed Groups */}
-            {groups.length > 0 && (
+            {visibleGroups.length > 0 && (
               <section aria-label="Followed groups" className="space-y-4">
                 <h2 className="text-xs font-medium uppercase tracking-wider text-arena-fg-subtle">
                   Groups ({groups.length})
                 </h2>
                 <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-                  {groups.map((g) => (
+                  {visibleGroups.map((g) => (
                     <article
                       key={g.id}
                       className="flex min-w-0 flex-col justify-between rounded-[3px] border border-arena-border bg-arena-bg p-5"
@@ -552,17 +673,18 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
               </section>
             )}
 
-            {totalPages > 1 && (
-              <PaginationBar
-                page={currentPage}
-                totalPages={totalPages}
-                totalItems={totalItems}
-                itemLabel="items"
-                onPageChange={(page) =>
-                  router.push(buildFollowingHref({ page }), { scroll: false })
-                }
-                getPageHref={(page) => buildFollowingHref({ page })}
+            {(itemsBatch.hasMore || hasMoreRemote) && (
+              <InfiniteScrollSentinel
+                onIntersect={handleLoadMore}
+                disabled={loading || loadingMore}
+                triggerKey={`${itemsBatch.visibleCount}|${totalLoaded}|${loadedPage}`}
               />
+            )}
+
+            {loadingMore && (
+              <p className="py-4 text-center text-xs text-arena-fg-muted">
+                Loading more…
+              </p>
             )}
           </div>
         )}

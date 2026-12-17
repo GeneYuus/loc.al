@@ -741,4 +741,123 @@
 - **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
 - **Unresolved Items**: None.
 
+---
+
+## 22. Pass 37 Update — Unified Are.na Margins, 3-Tier Visual Spacing & Density, 4-Slot Mobile Pill Dock, Explore/Home Lightbox Fix & Full Interactive Button Audit
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/pass37.test.ts`: 6 `node:test` unit and static regression suites covering 3-tier `GridDensityPreference` (`compact | comfortable | spacious`), density & semantic modal/hover/gray CSS tokens, unified `.arena-page-shell` margins across all 10 workspaces, borderless desktop search & 4-slot floating mobile pill dock without mobile Notifications, query-preserving `buildLightboxHashUrl` + unified `LightboxNavProvider`, and DangerZone/Connect/hover-bar button integrity.
+- **Modified**:
+  - `src/lib/types.ts`, `src/db/schema.ts`, `src/db/migrate.ts`, `src/app/api/auth/preferences/route.ts`: Expanded `GridDensityPreference` to `"compact" | "comfortable" | "spacious"` with idempotent `ALTER TYPE grid_density ADD VALUE IF NOT EXISTS 'spacious';`.
+  - `src/app/layout.tsx`, `src/components/AuthProvider.tsx`, `src/components/settings/AppearanceSplashSection.tsx`, `src/components/SetupWorkspace.tsx`: Added anti-FOUC `loc-al-density` bootstrap, `applyDensityPreference()` root `data-density` + guest `localStorage` persistence, and 3-column `Visual Spacing & Density` picker.
+  - `src/app/globals.css`: Added 3-tier density variables (`--arena-page-px`, `--arena-page-pt` with safe-area mobile breathing room, `--arena-section-gap`, `--arena-grid-gap-x`, `--arena-grid-gap-y`), `.arena-page-shell`, `.arena-liquid-glass-pill`, and defined missing semantic tokens (`--arena-surface-hover`, `--arena-danger`, `--arena-danger-bg`, `--arena-radius-2`, `--arena-radius-pill`) plus Tailwind `@theme inline` mappings (`--color-arena-surface-hover`, `--color-arena-gray-1`, `--color-arena-gray-2`, `--color-arena-danger`, `--color-arena-danger-bg`) so DangerZone confirmation buttons render cleanly across all 4 themes.
+  - `src/components/TopBar.tsx`: Removed desktop search focus box & `<kbd>/</kbd>`; kept desktop `New +` dropdown; consolidated `Sync Bridge`, `Offline Vault`, and `Are.na Groups` into both desktop and mobile Avatar menus with `Notifications` strictly in the desktop Avatar menu; upgraded mobile (`<=520px`) dock to a 4-slot floating pill (`Logo`, `Search`, `+`, `Avatar`).
+  - `src/components/HomeWorkspace.tsx`, `src/components/ChannelWorkspace.tsx`, `src/components/ProfileWorkspace.tsx`, `src/components/OfflineVaultWorkspace.tsx`, `src/components/SearchWorkspace.tsx`, `src/components/FollowingWorkspace.tsx`, `src/components/ArenaHubWorkspace.tsx`, `src/components/GroupsWorkspace.tsx`, `src/components/GroupDetailWorkspace.tsx`, `src/components/NotificationsWorkspace.tsx`, `src/components/DiscoveryFeedPanel.tsx`: Applied unified `.arena-page-shell` margins and mobile dock clearance (`max-[520px]:pb-[86px]`) across all workspaces and removed double padding in embedded `DiscoveryFeedPanel`.
+  - `src/lib/pagination.ts`, `src/components/LightboxNavProvider.tsx`, `src/components/DiscoveryFeedPanel.tsx`, `src/components/HomeWorkspace.tsx`, `src/components/BlockLightbox.tsx`: Added `buildLightboxHashUrl()` (`#block=<id>`) so opening blocks on Explore, Feed, Channel, Profile, Search, Offline, Bridge, or Group Detail never mutates pathname/query params or wipes `useSearchParams()`; unified Explore & local lightbox hosting in `LightboxNavProvider`; added `onNavigate` (`dismissWithoutBack`) so internal lightbox `<Link>` clicks never race `window.history.back()`.
+  - `src/components/EditToggleModal.tsx`, `src/components/ChannelWorkspace.tsx`, `src/components/ConnectPopover.tsx`, `src/components/BridgeConnectPopover.tsx`, `src/components/ChannelHeader.tsx`, `src/components/BlockCard.tsx`, `src/components/ChannelTableView.tsx`, `src/components/ArenaHubWorkspace.tsx`, `src/components/GroupDetailWorkspace.tsx`: Fixed DangerZone confirmation reset and pointer styling, expanded mirror-removal cache invalidation (`channelRouteKey`, `/api/sync/status`, `/api/sync/quota`), guarded Connect popovers against trigger re-open races via `data-connect-trigger="true"`, ensured card hover overlays are `pointer-events-none` (controls `pointer-events-auto`), and standardized card popover z-index (`z-[25]`).
+  - `src/lib/pass28.test.ts`, `src/lib/pass32.test.ts`: Aligned existing assertions with `.arena-page-shell`, `max-[520px]:pb-[86px]`, and desktop-only Notifications in Avatar menu.
+
+### Exact Verification Outputs (Pass 37)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **252 pass, 0 fail** across 35 files in `9.55s` (all 246 prior tests + 6 new tests in `src/lib/pass37.test.ts`).
+- **ESLint (`npm run lint` / `eslint .`)**: Exit code `0` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: Clean compile verified below.
+- **Unresolved Items**: None.
+
+---
+
+## 23. Pass 38 Update — Borderless Are.na Canvas, Underlined Filter Rails & Profile Channel Strips
+
+### Files Created / Modified
+- **Created**:
+  - `src/components/ArenaFilterRail.tsx`: Reusable responsive Are.na filter rail rendering underlined muted headers with a `1px` vertical left hairline (`border-l border-arena-border pl-2.5`) and `5px` active dot (`bg-arena-fg`) on desktop (`min-[521px]`), and flat borderless `bg-arena-surface` (`h-[36px] px-3.5`) pills with a `14px` `CheckCircle2` active indicator on mobile (`max-[520px]`), supporting `responsive`, `desktop`, and `mobile` variants plus optional link items and tabular counts.
+  - `src/lib/pass38.test.ts`: 5 `node:test` regression suites verifying CSS primitive separation (`.arena-block-cell`, `.arena-block-stage`, `.arena-block-frame`), borderless media/link/attachment rendering and caption simplification across `BlockCard`, `HomeWorkspace`, and `OfflineVaultWorkspace`, `ArenaFilterRail` desktop/mobile markup, chrome divider removal, and Profile single-row horizontal channel strips.
+- **Modified**:
+  - `src/app/globals.css`: Removed unconditional `border` and `background-color` from `.arena-block-cell` (preserving `aspect-ratio: 1 / 1; content-visibility: auto; contain-intrinsic-size: auto 280px;`) and added borderless `.arena-block-stage` and `1px`-bordered `.arena-block-frame` primitives.
+  - `src/components/BlockCard.tsx`, `src/components/HomeWorkspace.tsx`, `src/components/OfflineVaultWorkspace.tsx`: Applied `.arena-block-frame` strictly to `Channel`, `Text`, and thumbnail-less `Link`/`Attachment` blocks and `.arena-block-stage` to `Image`, `Media`, and thumbnail-bearing `Link`/`Attachment` blocks; stripped `bg-arena-surface` image mats, `border-t` link footer bars, full-tile media scrims, and 40px play circles in favor of edge-clean `object-contain` media with compact bottom-right dark type chips (`ExternalLink`, `PDF`/extension, `Play`) and centered muted captions (plus a quiet secondary centered line strictly for `archived_local_only` or `conflict` states). Removed inner borders on Offline Vault channel preview thumbnails.
+  - `src/components/HomeWorkspace.tsx`, `src/components/DiscoveryFeedPanel.tsx`, `src/components/ChannelHeader.tsx`, `src/components/OfflineVaultWorkspace.tsx`, `src/components/ProfileWorkspace.tsx`: Removed Home animated breadcrumb underlines and full-bleed `h-px` divider, Discovery `border-l-2` and mobile `border-t` divider, ChannelHeader `border-b` divider and boxed `View`/`Sort` controls, OfflineVault `rounded-xl` tab box, boxed search input, and `h-px` divider, and Profile `border-b` divider and 4 boxed filter controls—replacing all workspace filters with underlined `ArenaFilterRail` columns (including Profile's `Info`, `View`, `Order`, `Visibility`, and `Origin` columns).
+  - `src/components/ProfileWorkspace.tsx`: Converted Profile Channels from a 3-column boxed grid to Are.na's full-width vertical stack (`flex flex-col gap-6`) of `1px` visibility-bordered single-row horizontal strips (`min-[769px]:grid-cols-4`: centered metadata in left 1/4 with `formatRelativeTime` + 3-block `.slice(0, 3)` borderless media / `1px`-bordered text / pure-canvas empty slots in right 3/4, with zero `·` placeholder dots) and aligned the loading skeleton to match.
+
+### Exact Verification Outputs (Pass 38)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **257 pass, 0 fail** across 36 files in `9.05s` (all 252 prior tests + 5 new tests in `src/lib/pass38.test.ts`).
+- **ESLint (`lint_applet` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
+- **Unresolved Items**: None.
+
+---
+
+## 24. Pass 39 Update — Ultra-Refined Whisper-Subtle 3D iOS Liquid Glass
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/pass39.test.ts`: 5 `node:test` regression suites verifying semantic modal/hover/danger/radius tokens, recalibrated 4-theme whisper-subtle 3D glass tokens (`light`, `dark`, `dawn`, `dusk`), flush `.arena-liquid-glass-bar` (zero sheen, zero top rim, `contain: style`), floating `.arena-liquid-glass-pill` with `@media (prefers-reduced-transparency: reduce)` solid degradation, `LiquidGlassSurface` `pill` mapping and passive purity, `EditToggleModal` softened dividers and transparent sticky footer, `BlockLightbox` modal glass rail + pure-canvas media stage split, `TopBar` subtle mobile popovers above the pill dock, and strict Canvas vs Chrome glass separation.
+- **Modified**:
+  - `src/app/globals.css`: Recalibrated `--arena-glass-*` and `--arena-scrim` across all 4 themes (`light`, `dark`, `dawn`, `dusk`) with translucent fills (`0.52–0.80`), hairline borders (`0.07–0.09`), calibrated `0.5px` top/bottom specular catchlights, `1px 2px` subtle inner bevels, ~40% lighter ambient shadows, lower diagonal sheen peak opacities (`0.14` light/dawn, `0.035` dark/dusk), and smooth single-pass blur/saturation filters (`20px / 22px / 24px`, zero `brightness()`); removed diagonal sheen and top rim from flush `.arena-liquid-glass-bar` (preserving `isolation: isolate; contain: style;`); added `.arena-liquid-glass-pill` (`--arena-glass-pill-bg`, `--arena-glass-bar-filter`, `--arena-glass-pill-shadow`, `isolation: isolate; contain: style;`) and registered `.arena-liquid-glass-pill` inside `@media (prefers-reduced-transparency: reduce)`.
+  - `src/components/LiquidGlassSurface.tsx`: Mapped `pill: "arena-liquid-glass-pill"` and included `"arena-liquid-glass-pill"` in `hasExplicitGlassClass`.
+  - `src/components/EditToggleModal.tsx`: Softened internal header, section, danger-zone, and footer dividers to `border-[var(--arena-glass-border)]` and switched the sticky footer background from `bg-[var(--arena-surface)]/55` to `bg-transparent`.
+  - `src/components/BlockLightbox.tsx`: Removed solid `bg-arena-bg` occlusion from the modal outer wrapper, mobile modal nav strip, and modal metadata `<aside>` rail (`bg-transparent` in modal mode) while keeping solid `bg-arena-bg` on the media stage and standalone `mode === "page"` view.
+  - `src/lib/pass27.test.ts` & `src/lib/pass33.test.ts`: Aligned prior single-pass filter assertions to the Pass 39 calibrated `blur(20px / 22px / 24px) saturate(...)` values while preserving zero `brightness()` and containment checks.
+
+### Exact Verification Outputs (Pass 39)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **262 pass, 0 fail** across 37 files in `8.93s` (all 257 prior tests + 5 new tests in `src/lib/pass39.test.ts`).
+- **ESLint (`lint_applet` / `npm run lint`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
+- **Unresolved Items**: None.
+
+---
+
+## 25. Pass 40 Update — Section-Switched Settings Hub & Global Zero-Pagination Lockdown
+
+### Files Created / Modified / Deleted
+- **Created**:
+  - `src/lib/pass40.test.ts`: 4 `node:test` regression suites verifying `SettingsNavIconName` icon mappings across all 7 sections and `settingsPanelVariants` export, single-panel section-switched `SettingsWorkspace` rendering (zero `IntersectionObserver` / `scrollIntoView`, `?section=`/`?tab=`/`#hash` + `hashchange`/`popstate`/`replaceState` sync, leading `16px` Lucide icons + right chevrons, and mobile `<= 900px` `list` → `detail` flow), `InfiniteScrollSentinel` + `useInfiniteScrollBatch` migration across `FollowingWorkspace`, `GroupsWorkspace`, `GroupDetailWorkspace`, and `ArenaHubWorkspace`, and complete removal of `PaginationBar` across `src/components/`.
+- **Modified**:
+  - `src/components/settings/settings-types.ts`: Added `SettingsNavIconName` (`User`, `Palette`, `Link2`, `RefreshCw`, `HardDrive`, `Compass`, `SlidersHorizontal`) and `icon` property to `SettingsNavItem` across all 4 `SETTINGS_NAV_GROUPS` and 7 `SETTINGS_SECTION_IDS`.
+  - `src/lib/motion.ts`: Exported `settingsPanelVariants` (`hidden: { opacity: 0, y: 4 }`, `visible: { opacity: 1, y: 0, transition: { duration: 0.14, ease: [0.16, 1, 0.3, 1] } }`, `exit: { opacity: 0, y: -2, transition: { duration: 0.1 } }`).
+  - `src/components/SettingsWorkspace.tsx`: Replaced stacked 7-section scroll column and `IntersectionObserver` scroll-spy with single-panel `switch (activeSection)` rendering inside `<AnimatePresence mode="wait" initial={false}>` and `<motion.section key={activeSection} id={activeSection} role="tabpanel" variants={settingsPanelVariants} ...>`; added synchronous initial resolution from `?section=`, `?tab=profile|appearance`, and `window.location.hash` plus `hashchange`/`popstate` listeners and `window.history.replaceState(null, "", \`/settings#${id}\`)` sync; upgraded desktop rail to `[16px icon] [label] ... [16px chevron]` with `gray2` active highlight and hairline dividers; implemented mobile (`<= 900px`) `list` → `detail` navigation with a compact `← Settings / {activeItem.label}` back bar.
+  - `src/components/FollowingWorkspace.tsx`, `src/components/GroupsWorkspace.tsx`, `src/components/GroupDetailWorkspace.tsx`, `src/components/ArenaHubWorkspace.tsx`: Migrated all 4 remaining paginated workspaces off `<PaginationBar>` onto `useInfiniteScrollBatch` + `<InfiniteScrollSentinel>` with deduplicated remote page chaining and `AbortController` cleanup.
+  - `src/lib/pass31.test.ts`: Updated Settings Hub regression assertions (`lines 50–70`) to verify single-panel section switching across all 7 `SETTINGS_SECTION_IDS` with zero `IntersectionObserver`.
+- **Deleted**:
+  - `src/components/PaginationBar.tsx`: Retired globally after confirming zero remaining imports across `src/`.
+  - `public/assets/aistudio/pass_40_section_switched_settings_and_global_infinite_scroll_8e811566.md`: Cleaned up prompt attachment to preserve Pass 29's zero-leaked-prompt invariant.
+
+### Exact Verification Outputs (Pass 40)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **266 pass, 0 fail** across 38 files in `8.94s` (all 262 prior tests + 4 new tests in `src/lib/pass40.test.ts`).
+- **ESLint (`lint_applet` / `npm run lint` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
+- **Unresolved Items**: None.
+
+---
+
+## 26. Pass 41 Update — Pull-Only GHCR Docker Setup & Hardened Auto-Publish Pipeline
+
+### Files Created / Modified / Deleted
+- **Created**:
+  - `docker/docker-compose.build.yml`: Opt-in local Docker build Compose override (`context: D:/Jellyserve/loc.al/src`, `dockerfile: docker/Dockerfile`, `NODE_BUILD_HEAP_MB`, `image: "${LOC_AL_IMAGE:-loc.al:latest}"`), 100% pure ASCII with zero BOM.
+- **Modified**:
+  - `docker/docker-compose.snippet.yml`: Removed the inline `build:` block under `services.loc-al`, switched `image:` default to `"${LOC_AL_IMAGE:-ghcr.io/geneyuus/loc.al:latest}"`, updated header comments to document pull-only GHCR default and `docker/docker-compose.build.yml` opt-in override, and preserved all 3 `dev.quenary.tugtainer.protected: "true"` labels and forward-slash Windows bind mounts.
+  - `docker/.env.example` & `.env.example`: Replaced the non-ASCII em-dash on `docker/.env.example:1` with ASCII `-` and set `LOC_AL_IMAGE` default to `ghcr.io/geneyuus/loc.al:latest`.
+  - `docker/install-jellyserve.ps1`: Switched to pull-only GHCR default (no local git clone or Dockerfile required unless `-BuildLocal` is passed), kept `-PullImage` as a backward-compatible no-op, injected pull-only `loc-al` service, added warning if an existing `docker-compose.yml` contains legacy `build:` or `loc.al:latest` (or `.env` pins `loc.al:latest`), ran `docker compose pull loc-al` (with GHCR visibility/`docker login ghcr.io` tip on failure) + `up -d --no-build`, and layered `docker\docker-compose.build.yml` under `-BuildLocal`.
+  - `docker/update-jellyserve.ps1`: Switched to pull-only GHCR default (no local `.git` required unless `-BuildLocal` is passed), kept `-PullImage` as a backward-compatible no-op, validated Compose, warned if `.env` pins `LOC_AL_IMAGE=loc.al:latest`, executed `docker compose -f $ComposePath up -d --pull always --no-build --force-recreate --no-deps loc-al`, printed deployed image tag and OCI revision (`$info.Config.Labels.'org.opencontainers.image.revision'`) via PowerShell 5.1-safe `($raw -join "`n") | ConvertFrom-Json`, and gated local git pull + `docker-compose.build.yml` rebuild behind `-BuildLocal`.
+  - `.github/workflows/docker-publish.yml`: Added `pull_request: branches: [main]` dry-run trigger, branch-safe `concurrency.cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}`, pre-build `verify` job (`actions/setup-node@v6`, Node 22, `npm ci`, `node --test src/lib/docker-ci.test.ts`) wired via `needs: verify`, preserved Docker Hub logout -> Buildx (`mirror.gcr.io`) -> conditional GHCR login ordering, set `type=sha,prefix=sha-,format=short` and `org.opencontainers.image.source` metadata label, configured `push: ${{ github.event_name != 'pull_request' }}`, `provenance: false`, `sbom: false`, scoped GHA cache (`scope=loc-al-amd64`), and added post-push `docker buildx imagetools inspect` verification on `sha-${GITHUB_SHA::7}` and `:latest`.
+  - `docker/Dockerfile`: Added `LABEL org.opencontainers.image.source="https://github.com/GeneYuus/loc.al"` to the `runner` stage.
+  - `.dockerignore`: Appended `HANDOFF.md`, `DEPLOY_JELLYSERVE.md`, `tsconfig.tsbuildinfo`, `bun.lock`, and `.github`.
+  - `DEPLOY_JELLYSERVE.md`: Promoted zero-build GHCR pull to Option 1 (default) and `-BuildLocal` local build to Option 2.
+  - `src/lib/docker-ci.test.ts` & `src/lib/pass22.test.ts`: Added `docker/docker-compose.build.yml` and `docker/.env.example` to pure-ASCII / zero-BOM checks, added full Pass 41 regression suite locking down pull-only defaults, `-BuildLocal` gating, OCI labels, `.dockerignore`, and hardened workflow directives, and updated Pass 22 assertions to check `D:/Jellyserve/loc.al/src` in `docker/docker-compose.build.yml` and `ghcr.io/geneyuus/loc.al:latest` in `docker/docker-compose.snippet.yml`.
+- **Deleted**:
+  - `public/assets/aistudio/pass_41_pull_only_ghcr_docker_and_ci_pipeline_3cea3d98.md`: Cleaned up prompt attachment to preserve Pass 29's zero-leaked-prompt invariant.
+
+### Exact Verification Outputs (Pass 41)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Node CI Smoke (`node --test src/lib/docker-ci.test.ts`)**: Exit code `0` (5/5 pass).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **267 pass, 0 fail** across 38 files in `8.89s` (all 266 prior tests + new Pass 41 suite in `src/lib/docker-ci.test.ts`).
+- **ESLint (`lint_applet` / `npm run lint`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
+- **Unresolved Items**: None.
+
+
 

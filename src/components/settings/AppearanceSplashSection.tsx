@@ -218,12 +218,23 @@ export function AppearanceSplashSection() {
       setTheme(patch.theme);
     }
 
+    if (patch.gridDensity) {
+      applyAuthSnapshot({
+        preferences: {
+          ...preferences,
+          gridDensity: patch.gridDensity,
+        },
+      });
+    }
+
     if (!authenticated) {
-      setPrefNotice(
-        patch.theme
-          ? `Applied ${patch.theme} theme in this browser.`
-          : "Sign in to save layout preferences to your account."
-      );
+      if (patch.theme) {
+        setPrefNotice(`Applied ${patch.theme} theme in this browser.`);
+      } else if (patch.gridDensity) {
+        setPrefNotice(`Applied ${patch.gridDensity} spacing in this browser.`);
+      } else {
+        setPrefNotice("Sign in to save layout preferences to your account.");
+      }
       return;
     }
 
@@ -359,12 +370,13 @@ export function AppearanceSplashSection() {
         </div>
 
         <div className="space-y-2">
-          <span className="arena-settings-label">Grid Density</span>
-          <div className="grid grid-cols-2 gap-2">
+          <span className="arena-settings-label">Visual Spacing &amp; Density</span>
+          <div className="grid grid-cols-3 gap-2">
             {(
               [
-                { id: "comfortable", label: "Comfortable" },
                 { id: "compact", label: "Compact" },
+                { id: "comfortable", label: "Comfortable" },
+                { id: "spacious", label: "Spacious" },
               ] as const
             ).map((opt) => {
               const active = preferences.gridDensity === opt.id;
@@ -380,7 +392,7 @@ export function AppearanceSplashSection() {
                     })
                   }
                   className={cn(
-                    "inline-flex h-[40px] cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border px-3 text-xs font-medium transition-colors disabled:opacity-50",
+                    "inline-flex h-[40px] cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border px-2.5 text-xs font-medium transition-colors disabled:opacity-50",
                     active
                       ? "border-arena-fg bg-arena-fg text-arena-bg"
                       : "border-arena-border bg-arena-bg text-arena-fg-secondary hover:border-arena-border-strong hover:text-arena-fg"

@@ -37,7 +37,7 @@ export type UserThemePreference =
   | "twilight"
   | "system";
 export type DefaultChannelViewPreference = "grid" | "table";
-export type GridDensityPreference = "compact" | "comfortable";
+export type GridDensityPreference = "compact" | "comfortable" | "spacious";
 export type ArenaAuthMethod = "pat" | "oauth2";
 export type ArenaTokenScope = "read" | "write";
 export type ArenaUserTier = "free" | "premium" | "supporter";

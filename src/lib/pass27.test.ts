@@ -183,24 +183,24 @@ describe("Pass 27: Native Lagless iOS Liquid Frosted Glass Engine", () => {
     const duskBlock = extractCssBlock(css, '[data-theme="dusk"]');
 
     assert.match(lightBlock, /--arena-blend:\s*multiply;/);
-    assert.match(lightBlock, /--arena-glass-bar-filter:\s*blur\(14px\)\s+saturate\(140%\);/);
-    assert.match(lightBlock, /--arena-glass-popover-filter:\s*blur\(16px\)\s+saturate\(145%\);/);
-    assert.match(lightBlock, /--arena-glass-modal-filter:\s*blur\(18px\)\s+saturate\(150%\);/);
+    assert.match(lightBlock, /--arena-glass-bar-filter:\s*blur\(20px\)\s+saturate\(160%\);/);
+    assert.match(lightBlock, /--arena-glass-popover-filter:\s*blur\(22px\)\s+saturate\(165%\);/);
+    assert.match(lightBlock, /--arena-glass-modal-filter:\s*blur\(24px\)\s+saturate\(170%\);/);
 
     assert.match(dawnBlock, /--arena-blend:\s*multiply;/);
-    assert.match(dawnBlock, /--arena-glass-bar-filter:\s*blur\(14px\)\s+saturate\(140%\);/);
-    assert.match(dawnBlock, /--arena-glass-popover-filter:\s*blur\(16px\)\s+saturate\(145%\);/);
-    assert.match(dawnBlock, /--arena-glass-modal-filter:\s*blur\(18px\)\s+saturate\(150%\);/);
+    assert.match(dawnBlock, /--arena-glass-bar-filter:\s*blur\(20px\)\s+saturate\(155%\);/);
+    assert.match(dawnBlock, /--arena-glass-popover-filter:\s*blur\(22px\)\s+saturate\(160%\);/);
+    assert.match(dawnBlock, /--arena-glass-modal-filter:\s*blur\(24px\)\s+saturate\(165%\);/);
 
     assert.match(darkBlock, /--arena-blend:\s*screen;/);
-    assert.match(darkBlock, /--arena-glass-bar-filter:\s*blur\(14px\)\s+saturate\(135%\);/);
-    assert.match(darkBlock, /--arena-glass-popover-filter:\s*blur\(16px\)\s+saturate\(145%\);/);
-    assert.match(darkBlock, /--arena-glass-modal-filter:\s*blur\(18px\)\s+saturate\(145%\);/);
+    assert.match(darkBlock, /--arena-glass-bar-filter:\s*blur\(20px\)\s+saturate\(150%\);/);
+    assert.match(darkBlock, /--arena-glass-popover-filter:\s*blur\(22px\)\s+saturate\(155%\);/);
+    assert.match(darkBlock, /--arena-glass-modal-filter:\s*blur\(24px\)\s+saturate\(160%\);/);
 
     assert.match(duskBlock, /--arena-blend:\s*screen;/);
-    assert.match(duskBlock, /--arena-glass-bar-filter:\s*blur\(14px\)\s+saturate\(135%\);/);
-    assert.match(duskBlock, /--arena-glass-popover-filter:\s*blur\(16px\)\s+saturate\(145%\);/);
-    assert.match(duskBlock, /--arena-glass-modal-filter:\s*blur\(18px\)\s+saturate\(145%\);/);
+    assert.match(duskBlock, /--arena-glass-bar-filter:\s*blur\(20px\)\s+saturate\(155%\);/);
+    assert.match(duskBlock, /--arena-glass-popover-filter:\s*blur\(22px\)\s+saturate\(160%\);/);
+    assert.match(duskBlock, /--arena-glass-modal-filter:\s*blur\(24px\)\s+saturate\(165%\);/);
 
     // Pure-CSS passive optical FX (Pass 33 retired pointer-chasing reactive sheen)
     assert.doesNotMatch(css, /\.arena-glass-sheen-reactive/);

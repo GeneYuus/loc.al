@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
@@ -20,12 +20,15 @@ import {
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { BridgeConnectPopover } from "@/components/BridgeConnectPopover";
+import {
+  InfiniteScrollSentinel,
+  useInfiniteScrollBatch,
+} from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { MarkdownProse } from "@/components/MarkdownProse";
-import { PaginationBar } from "@/components/PaginationBar";
 import { formatRelativeTime } from "@/components/settings/settings-types";
 import { isSafeHttpUrl } from "@/lib/media-url";
-import { buildUrlWithParams, parsePageParam } from "@/lib/pagination";
+import { buildUrlWithParams } from "@/lib/pagination";
 import { safeReadJson } from "@/lib/route-cache";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
@@ -309,6 +312,7 @@ function RemoteBlockTile({
         >
           <button
             type="button"
+            data-connect-trigger="true"
             onClick={(e) => {
               e.stopPropagation();
               setConnectOpen((prev) => !prev);
@@ -333,7 +337,7 @@ function RemoteBlockTile({
       </div>
 
       {connectOpen && (
-        <div className="absolute top-11 left-2.5 z-50">
+        <div className="absolute top-11 left-2.5 z-[25]">
           <BridgeConnectPopover
             arenaBlockId={block.arenaBlockId}
             blockTitle={displayTitle}
@@ -360,6 +364,26 @@ function RemoteBlockTile({
   );
 }
 
+const BRIDGE_PAGE_SIZE = 24;
+
+function appendUniqueByKey<T>(
+  prev: T[],
+  incoming: T[],
+  getKey: (item: T) => string | number
+): T[] {
+  if (incoming.length === 0) return prev;
+  const seen = new Set(prev.map(getKey));
+  const additions: T[] = [];
+  for (const item of incoming) {
+    const key = getKey(item);
+    if (!seen.has(key)) {
+      seen.add(key);
+      additions.push(item);
+    }
+  }
+  return additions.length > 0 ? [...prev, ...additions] : prev;
+}
+
 export function ArenaHubWorkspace() {
   const router = useRouter();
   const pathname = usePathname();
@@ -372,7 +396,6 @@ export function ArenaHubWorkspace() {
   } = useAuth();
 
   const urlQuery = searchParams.get("q")?.trim() ?? "";
-  const urlPage = parsePageParam(searchParams.get("page"));
 
   // Preserve client-only hash redirect if someone opens /bridge#discovery-cache
   useEffect(() => {
@@ -400,6 +423,9 @@ export function ArenaHubWorkspace() {
   const [inspectResult, setInspectResult] =
     useState<BridgeInspectResponse | null>(null);
   const [inspectLoadedKey, setInspectLoadedKey] = useState<string | null>(null);
+  const [inspectLoadedPage, setInspectLoadedPage] = useState(1);
+  const [inspectHasMoreRemote, setInspectHasMoreRemote] = useState(false);
+  const [inspectLoadingMore, setInspectLoadingMore] = useState(false);
   const [inspectError, setInspectError] = useState<string | null>(null);
   const [refreshingInspect, setRefreshingInspect] = useState(false);
   const [writeEnabled, setWriteEnabled] = useState(
@@ -427,9 +453,17 @@ export function ArenaHubWorkspace() {
   const [pushingBlock, setPushingBlock] = useState(false);
   const [pushError, setPushError] = useState<string | null>(null);
 
-  const inspectRequestKey = urlQuery ? `${urlQuery}|${urlPage}` : "";
+  const inspectRequestKey = urlQuery;
   const inspectLoading =
     Boolean(urlQuery) && inspectLoadedKey !== inspectRequestKey;
+
+  const activeInspectQueryRef = useRef(inspectRequestKey);
+  const inspectLoadingMoreRef = useRef(false);
+  const inspectMoreControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    activeInspectQueryRef.current = inspectRequestKey;
+  }, [inspectRequestKey]);
 
   const fetchJobs = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -540,17 +574,22 @@ export function ArenaHubWorkspace() {
     };
   }, [hasRunningJobs, fetchJobs]);
 
-  // URL-synced Inspect
+  // URL-synced Inspect (Page 1, followed by continuous infinite scroll)
   useEffect(() => {
     if (!urlQuery) {
       return;
     }
     let cancelled = false;
-    const currentKey = `${urlQuery}|${urlPage}`;
+    const controller = new AbortController();
+    inspectMoreControllerRef.current?.abort();
+    inspectMoreControllerRef.current = null;
+    inspectLoadingMoreRef.current = false;
+
+    const currentKey = urlQuery;
 
     fetch(
-      `/api/bridge/inspect?q=${encodeURIComponent(urlQuery)}&page=${urlPage}&per=24`,
-      { cache: "no-store" }
+      `/api/bridge/inspect?q=${encodeURIComponent(urlQuery)}&page=1&per=${BRIDGE_PAGE_SIZE}`,
+      { cache: "no-store", signal: controller.signal }
     )
       .then(async (res) => {
         const data = await safeReadJson<
@@ -560,40 +599,50 @@ export function ArenaHubWorkspace() {
         if (typeof data?.writeEnabled === "boolean") {
           setWriteEnabled(data.writeEnabled);
         }
-        if (!res.ok || !data.kind) {
-          setInspectError(data.error ?? "Unable to inspect Are.na target.");
+        if (!res.ok || !data?.kind) {
+          setInspectError(data?.error ?? "Unable to inspect Are.na target.");
           setInspectResult(null);
+          setInspectHasMoreRemote(false);
           return;
         }
         setInspectError(null);
         setSyncChannelError(null);
-        setInspectResult(data as BridgeInspectResponse);
+        const result = data as BridgeInspectResponse;
+        setInspectResult(result);
+        setInspectLoadedPage(1);
+        const pageCount = result.channels.length + result.blocks.length;
+        setInspectHasMoreRemote(
+          Boolean(result.meta?.hasMorePages) && pageCount > 0
+        );
       })
       .catch(() => {
-        if (!cancelled) {
+        if (!cancelled && !controller.signal.aborted) {
           setInspectError("Network error contacting /api/bridge/inspect.");
           setInspectResult(null);
+          setInspectHasMoreRemote(false);
         }
       })
       .finally(() => {
         if (!cancelled) {
+          setInspectLoadingMore(false);
           setInspectLoadedKey(currentKey);
         }
       });
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [urlQuery, urlPage]);
+  }, [urlQuery]);
 
   const submitInspectQuery = useCallback(
-    (queryStr: string, targetPage = 1) => {
+    (queryStr: string) => {
       const trimmed = queryStr.trim();
       if (!trimmed) return;
       const nextUrl = buildUrlWithParams(pathname, searchParams, {
         tab: null,
         q: trimmed,
-        page: targetPage > 1 ? targetPage : null,
+        page: null,
       });
       router.push(nextUrl, { scroll: false });
     },
@@ -602,16 +651,20 @@ export function ArenaHubWorkspace() {
 
   const handleInspectSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    submitInspectQuery(inputQuery, 1);
+    submitInspectQuery(inputQuery);
   };
 
   const handleRefreshInspectFromArena = async () => {
     if (!urlQuery || refreshingInspect) return;
+    inspectMoreControllerRef.current?.abort();
+    inspectMoreControllerRef.current = null;
+    inspectLoadingMoreRef.current = false;
+    setInspectLoadingMore(false);
     setRefreshingInspect(true);
     setInspectError(null);
     try {
       const res = await fetch(
-        `/api/bridge/inspect?q=${encodeURIComponent(urlQuery)}&page=${urlPage}&per=24&refresh=1`,
+        `/api/bridge/inspect?q=${encodeURIComponent(urlQuery)}&page=1&per=${BRIDGE_PAGE_SIZE}&refresh=1`,
         { cache: "no-store" }
       );
       const data = await safeReadJson<
@@ -620,11 +673,17 @@ export function ArenaHubWorkspace() {
       if (typeof data?.writeEnabled === "boolean") {
         setWriteEnabled(data.writeEnabled);
       }
-      if (!res.ok || !data.kind) {
-        setInspectError(data.error ?? "Unable to refresh from Are.na.");
+      if (!res.ok || !data?.kind) {
+        setInspectError(data?.error ?? "Unable to refresh from Are.na.");
         return;
       }
-      setInspectResult(data as BridgeInspectResponse);
+      const result = data as BridgeInspectResponse;
+      setInspectResult(result);
+      setInspectLoadedPage(1);
+      const pageCount = result.channels.length + result.blocks.length;
+      setInspectHasMoreRemote(
+        Boolean(result.meta?.hasMorePages) && pageCount > 0
+      );
     } catch {
       setInspectError("Network error refreshing from Are.na.");
     } finally {
@@ -767,25 +826,123 @@ export function ArenaHubWorkspace() {
     [inspectResult]
   );
 
-  const totalRemotePages = useMemo(() => {
-    if (!inspectResult) return 1;
-    const meta = inspectResult.meta;
-    if (meta && meta.totalCount > 0 && meta.per > 0) {
-      return Math.max(
-        1,
-        Math.ceil(meta.totalCount / meta.per),
-        meta.hasMorePages ? urlPage + 1 : urlPage
+  const totalLoadedInspectItems =
+    (inspectResult?.channels.length ?? 0) + (inspectResult?.blocks.length ?? 0);
+  const inspectBatch = useInfiniteScrollBatch(
+    totalLoadedInspectItems,
+    BRIDGE_PAGE_SIZE,
+    inspectRequestKey,
+    !inspectLoading && Boolean(inspectResult)
+  );
+
+  const loadNextInspectPage = useCallback(async () => {
+    if (
+      !urlQuery ||
+      inspectLoading ||
+      refreshingInspect ||
+      inspectLoadingMoreRef.current ||
+      !inspectHasMoreRemote
+    ) {
+      return;
+    }
+    const querySnapshot = urlQuery;
+    const nextPage = inspectLoadedPage + 1;
+
+    inspectMoreControllerRef.current?.abort();
+    const controller = new AbortController();
+    inspectMoreControllerRef.current = controller;
+    inspectLoadingMoreRef.current = true;
+    setInspectLoadingMore(true);
+
+    try {
+      const res = await fetch(
+        `/api/bridge/inspect?q=${encodeURIComponent(urlQuery)}&page=${nextPage}&per=${BRIDGE_PAGE_SIZE}`,
+        { cache: "no-store", signal: controller.signal }
       );
+      const data = await safeReadJson<
+        BridgeInspectResponse & { error?: string }
+      >(res);
+      if (
+        controller.signal.aborted ||
+        activeInspectQueryRef.current !== querySnapshot
+      ) {
+        return;
+      }
+      if (!res.ok || !data?.kind) {
+        setInspectHasMoreRemote(false);
+        return;
+      }
+
+      const incomingChannels = data.channels ?? [];
+      const incomingBlocks = data.blocks ?? [];
+      const incomingCount = incomingChannels.length + incomingBlocks.length;
+
+      setInspectResult((prev) => {
+        if (!prev) return data as BridgeInspectResponse;
+        return {
+          ...prev,
+          meta: data.meta ?? prev.meta,
+          channels: appendUniqueByKey(
+            prev.channels,
+            incomingChannels,
+            (ch) => ch.arenaChannelId
+          ),
+          blocks: appendUniqueByKey(
+            prev.blocks,
+            incomingBlocks,
+            (b) => b.arenaBlockId
+          ),
+        };
+      });
+      setInspectLoadedPage(nextPage);
+      setInspectHasMoreRemote(
+        Boolean(data.meta?.hasMorePages) && incomingCount > 0
+      );
+      if (incomingCount > 0) {
+        inspectBatch.loadMore();
+      }
+    } catch {
+      if (!controller.signal.aborted) {
+        setInspectHasMoreRemote(false);
+      }
+    } finally {
+      if (activeInspectQueryRef.current === querySnapshot) {
+        inspectLoadingMoreRef.current = false;
+        setInspectLoadingMore(false);
+      }
     }
-    if (meta?.hasMorePages) {
-      return urlPage + 1;
+  }, [
+    inspectBatch,
+    inspectHasMoreRemote,
+    inspectLoadedPage,
+    inspectLoading,
+    refreshingInspect,
+    urlQuery,
+  ]);
+
+  const handleLoadMoreInspect = useCallback(() => {
+    if (inspectBatch.hasMore) {
+      inspectBatch.loadMore();
+      return;
     }
-    return Math.max(1, urlPage);
-  }, [inspectResult, urlPage]);
+    if (inspectHasMoreRemote && !inspectLoadingMoreRef.current) {
+      void loadNextInspectPage();
+    }
+  }, [inspectBatch, inspectHasMoreRemote, loadNextInspectPage]);
+
+  const visibleInspectChannels = inspectResult
+    ? inspectResult.channels.slice(0, inspectBatch.visibleCount)
+    : [];
+  const visibleInspectBlocks = inspectResult
+    ? inspectResult.blocks.slice(
+        0,
+        Math.max(0, inspectBatch.visibleCount - inspectResult.channels.length)
+      )
+    : [];
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <main className="mx-auto max-w-[1440px] px-[65px] py-[35px] max-[900px]:px-6 max-[520px]:p-[15px] max-[520px]:pb-[max(5.5rem,calc(4.25rem+env(safe-area-inset-bottom)))]">
+      <main className="arena-page-shell max-[520px]:pb-[86px]">
         {/* Compact Browse & Mirror Header */}
         <header className="flex flex-col justify-between gap-4 border-b border-arena-border pb-5 md:flex-row md:items-end">
           <div className="min-w-0 space-y-1.5">
@@ -1228,13 +1385,13 @@ export function ArenaHubWorkspace() {
             )}
 
           {/* Remote Channels List (for @user or search) */}
-          {inspectResult && inspectResult.channels.length > 0 && (
+          {inspectResult && visibleInspectChannels.length > 0 && (
             <section className="space-y-3">
               <h2 className="text-xs font-medium text-arena-fg-muted">
                 Channels ({inspectResult.channels.length})
               </h2>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {inspectResult.channels.map((ch) => (
+                {visibleInspectChannels.map((ch) => (
                   <div
                     key={ch.arenaChannelId}
                     className="flex flex-col justify-between gap-3 border border-arena-border p-4 transition-colors hover:border-arena-border-strong"
@@ -1242,7 +1399,7 @@ export function ArenaHubWorkspace() {
                     <div className="space-y-1">
                       <button
                         type="button"
-                        onClick={() => submitInspectQuery(ch.slug, 1)}
+                        onClick={() => submitInspectQuery(ch.slug)}
                         className={cn(
                           "flex w-full cursor-pointer items-center gap-1.5 text-left text-sm font-medium hover:underline",
                           VISIBILITY_TEXT[ch.visibility]
@@ -1262,7 +1419,7 @@ export function ArenaHubWorkspace() {
                     <div className="flex items-center justify-between gap-2 pt-1 text-xs">
                       <button
                         type="button"
-                        onClick={() => submitInspectQuery(ch.slug, 1)}
+                        onClick={() => submitInspectQuery(ch.slug)}
                         className="cursor-pointer text-arena-fg-secondary hover:text-arena-fg hover:underline"
                       >
                         Inspect
@@ -1283,10 +1440,10 @@ export function ArenaHubWorkspace() {
           )}
 
           {/* Remote Blocks Grid */}
-          {inspectResult && inspectResult.blocks.length > 0 && (
+          {inspectResult && visibleInspectBlocks.length > 0 && (
             <section className="space-y-5">
               <div className="arena-grid">
-                {inspectResult.blocks.map((block) => (
+                {visibleInspectBlocks.map((block) => (
                   <RemoteBlockTile
                     key={block.arenaBlockId}
                     block={block}
@@ -1295,23 +1452,24 @@ export function ArenaHubWorkspace() {
                   />
                 ))}
               </div>
-
-              <PaginationBar
-                page={urlPage}
-                totalPages={totalRemotePages}
-                itemLabel="blocks"
-                onPageChange={(nextPage) =>
-                  submitInspectQuery(urlQuery, nextPage)
-                }
-                getPageHref={(p) =>
-                  buildUrlWithParams(pathname, searchParams, {
-                    tab: null,
-                    q: urlQuery,
-                    page: p > 1 ? p : null,
-                  })
-                }
-              />
             </section>
+          )}
+
+          {inspectResult &&
+            (inspectBatch.hasMore || inspectHasMoreRemote) && (
+              <InfiniteScrollSentinel
+                onIntersect={handleLoadMoreInspect}
+                disabled={
+                  inspectLoading || refreshingInspect || inspectLoadingMore
+                }
+                triggerKey={`${inspectBatch.visibleCount}|${totalLoadedInspectItems}|${inspectLoadedPage}`}
+              />
+            )}
+
+          {inspectLoadingMore && (
+            <p className="py-4 text-center text-xs text-arena-fg-muted">
+              Loading more…
+            </p>
           )}
 
           {/* Quiet Empty Prompt when no search yet */}
@@ -1331,7 +1489,7 @@ export function ArenaHubWorkspace() {
                   <button
                     key={sample}
                     type="button"
-                    onClick={() => submitInspectQuery(sample, 1)}
+                    onClick={() => submitInspectQuery(sample)}
                     className="arena-mono-axis cursor-pointer text-arena-fg-secondary underline underline-offset-4 hover:text-arena-fg"
                   >
                     {sample}

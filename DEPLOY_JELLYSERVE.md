@@ -8,7 +8,7 @@ This guide deploys **loc.al** alongside your existing Jellyserve stack (`D:\Jell
 
 | Service | Host Port -> Container Port | Persistent Bind Mounts / Notes |
 | :--- | :--- | :--- |
-| **`loc-al` (NEW)** | **`0.0.0.0:3080->3080/tcp`** | `D:/Jellyserve/loc.al/media:/data/media` (build context `D:/Jellyserve/loc.al/src`, `4G` memory limit, Tugtainer-protected) |
+| **`loc-al` (NEW)** | **`0.0.0.0:3080->3080/tcp`** | `D:/Jellyserve/loc.al/media:/data/media` (`ghcr.io/geneyuus/loc.al:latest` pull-only default, `4G` memory limit, Tugtainer-protected) |
 | **`loc-al-db` (NEW)** | Internal `5432/tcp` only | `D:/Jellyserve/loc.al/postgres:/var/lib/postgresql/data` (`postgres:17-alpine`, DB `loc_al`, user `loc_al`, Tugtainer-protected) |
 | **`loc-al-redis` (NEW)** | Internal `6379/tcp` only | `D:/Jellyserve/loc.al/redis:/data` (`redis:7-alpine --appendonly yes`, Tugtainer-protected) |
 | `tracearr` | `3210->3000/tcp` | Existing named volumes (`tracearr_*`) |
@@ -29,13 +29,12 @@ This guide deploys **loc.al** alongside your existing Jellyserve stack (`D:\Jell
 
 ---
 
-## First-Time Fresh Install (Recommended Automated Installer)
+## First-Time Fresh Install (Zero-Build GHCR Default)
 
-1. Clone this repository into `D:\Jellyserve\loc.al\src`:
+1. Download `docker/install-jellyserve.ps1` (or optionally clone the repo into `D:\Jellyserve\loc.al\src` if you also want local scripts/Web Clipper handy — a Git checkout is **not** required for pull-only GHCR installs):
    ```powershell
    git clone https://github.com/GeneYuus/loc.al.git "D:\Jellyserve\loc.al\src"
    ```
-   *(If `D:\Jellyserve\loc.al\src` is empty, `install-jellyserve.ps1` can also clone it automatically.)*
 2. Optionally pre-configure extra keys in `D:\Jellyserve\.env` (see `docker/.env.example`), such as `ARENA_ACCESS_TOKEN`, `ARENA_OAUTH_CLIENT_ID`, or `MINIFLUX_API_KEY`.
    *(If `LOC_AL_DB_PASSWORD`, `LOCAL_API_KEY`, or `SESSION_ENCRYPTION_KEY` are missing, `install-jellyserve.ps1` auto-generates strong random hex secrets in `D:\Jellyserve\.env` automatically without printing them to the console.)*
 3. Open **PowerShell as Administrator** (so the Windows Firewall rule `"loc.al 3080"` is added automatically) and run:
@@ -45,52 +44,54 @@ powershell -ExecutionPolicy Bypass -File "D:\Jellyserve\loc.al\src\docker\instal
 ```
 
 What the installer does automatically:
-- Creates `D:\Jellyserve\loc.al\{src,postgres,redis,media}` if missing.
+- Creates `D:\Jellyserve\loc.al\{postgres,redis,media}` if missing (only clones/requires `src` when `-BuildLocal` is passed).
 - Backs up `D:\Jellyserve\docker-compose.yml` to `D:\Jellyserve\docker-compose.yml.loc_al.<yyyyMMdd_HHmmss>.bak`.
-- Idempotently injects `loc-al-db`, `loc-al-redis`, and `loc-al` under `services:` using UTF-8 without BOM and forward-slash Windows bind mounts.
+- Idempotently injects pull-only `loc-al-db`, `loc-al-redis`, and `loc-al` (`image: "${LOC_AL_IMAGE:-ghcr.io/geneyuus/loc.al:latest}"`, zero `build:` block) under `services:` using UTF-8 without BOM and forward-slash Windows bind mounts.
 - Validates syntax via `docker compose -f "D:\Jellyserve\docker-compose.yml" config --quiet` (auto-restoring the backup on failure).
 - Auto-generates missing `LOC_AL_DB_PASSWORD`, `LOCAL_API_KEY`, and 32-byte `SESSION_ENCRYPTION_KEY` in `D:\Jellyserve\.env`.
-- Builds and launches **only** `loc-al-db`, `loc-al-redis`, and `loc-al` without touching Jellyfin, Miniflux, Mealie, or Tracearr, then waits for `http://127.0.0.1:3080/api/health`.
+- Pulls `ghcr.io/geneyuus/loc.al:latest` and launches **only** `loc-al-db`, `loc-al-redis`, and `loc-al` with `--no-build` without touching Jellyfin, Miniflux, Mealie, or Tracearr, then waits for `http://127.0.0.1:3080/api/health`.
 - If elevated (`$isAdmin`), creates inbound Windows Firewall rule `"loc.al 3080"` (`TCP 3080`, `-Profile Any`); if non-elevated, prints a reminder for Tailscale phone access (`lukes-phone`, `100.115.99.89`).
-- Verifies bind mounts and `dev.quenary.tugtainer.protected` labels via PowerShell-safe JSON inspection (`(docker inspect loc-al | ConvertFrom-Json)[0]`).
+- Verifies bind mounts and `dev.quenary.tugtainer.protected` labels via PowerShell 5.1-safe JSON inspection (`((docker inspect loc-al) -join "`n" | ConvertFrom-Json)[0]`).
 
 ---
 
-## Pulling Future GitHub Revisions (Two Easy Options)
+## Updating loc.al on Jellyserve (Two Options)
 
-### Option 1 — One-Command Local Git Pull + Rebuild (Default)
+### Option 1 — Zero-Build GHCR Pull (Default)
 
-Whenever you push a new revision to GitHub (`main`), run one command in PowerShell on `media-server`:
+`.github/workflows/docker-publish.yml` automatically verifies, builds, publishes, and inspects `ghcr.io/geneyuus/loc.al:latest` (plus `sha-<7-char>` and semver tags) on every push to `main` or `v*` tag.
+
+Whenever a new release is published, update Jellyserve in seconds with zero local compilation (and no local Git checkout required):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File "D:\Jellyserve\loc.al\src\docker\update-jellyserve.ps1"
 ```
 
-This script:
-1. Checks that `D:\Jellyserve\loc.al\src` has no uncommitted edits, fetches `origin/main`, displays incoming commits, and runs `git pull --ff-only`.
-2. Validates `D:\Jellyserve\docker-compose.yml` via `docker compose config --quiet`.
-3. Rebuilds and restarts **only** `loc-al` (`docker compose up -d --build --no-deps loc-al`), keeping `loc-al-db`, `loc-al-redis`, and all Jellyserve containers uninterrupted.
-4. Waits for `http://127.0.0.1:3080/api/health` (startup PostgreSQL migrations run automatically on boot) and confirms `dev.quenary.tugtainer.protected=true`.
+Or directly via Docker Compose:
 
-Useful flags:
-- `-NoCache` — force a clean Docker build (`docker compose build --no-cache loc-al`).
+```powershell
+docker compose -f "D:\Jellyserve\docker-compose.yml" up -d --pull always --no-build --force-recreate --no-deps loc-al
+```
+
+What the default updater does:
+1. Validates `D:\Jellyserve\docker-compose.yml` via `docker compose config --quiet` and warns if `D:\Jellyserve\.env` still pins legacy `LOC_AL_IMAGE=loc.al:latest`.
+2. Pulls the latest `ghcr.io/geneyuus/loc.al:latest` and recreates **only** `loc-al` (`--pull always --no-build --force-recreate --no-deps`), leaving `loc-al-db`, `loc-al-redis`, and all Jellyserve services uninterrupted.
+3. Waits for `http://127.0.0.1:3080/api/health` (startup PostgreSQL migrations run automatically on boot) and prints the deployed image tag, OCI commit revision (`org.opencontainers.image.revision`), and `dev.quenary.tugtainer.protected=true` status.
+
+*(Ensure the GHCR package visibility is set to Public on GitHub, or run `docker login ghcr.io` once on `media-server` for private packages. If upgrading from an older install that still has a `build:` block under `loc-al:` in `D:\Jellyserve\docker-compose.yml`, remove the `build:` block and set `image: "${LOC_AL_IMAGE:-ghcr.io/geneyuus/loc.al:latest}"`.)*
+
+### Option 2 — Opt-In Local Git Pull + Rebuild (`-BuildLocal`)
+
+If you want to compile locally on `media-server` from `D:\Jellyserve\loc.al\src` using the opt-in `docker/docker-compose.build.yml` override:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "D:\Jellyserve\loc.al\src\docker\update-jellyserve.ps1" -BuildLocal
+```
+
+Useful `-BuildLocal` flags:
+- `-NoCache` — force a clean local Docker build (`docker compose ... build --no-cache loc-al`).
 - `-SkipPull` — rebuild from local uncommitted edits without running `git pull`.
 - `-Branch <name>` — track a different Git branch.
-
-### Option 2 — Zero-Build GHCR Prebuilt Images (Optional)
-
-This repository includes `.github/workflows/docker-publish.yml`, which automatically builds and publishes `ghcr.io/geneyuus/loc.al:latest` (plus `sha-<short>` and semver tags) to GitHub Container Registry on every push to `main` or `v*` tag.
-
-To switch Jellyserve from local builds to fast GHCR pulls:
-1. Ensure the GitHub Actions workflow has run at least once (and set the GHCR package visibility to Public, or run `docker login ghcr.io` on `media-server` for private packages).
-2. Add this line to `D:\Jellyserve\.env`:
-   ```env
-   LOC_AL_IMAGE=ghcr.io/geneyuus/loc.al:latest
-   ```
-3. Update anytime with zero local compile time:
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File "D:\Jellyserve\loc.al\src\docker\update-jellyserve.ps1" -PullImage
-   ```
 
 ---
 
@@ -100,18 +101,20 @@ If you prefer editing `D:\Jellyserve\docker-compose.yml` directly:
 
 1. Create directories and back up Compose:
    ```powershell
-   foreach ($sub in @("src", "postgres", "redis", "media")) {
+   foreach ($sub in @("postgres", "redis", "media")) {
      New-Item -ItemType Directory -Force -Path "D:\Jellyserve\loc.al\$sub" | Out-Null
    }
    $ts = Get-Date -Format "yyyyMMdd_HHmmss"
    Copy-Item "D:\Jellyserve\docker-compose.yml" "D:\Jellyserve\docker-compose.yml.loc_al.$ts.bak"
    ```
 2. Paste the three services from `docker/docker-compose.snippet.yml` under `services:` in `D:\Jellyserve\docker-compose.yml`.
-3. Validate syntax and launch only loc.al:
+3. Validate syntax, pull GHCR, and launch only loc.al with zero local build:
    ```powershell
    docker compose -f "D:\Jellyserve\docker-compose.yml" config --quiet
-   docker compose -f "D:\Jellyserve\docker-compose.yml" up -d --build loc-al-db loc-al-redis loc-al
+   docker compose -f "D:\Jellyserve\docker-compose.yml" pull loc-al
+   docker compose -f "D:\Jellyserve\docker-compose.yml" up -d --no-build loc-al-db loc-al-redis loc-al
    ```
+   *(To build locally instead, layer `-f "D:\Jellyserve\loc.al\src\docker\docker-compose.build.yml"` with `--build`.)*
 4. Add the Windows Firewall rule (Administrator PowerShell):
    ```powershell
    New-NetFirewallRule `

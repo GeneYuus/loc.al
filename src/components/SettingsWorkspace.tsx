@@ -3,7 +3,19 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { useSearchParams } from "next/navigation";
-import { ChevronRight } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Compass,
+  HardDrive,
+  Link2,
+  type LucideIcon,
+  Palette,
+  RefreshCw,
+  SlidersHorizontal,
+  User,
+} from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { ArenaIcon } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { AppearanceSplashSection } from "@/components/settings/AppearanceSplashSection";
@@ -15,10 +27,11 @@ import { SystemArchiveSection } from "@/components/settings/SystemArchiveSection
 import {
   isSettingsSectionId,
   SETTINGS_NAV_GROUPS,
-  SETTINGS_SECTION_IDS,
+  type SettingsNavIconName,
   type SettingsSectionId,
 } from "@/components/settings/settings-types";
 import { useTheme } from "@/hooks/use-theme";
+import { settingsPanelVariants } from "@/lib/motion";
 import {
   fetchJsonRoute,
   fetchRouteSWR,
@@ -45,13 +58,70 @@ const DiscoveryCacheSettingsPanel = dynamic(
 const SYNC_STATUS_KEY = "/api/sync/status";
 const SYNC_QUOTA_KEY = "/api/sync/quota";
 
+const SETTINGS_ICON_MAP: Record<SettingsNavIconName, LucideIcon> = {
+  User,
+  Palette,
+  Link2,
+  RefreshCw,
+  HardDrive,
+  Compass,
+  SlidersHorizontal,
+};
+
+function resolveSettingsSectionTarget(
+  params: { get: (name: string) => string | null },
+  rawHash: string
+): SettingsSectionId | null {
+  const cleanHash = rawHash.replace(/^#/, "");
+  const rawSection = params.get("section");
+  const rawTab = params.get("tab");
+
+  if (isSettingsSectionId(rawSection)) {
+    return rawSection;
+  }
+  if (rawTab === "profile") {
+    return "general";
+  }
+  if (rawTab === "appearance") {
+    return "appearance";
+  }
+  if (isSettingsSectionId(cleanHash)) {
+    return cleanHash;
+  }
+  return null;
+}
+
 export function SettingsWorkspace() {
   const searchParams = useSearchParams();
   const { authenticated } = useAuth();
   const { theme, themePreference } = useTheme();
 
-  const [activeSection, setActiveSection] =
-    useState<SettingsSectionId>("general");
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>(
+    () =>
+      resolveSettingsSectionTarget(
+        searchParams,
+        typeof window !== "undefined" ? window.location.hash : ""
+      ) ?? "general"
+  );
+  const [mobileView, setMobileView] = useState<"list" | "detail">(() => {
+    const initialTarget = resolveSettingsSectionTarget(
+      searchParams,
+      typeof window !== "undefined" ? window.location.hash : ""
+    );
+    return initialTarget ? "detail" : "list";
+  });
+
+  // Sync section when Next.js searchParams change (e.g. ?section= or ?tab=)
+  const searchKey = searchParams.toString();
+  const [lastSearchKey, setLastSearchKey] = useState(searchKey);
+  if (searchKey !== lastSearchKey) {
+    setLastSearchKey(searchKey);
+    const nextTarget = resolveSettingsSectionTarget(searchParams, "");
+    if (nextTarget) {
+      setActiveSection(nextTarget);
+      setMobileView("detail");
+    }
+  }
 
   // Shared Sync & Quota state hydrated once via SWR
   const cachedStatus =
@@ -261,105 +331,95 @@ export function SettingsWorkspace() {
     };
   }, [authenticated, hasActiveRun, fetchSyncStatus]);
 
-  // Jump helper with hash sync
-  const jumpToSection = useCallback((id: SettingsSectionId, smooth = true) => {
-    setActiveSection(id);
-    if (typeof window !== "undefined") {
-      const targetHash = `#${id}`;
-      if (window.location.hash !== targetHash) {
-        window.history.replaceState(null, "", `${window.location.pathname}${targetHash}`);
-      }
-      const el = document.getElementById(id);
-      if (el) {
-        el.scrollIntoView({
-          behavior: smooth ? "smooth" : "auto",
-          block: "start",
-        });
-      }
-    }
-  }, []);
-
-  // Honor initial #hash, ?section=<id>, or legacy ?tab=profile|appearance
+  // Listen to hashchange & popstate for external links and browser Back/Forward
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const rawHash = window.location.hash.replace(/^#/, "");
-    const rawSection = searchParams.get("section");
-    const rawTab = searchParams.get("tab");
-
-    let target: SettingsSectionId | null = null;
-    if (isSettingsSectionId(rawHash)) {
-      target = rawHash;
-    } else if (isSettingsSectionId(rawSection)) {
-      target = rawSection;
-    } else if (rawTab === "profile") {
-      target = "general";
-    } else if (rawTab === "appearance") {
-      target = "appearance";
-    }
-
-    if (target) {
-      const resolvedTarget = target;
-      const timer = window.setTimeout(() => {
-        setActiveSection(resolvedTarget);
-        const el = document.getElementById(resolvedTarget);
-        el?.scrollIntoView({ behavior: "smooth", block: "start" });
-      }, 90);
-      return () => window.clearTimeout(timer);
-    }
-  }, [searchParams]);
-
-  // IntersectionObserver scroll-spy across all 7 anchored sections
-  useEffect(() => {
-    if (typeof window === "undefined" || !("IntersectionObserver" in window)) {
-      return;
-    }
-    const elements = SETTINGS_SECTION_IDS.map((id) =>
-      document.getElementById(id)
-    ).filter((el): el is HTMLElement => el !== null);
-    if (elements.length === 0) return;
-
-    const visibleRatios = new Map<SettingsSectionId, number>();
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          const id = entry.target.id;
-          if (isSettingsSectionId(id)) {
-            if (entry.isIntersecting) {
-              visibleRatios.set(id, entry.intersectionRatio);
-            } else {
-              visibleRatios.delete(id);
-            }
-          }
-        }
-        if (visibleRatios.size > 0) {
-          // Pick the topmost visible section in document order
-          for (const id of SETTINGS_SECTION_IDS) {
-            if (visibleRatios.has(id)) {
-              setActiveSection(id);
-              break;
-            }
-          }
-        }
-      },
-      {
-        rootMargin: "-80px 0px -55% 0px",
-        threshold: [0, 0.1, 0.25, 0.5],
+    const syncFromLocation = () => {
+      const params = new URLSearchParams(window.location.search);
+      const target = resolveSettingsSectionTarget(params, window.location.hash);
+      if (target) {
+        setActiveSection(target);
+        setMobileView("detail");
       }
-    );
+    };
 
-    for (const el of elements) {
-      observer.observe(el);
+    window.addEventListener("hashchange", syncFromLocation);
+    window.addEventListener("popstate", syncFromLocation);
+    return () => {
+      window.removeEventListener("hashchange", syncFromLocation);
+      window.removeEventListener("popstate", syncFromLocation);
+    };
+  }, []);
+
+  const selectSection = useCallback((id: SettingsSectionId) => {
+    setActiveSection(id);
+    setMobileView("detail");
+    if (typeof window !== "undefined") {
+      const targetUrl = `/settings#${id}`;
+      if (
+        window.location.pathname !== "/settings" ||
+        window.location.search !== "" ||
+        window.location.hash !== `#${id}`
+      ) {
+        window.history.replaceState(null, "", targetUrl);
+      }
+      if (window.scrollY > 0) {
+        window.scrollTo({ top: 0, behavior: "auto" });
+      }
     }
-    return () => observer.disconnect();
   }, []);
 
   const allNavItems = SETTINGS_NAV_GROUPS.flatMap((g) => g.items);
+  const activeItem =
+    allNavItems.find((item) => item.id === activeSection) ?? allNavItems[0];
+
+  const renderActiveSection = () => {
+    switch (activeSection) {
+      case "general":
+        return <GeneralProfileSection />;
+      case "appearance":
+        return <AppearanceSplashSection />;
+      case "arena-connection":
+        return (
+          <ArenaConnectionSection
+            status={effectiveStatus}
+            statusLoaded={effectiveStatusLoaded}
+            onRefreshStatus={fetchSyncStatus}
+          />
+        );
+      case "autopilot":
+        return (
+          <AutopilotChannelsSection
+            status={effectiveStatus}
+            statusLoaded={effectiveStatusLoaded}
+            onRefreshStatus={fetchSyncStatus}
+          />
+        );
+      case "auto-prune":
+        return (
+          <AutoPruneQuotaSection
+            status={effectiveStatus}
+            quota={effectiveQuota}
+            onRefreshStatus={fetchSyncStatus}
+          />
+        );
+      case "discovery-cache":
+        return <DiscoveryCacheSettingsPanel embedded />;
+      case "system":
+        return <SystemArchiveSection />;
+    }
+  };
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
       <main className="arena-settings-shell pb-[max(5.5rem,calc(4.25rem+env(safe-area-inset-bottom)))] min-[521px]:pb-16">
         {/* Compact Page Header */}
-        <header className="mb-8 flex flex-wrap items-end justify-between gap-4 border-b border-arena-surface pb-5">
+        <header
+          className={cn(
+            "mb-8 flex flex-wrap items-end justify-between gap-4 border-b border-arena-surface pb-5",
+            mobileView === "detail" && "max-[900px]:hidden"
+          )}
+        >
           <div className="min-w-0 space-y-1">
             <div className="flex items-center gap-2 text-xs text-arena-fg-muted">
               <ArenaIcon name="ArenaLogo" size={12} />
@@ -374,38 +434,20 @@ export function SettingsWorkspace() {
           </div>
         </header>
 
-        {/* Mobile / Tablet Compact Horizontal Scroll-Snap Rail */}
-        <nav
-          aria-label="Settings sections"
-          className="mb-6 flex snap-x gap-1.5 overflow-x-auto border-b border-arena-surface pb-3 min-[901px]:hidden"
-        >
-          {allNavItems.map((item) => {
-            const active = activeSection === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                data-active={active ? "true" : undefined}
-                aria-current={active ? "location" : undefined}
-                onClick={() => jumpToSection(item.id)}
-                className={cn(
-                  "shrink-0 snap-start cursor-pointer whitespace-nowrap rounded-[var(--arena-radius-1)] px-3 py-1.5 text-xs transition-colors",
-                  active
-                    ? "bg-arena-gray-2 font-medium text-arena-fg"
-                    : "bg-arena-bg text-arena-fg-secondary hover:bg-arena-gray-1 hover:text-arena-fg"
-                )}
-              >
-                {item.shortLabel}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Are.na 12-Column Settings Grid */}
+        {/* Are.na 12-Column Section-Switched Settings Grid */}
         <div className="arena-settings-grid">
-          {/* Desktop Sticky Left Rail */}
-          <aside className="arena-settings-rail max-[900px]:hidden">
-            <nav aria-label="Settings navigation">
+          {/* Desktop Sticky Left Rail & Mobile List View */}
+          <aside
+            className={cn(
+              "arena-settings-rail",
+              mobileView === "detail" && "max-[900px]:hidden"
+            )}
+          >
+            <nav
+              aria-label="Settings navigation"
+              role="tablist"
+              aria-orientation="vertical"
+            >
               {SETTINGS_NAV_GROUPS.map((group, groupIndex) => (
                 <div key={group.id}>
                   {groupIndex > 0 && (
@@ -417,16 +459,32 @@ export function SettingsWorkspace() {
                   <div className="space-y-0.5">
                     {group.items.map((item) => {
                       const active = activeSection === item.id;
+                      const Icon = SETTINGS_ICON_MAP[item.icon];
                       return (
                         <button
                           key={item.id}
                           type="button"
+                          role="tab"
+                          id={`settings-tab-${item.id}`}
+                          aria-selected={active}
+                          aria-controls={item.id}
                           data-active={active ? "true" : undefined}
-                          aria-current={active ? "location" : undefined}
-                          onClick={() => jumpToSection(item.id)}
-                          className="arena-settings-nav-item"
+                          aria-current={active ? "page" : undefined}
+                          onClick={() => selectSection(item.id)}
+                          className="arena-settings-nav-item max-[900px]:min-h-[44px]"
                         >
-                          <span className="truncate">{item.label}</span>
+                          <span className="flex min-w-0 items-center gap-2.5">
+                            <Icon
+                              className={cn(
+                                "h-4 w-4 shrink-0 transition-colors",
+                                active
+                                  ? "text-arena-fg"
+                                  : "text-arena-fg-muted"
+                              )}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate">{item.label}</span>
+                          </span>
                           <ChevronRight
                             className="h-4 w-4 shrink-0 text-arena-fg-muted"
                             aria-hidden="true"
@@ -440,65 +498,51 @@ export function SettingsWorkspace() {
             </nav>
           </aside>
 
-          {/* Center Settings Column */}
-          <div className="arena-settings-column">
-            <section id="general" className="arena-settings-section">
-              <GeneralProfileSection />
-            </section>
+          {/* Right Active Section Column & Mobile Detail View */}
+          <div
+            className={cn(
+              "arena-settings-column",
+              mobileView === "list" && "max-[900px]:hidden"
+            )}
+          >
+            {/* Mobile Compact Back Bar (<= 900px) */}
+            <div className="mb-1 flex items-center gap-2 border-b border-arena-surface pb-3 min-[901px]:hidden">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileView("list");
+                  if (typeof window !== "undefined" && window.scrollY > 0) {
+                    window.scrollTo({ top: 0, behavior: "auto" });
+                  }
+                }}
+                className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 text-sm text-arena-fg-muted transition-colors hover:text-arena-fg"
+              >
+                <ChevronLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Settings</span>
+              </button>
+              <span className="text-sm text-arena-fg-subtle" aria-hidden="true">
+                /
+              </span>
+              <span className="truncate text-sm font-medium text-arena-fg">
+                {activeItem.label}
+              </span>
+            </div>
 
-            <section
-              id="appearance"
-              className="arena-settings-section border-t border-arena-surface pt-8"
-            >
-              <AppearanceSplashSection />
-            </section>
-
-            <section
-              id="arena-connection"
-              className="arena-settings-section border-t border-arena-surface pt-8"
-            >
-              <ArenaConnectionSection
-                status={effectiveStatus}
-                statusLoaded={effectiveStatusLoaded}
-                onRefreshStatus={fetchSyncStatus}
-              />
-            </section>
-
-            <section
-              id="autopilot"
-              className="arena-settings-section border-t border-arena-surface pt-8"
-            >
-              <AutopilotChannelsSection
-                status={effectiveStatus}
-                statusLoaded={effectiveStatusLoaded}
-                onRefreshStatus={fetchSyncStatus}
-              />
-            </section>
-
-            <section
-              id="auto-prune"
-              className="arena-settings-section border-t border-arena-surface pt-8"
-            >
-              <AutoPruneQuotaSection
-                status={effectiveStatus}
-                quota={effectiveQuota}
-                onRefreshStatus={fetchSyncStatus}
-              />
-            </section>
-
-            <section
-              id="discovery-cache"
-              className="arena-settings-section border-t border-arena-surface pt-8"
-            >
-              <DiscoveryCacheSettingsPanel embedded />
-            </section>
-
-            <section
-              id="system"
-              className="arena-settings-section border-t border-arena-surface pt-8"
-            >
-              <SystemArchiveSection />
-            </section>
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.section
+                key={activeSection}
+                id={activeSection}
+                role="tabpanel"
+                aria-labelledby={`settings-tab-${activeSection}`}
+                variants={settingsPanelVariants}
+                initial="hidden"
+                animate="visible"
+                exit="exit"
+                className="arena-settings-section"
+              >
+                {renderActiveSection()}
+              </motion.section>
+            </AnimatePresence>
           </div>
         </div>
       </main>

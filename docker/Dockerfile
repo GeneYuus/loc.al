@@ -67,6 +67,7 @@ RUN npx --no-install esbuild src/worker/index.ts \
 # Stage 4: Minimal non-root production runner
 # -----------------------------------------------------------------------------
 FROM base AS runner
+LABEL org.opencontainers.image.source="https://github.com/GeneYuus/loc.al"
 ENV NODE_ENV=production
 ENV PORT=3080
 ENV HOSTNAME=0.0.0.0

@@ -82,7 +82,7 @@ function DangerZoneBlock({ dangerZone }: { dangerZone: EditToggleModalDangerZone
   return (
     <section
       aria-label={dangerZone.title}
-      className="border-t border-[var(--arena-border)] pt-4"
+      className="border-t border-[var(--arena-glass-border)] pt-4"
     >
       <div className="rounded-[var(--arena-radius-1)] border border-[var(--arena-danger)]/35 bg-[var(--arena-danger-bg)]/45 p-3.5">
         <div className="flex items-start gap-2.5">
@@ -106,7 +106,7 @@ function DangerZoneBlock({ dangerZone }: { dangerZone: EditToggleModalDangerZone
               type="button"
               onClick={() => setConfirming(true)}
               disabled={dangerZone.busy}
-              className="inline-flex min-h-[34px] max-[520px]:min-h-[44px] max-[520px]:w-full items-center justify-center rounded-[var(--arena-radius-1)] border border-[var(--arena-danger)]/45 bg-[var(--arena-bg)] px-3 py-1.5 text-xs font-medium text-[var(--arena-danger)] transition-colors hover:bg-[var(--arena-danger)] hover:text-[var(--arena-bg)] disabled:opacity-50"
+              className="inline-flex min-h-[34px] max-[520px]:min-h-[44px] max-[520px]:w-full cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border border-[var(--arena-danger)]/45 bg-[var(--arena-bg)] px-3 py-1.5 text-xs font-medium text-[var(--arena-danger)] transition-colors hover:bg-[var(--arena-danger)] hover:text-[var(--arena-bg)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {dangerZone.actionLabel}
             </button>
@@ -116,17 +116,21 @@ function DangerZoneBlock({ dangerZone }: { dangerZone: EditToggleModalDangerZone
                 type="button"
                 onClick={() => setConfirming(false)}
                 disabled={dangerZone.busy}
-                className="inline-flex min-h-[34px] max-[520px]:min-h-[44px] max-[520px]:flex-1 items-center justify-center rounded-[var(--arena-radius-1)] border border-[var(--arena-border)] bg-[var(--arena-bg)] px-3 py-1.5 text-xs font-medium text-[var(--arena-fg-muted)] transition-colors hover:border-[var(--arena-border-strong)] hover:text-[var(--arena-fg)] disabled:opacity-50"
+                className="inline-flex min-h-[34px] max-[520px]:min-h-[44px] max-[520px]:flex-1 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border border-[var(--arena-border)] bg-[var(--arena-bg)] px-3 py-1.5 text-xs font-medium text-[var(--arena-fg-muted)] transition-colors hover:border-[var(--arena-border-strong)] hover:text-[var(--arena-fg)] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  void dangerZone.onConfirm();
+                onClick={async () => {
+                  try {
+                    await dangerZone.onConfirm();
+                  } finally {
+                    setConfirming(false);
+                  }
                 }}
                 disabled={dangerZone.busy}
-                className="inline-flex min-h-[34px] max-[520px]:min-h-[44px] max-[520px]:flex-1 items-center justify-center rounded-[var(--arena-radius-1)] border border-[var(--arena-danger)] bg-[var(--arena-danger)] px-3 py-1.5 text-xs font-semibold text-[var(--arena-bg)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                className="inline-flex min-h-[34px] max-[520px]:min-h-[44px] max-[520px]:flex-1 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border border-[var(--arena-danger)] bg-[var(--arena-danger)] px-3 py-1.5 text-xs font-semibold text-[var(--arena-bg)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {dangerZone.busy
                   ? dangerZone.busyLabel ?? "Working…"
@@ -238,7 +242,7 @@ export function EditToggleModal({
               ) : null}
 
               {/* Modal header */}
-              <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--arena-border)] px-5 py-3.5">
+              <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--arena-glass-border)] px-5 py-3.5">
                 <div className="flex min-w-0 items-start gap-2.5">
                   {icon ? (
                     <span
@@ -270,7 +274,7 @@ export function EditToggleModal({
                   type="button"
                   onClick={onClose}
                   aria-label={`Close ${title}`}
-                  className="inline-flex h-8 w-8 max-[520px]:h-11 max-[520px]:w-11 shrink-0 items-center justify-center rounded-[var(--arena-radius-1)] text-[var(--arena-fg-muted)] transition-colors hover:bg-[var(--arena-surface-hover)] hover:text-[var(--arena-fg)]"
+                  className="inline-flex h-8 w-8 max-[520px]:h-11 max-[520px]:w-11 shrink-0 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] text-[var(--arena-fg-muted)] transition-colors hover:bg-[var(--arena-surface-hover)] hover:text-[var(--arena-fg)]"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -300,7 +304,7 @@ export function EditToggleModal({
                         aria-labelledby={`${titleId}-sec-${section.id}`}
                         className={
                           idx > 0
-                            ? "border-t border-[var(--arena-border)] pt-4"
+                            ? "border-t border-[var(--arena-glass-border)] pt-4"
                             : ""
                         }
                       >
@@ -330,7 +334,7 @@ export function EditToggleModal({
               {/* Optional sticky footer */}
               {footer ? (
                 <div
-                  className={`shrink-0 border-t border-[var(--arena-border)] bg-[var(--arena-surface)]/55 px-5 py-3 ${
+                  className={`shrink-0 border-t border-[var(--arena-glass-border)] bg-transparent px-5 py-3 ${
                     isMobileSheet
                       ? "pb-[max(0.875rem,env(safe-area-inset-bottom))]"
                       : ""

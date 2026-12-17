@@ -188,7 +188,7 @@ describe("Pass 28 — Are.na Archival Restraint, Zero UI Verbosity & Quiet Keybo
     assert.ok(splash.includes("arena-mono-axis"));
 
     const offline = readSrc("components/OfflineVaultWorkspace.tsx");
-    assert.ok(offline.includes("px-[65px] py-[35px]"));
+    assert.ok(offline.includes("arena-page-shell"));
     assert.ok(offline.includes("arena-mono-axis"));
 
     const settings = readSrc("components/SettingsWorkspace.tsx");
@@ -199,13 +199,13 @@ describe("Pass 28 — Are.na Archival Restraint, Zero UI Verbosity & Quiet Keybo
     assert.ok(autoPrune.includes("Reset to"));
 
     const bridge = readSrc("components/ArenaHubWorkspace.tsx");
-    assert.ok(bridge.includes("px-[65px] py-[35px]"));
+    assert.ok(bridge.includes("arena-page-shell"));
 
     const profile = readSrc("components/ProfileWorkspace.tsx");
-    assert.ok(profile.includes("px-[65px] py-[35px]"));
+    assert.ok(profile.includes("arena-page-shell"));
 
     const groups = readSrc("components/GroupsWorkspace.tsx");
-    assert.ok(groups.includes("px-[65px] py-[35px]"));
+    assert.ok(groups.includes("arena-page-shell"));
   });
 
   it("places quiet ? info popovers strictly on Twilight (Appearance) and Auto-Prune (Settings)", () => {
