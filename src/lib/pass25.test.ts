@@ -240,7 +240,7 @@ test("Pass 25: Grid images use lazy/async decoding, BlockCard uses React.memo, a
   assert.match(globalsCss, /\.arena-block-grid\s*\{[\s\S]*?contain:\s*layout style;/);
   assert.match(
     globalsCss,
-    /\.arena-block-cell\s*\{[\s\S]*?content-visibility:\s*auto;[\s\S]*?contain-intrinsic-size:\s*auto 280px;/
+    /\.arena-block-cell\s*\{[\s\S]*?content-visibility:\s*auto;[\s\S]*?contain-intrinsic-size:\s*auto\s+var\(--arena-grid-min-col,\s*260px\);/
   );
 });
 

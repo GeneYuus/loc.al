@@ -351,6 +351,12 @@ export const connections = pgTable(
       table.channelId,
       table.position
     ),
+    index("connections_channel_pin_pos_idx").on(
+      table.channelId,
+      table.isPinned.desc(),
+      table.position.asc(),
+      table.connectedAt.desc()
+    ),
     index("connections_block_id_idx").on(table.blockId),
     index("connections_sync_state_idx").on(table.syncState),
     index("connections_connected_at_idx").on(table.connectedAt),

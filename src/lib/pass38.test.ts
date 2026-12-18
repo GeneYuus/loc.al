@@ -25,7 +25,7 @@ describe("Pass 38 — Borderless Are.na Canvas, Underlined Filter Rails & Profil
     const cellBlock = extractCssBlock(css, ".arena-block-cell {");
     assert.match(cellBlock, /aspect-ratio:\s*1 \/ 1;/);
     assert.match(cellBlock, /content-visibility:\s*auto;/);
-    assert.match(cellBlock, /contain-intrinsic-size:\s*auto 280px;/);
+    assert.match(cellBlock, /contain-intrinsic-size:\s*auto\s+var\(--arena-grid-min-col,\s*260px\);/);
     assert.doesNotMatch(cellBlock, /border:\s*1px solid/);
     assert.doesNotMatch(cellBlock, /background-color:/);
 

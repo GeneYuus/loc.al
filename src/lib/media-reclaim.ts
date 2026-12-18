@@ -37,6 +37,25 @@ export function normalizeMediaRelPath(raw: string): string {
 }
 
 /**
+ * Expands normalized relative media paths to include both bare (`sha256/...`)
+ * and leading-slash (`/sha256/...`) variants so PostgreSQL `IN (...)` checks
+ * match legacy and normalized rows identically.
+ */
+export function expandMediaPathVariants(
+  paths: readonly string[]
+): string[] {
+  const expanded = new Set<string>();
+  for (const raw of paths) {
+    if (typeof raw !== "string") continue;
+    const normalized = normalizeMediaRelPath(raw);
+    if (!normalized) continue;
+    expanded.add(normalized);
+    expanded.add(`/${normalized}`);
+  }
+  return Array.from(expanded);
+}
+
+/**
  * Splits `local_file_path`, `thumb_file_path`, and `users.avatar_path` checks
  * into separate indexed `IN (...)` queries run in parallel per chunk (never a
  * multi-column `OR` scan), so PostgreSQL uses all three btree indexes directly.
@@ -54,22 +73,26 @@ export async function findReferencedMediaPathsInDb(
     )
   );
 
-  for (const pathChunk of chunkItems(uniquePaths, RECLAIM_QUERY_CHUNK_SIZE)) {
+  // Each normalized path expands to 2 variants (`path` and `/path`), so chunk at half size.
+  const variantSafeChunkSize = Math.max(1, Math.floor(RECLAIM_QUERY_CHUNK_SIZE / 2));
+
+  for (const pathChunk of chunkItems(uniquePaths, variantSafeChunkSize)) {
     if (pathChunk.length === 0) continue;
+    const queryVariants = expandMediaPathVariants(pathChunk);
 
     const [localRefs, thumbRefs, avatarRefs] = await Promise.all([
       queryDb
         .select({ localFilePath: blocks.localFilePath })
         .from(blocks)
-        .where(inArray(blocks.localFilePath, pathChunk)),
+        .where(inArray(blocks.localFilePath, queryVariants)),
       queryDb
         .select({ thumbFilePath: blocks.thumbFilePath })
         .from(blocks)
-        .where(inArray(blocks.thumbFilePath, pathChunk)),
+        .where(inArray(blocks.thumbFilePath, queryVariants)),
       queryDb
         .select({ avatarPath: users.avatarPath })
         .from(users)
-        .where(inArray(users.avatarPath, pathChunk)),
+        .where(inArray(users.avatarPath, queryVariants)),
     ]);
 
     for (const row of localRefs) {

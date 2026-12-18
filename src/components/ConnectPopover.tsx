@@ -1,11 +1,20 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence } from "motion/react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
+import { createPortal } from "react-dom";
+import { AnimatePresence, motion } from "motion/react";
 import { Check, Plus, Search, X } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
+import { useClampedPopoverPosition } from "@/hooks/use-clamped-popover-position";
 import { useKeyboardListNavigation } from "@/hooks/use-keyboard-list-navigation";
 import { glassPopoverVariants } from "@/lib/motion";
 import { safeReadJson } from "@/lib/route-cache";
@@ -30,6 +39,8 @@ const VISIBILITY_TEXT: Record<ChannelVisibility, string> = {
   private: "text-arena-private-fg",
 };
 
+const ESTIMATED_POPOVER_SIZE = { width: 288, height: 340 };
+
 export interface ConnectPopoverProps {
   /** Connect an existing block into channels */
   blockId?: string;
@@ -39,6 +50,11 @@ export interface ConnectPopoverProps {
   open: boolean;
   onClose: () => void;
   onConnectionsChanged?: () => void;
+  /** Floating canvas cards use frosted glass; inline lightbox rail uses pure Are.na matte. */
+  surface?: "glass" | "matte";
+  /** Anchor element ref for viewport-clamped document.body portal & card-scoped outside-click. */
+  triggerRef?: RefObject<HTMLElement | null>;
+  align?: "start" | "end";
   className?: string;
 }
 
@@ -49,6 +65,9 @@ export function ConnectPopover({
   open,
   onClose,
   onConnectionsChanged,
+  surface = "glass",
+  triggerRef,
+  align = "start",
   className,
 }: ConnectPopoverProps) {
   const { authenticated, promptSignIn } = useAuth();
@@ -69,6 +88,22 @@ export function ConnectPopover({
   const loading = open && loadedKey !== targetKey;
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  const usePortal =
+    surface !== "matte" &&
+    triggerRef !== undefined &&
+    typeof document !== "undefined";
+
+  const clampedPos = useClampedPopoverPosition({
+    open,
+    enabled: usePortal,
+    triggerRef,
+    popoverRef: containerRef,
+    estimatedSize: ESTIMATED_POPOVER_SIZE,
+    align,
+    gap: 6,
+    padding: 12,
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -145,21 +180,16 @@ export function ConnectPopover({
 
   useEffect(() => {
     if (!open) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      const target = event.target as Element | null;
-      if (target?.closest?.("[data-connect-trigger]")) {
-        return;
-      }
-      if (
-        containerRef.current &&
-        !containerRef.current.contains(event.target as Node)
-      ) {
-        onClose();
-      }
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (containerRef.current?.contains(target)) return;
+      if (triggerRef?.current?.contains(target)) return;
+      onClose();
     };
-    document.addEventListener("mousedown", handlePointerDown);
-    return () => document.removeEventListener("mousedown", handlePointerDown);
-  }, [open, onClose]);
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => document.removeEventListener("pointerdown", handlePointerDown);
+  }, [open, onClose, triggerRef]);
 
   const filteredChannels = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -371,30 +401,12 @@ export function ConnectPopover({
       onEscape: onClose,
     });
 
-  return (
-    <AnimatePresence>
-      {open && (
-        <LiquidGlassSurface
-          key="connect-popover"
-          ref={containerRef}
-          variant="popover"
-          role="dialog"
-          aria-label={
-            isChannelNestMode
-              ? `Connect channel ${blockTitle || ""} into other channels`
-              : `Connect ${blockTitle || "block"} to channels`
-          }
-          variants={glassPopoverVariants}
-          initial="hidden"
-          animate="visible"
-          exit="exit"
-          onKeyDown={handleKeyDown}
-          onClick={(e) => e.stopPropagation()}
-          className={cn(
-            "arena-liquid-glass-subtle z-50 w-72 max-w-full box-border overflow-hidden rounded-xl",
-            className
-          )}
-        >
+  const dialogAriaLabel = isChannelNestMode
+    ? `Connect channel ${blockTitle || ""} into other channels`
+    : `Connect ${blockTitle || "block"} to channels`;
+
+  const popoverBody = (
+    <>
       <div className="flex items-center justify-between gap-2 border-b border-arena-border px-3 py-2">
         <span className="truncate text-xs font-medium text-arena-fg">
           {isChannelNestMode ? "Connect channel to..." : "Connect to channel"}
@@ -469,7 +481,7 @@ export function ConnectPopover({
                 onClick={() => void toggleConnection(channel)}
                 className={cn(
                   "flex w-full cursor-pointer items-center justify-between gap-2.5 px-3 py-2 text-left text-xs transition-colors",
-                  isHighlighted ? "bg-arena-surface" : "bg-arena-bg",
+                  isHighlighted ? "bg-arena-surface" : "bg-transparent",
                   isBusy && "opacity-60"
                 )}
               >
@@ -481,7 +493,7 @@ export function ConnectPopover({
                       "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[2px] border transition-colors",
                       isConnected
                         ? "border-arena-fg bg-arena-fg text-arena-bg"
-                        : "border-arena-border-strong bg-arena-bg text-transparent"
+                        : "border-arena-border-strong bg-transparent text-transparent"
                     )}
                   >
                     <Check className="h-2.5 w-2.5" />
@@ -534,8 +546,69 @@ export function ConnectPopover({
         <span>↑↓ navigate · Enter toggle</span>
         <span>Esc close</span>
       </div>
-        </LiquidGlassSurface>
-      )}
+    </>
+  );
+
+  const rendered = (
+    <AnimatePresence>
+      {open &&
+        (surface === "matte" ? (
+          <motion.div
+            key="connect-popover-matte"
+            ref={containerRef}
+            role="dialog"
+            aria-label={dialogAriaLabel}
+            variants={glassPopoverVariants}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            onKeyDown={handleKeyDown}
+            onClick={(e) => e.stopPropagation()}
+            className={cn(
+              "z-50 w-72 max-w-full box-border overflow-hidden rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg",
+              className
+            )}
+          >
+            {popoverBody}
+          </motion.div>
+        ) : (
+          <LiquidGlassSurface
+            key="connect-popover"
+            ref={containerRef}
+            variant="popover"
+            role="dialog"
+            aria-label={dialogAriaLabel}
+            variants={glassPopoverVariants}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            onKeyDown={handleKeyDown}
+            onClick={(e) => e.stopPropagation()}
+            style={
+              usePortal
+                ? {
+                    top: clampedPos ? clampedPos.top : -9999,
+                    left: clampedPos ? clampedPos.left : -9999,
+                    maxWidth: clampedPos ? clampedPos.maxWidth : undefined,
+                    visibility: clampedPos ? "visible" : "hidden",
+                  }
+                : undefined
+            }
+            className={cn(
+              usePortal ? "fixed z-[55]" : "z-50",
+              "w-72 max-w-full box-border overflow-hidden rounded-xl text-left",
+              className
+            )}
+          >
+            {popoverBody}
+          </LiquidGlassSurface>
+        ))}
     </AnimatePresence>
   );
+
+  if (usePortal) {
+    return createPortal(rendered, document.body);
+  }
+
+  return rendered;
 }

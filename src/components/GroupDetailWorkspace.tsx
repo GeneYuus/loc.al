@@ -129,6 +129,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
   const [mirroringChannelSlug, setMirroringChannelSlug] = useState<
     string | null
   >(null);
+  const connectTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [openConnectBlockId, setOpenConnectBlockId] = useState<number | null>(
     null
   );
@@ -415,7 +416,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
 
-      <main className="arena-page-shell max-[520px]:pb-[86px]">
+      <main className="arena-page-shell">
         <div className="mb-5">
           <Link
             href="/groups"
@@ -807,13 +808,14 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                                   <button
                                     type="button"
                                     data-connect-trigger="true"
-                                    onClick={() =>
+                                    onClick={(e) => {
+                                      connectTriggerRef.current = e.currentTarget;
                                       setOpenConnectBlockId(
                                         isConnectOpen
                                           ? null
                                           : block.arenaBlockId
-                                      )
-                                    }
+                                      );
+                                    }}
                                     className="shrink-0 cursor-pointer rounded-[2px] border border-arena-border bg-arena-surface px-2 py-1 text-[11px] font-medium text-arena-fg hover:border-arena-border-strong"
                                   >
                                     Connect &rarr;
@@ -821,21 +823,21 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                                 </div>
 
                                 {isConnectOpen && (
-                                  <div className="absolute top-full right-0 z-[25] mt-2">
-                                    <BridgeConnectPopover
-                                      arenaBlockId={block.arenaBlockId}
-                                      blockTitle={block.title}
-                                      open={isConnectOpen}
-                                      onClose={() =>
-                                        setOpenConnectBlockId(null)
-                                      }
-                                      onJobQueued={(job) =>
-                                        setBanner(
-                                          `Queued “${job.name}” to mirror and connect locally.`
-                                        )
-                                      }
-                                    />
-                                  </div>
+                                  <BridgeConnectPopover
+                                    arenaBlockId={block.arenaBlockId}
+                                    blockTitle={block.title}
+                                    open={isConnectOpen}
+                                    triggerRef={connectTriggerRef}
+                                    align="end"
+                                    onClose={() =>
+                                      setOpenConnectBlockId(null)
+                                    }
+                                    onJobQueued={(job) =>
+                                      setBanner(
+                                        `Queued “${job.name}” to mirror and connect locally.`
+                                      )
+                                    }
+                                  />
                                 )}
                               </article>
                             );

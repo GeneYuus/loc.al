@@ -336,7 +336,7 @@ export function PresentationMode({
 
         {/* Toggleable Caption / Description Overlay (`I`) */}
         {showInfo && activeBlock && (
-          <aside className="absolute right-6 bottom-5 left-6 z-20 mx-auto max-w-3xl rounded-[3px] border border-arena-border-strong bg-arena-bg/95 px-5 py-3.5 backdrop-blur-sm">
+          <aside className="arena-spec-surface arena-spec-popover absolute right-6 bottom-5 left-6 z-20 mx-auto max-w-3xl rounded-xl px-5 py-3.5">
             <div className="flex flex-wrap items-baseline justify-between gap-3">
               <div className="min-w-0">
                 <h3 className="truncate text-sm font-medium text-arena-fg">

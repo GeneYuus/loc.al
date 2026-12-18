@@ -15,7 +15,8 @@ import { isAutopilotRunDue } from "@/lib/autopilot";
 import { runDiscoveryCacheGc } from "@/lib/cache-budget";
 import { syncAllEnabledMinifluxUsers } from "@/lib/discovery-miniflux";
 import {
-  ARENA_BRIDGE_QUEUE_NAME,
+  ARENA_INTERACTIVE_QUEUE_NAME,
+  ARENA_SYNC_QUEUE_NAME,
   closeQueueConnections,
   enqueueAutopilotUserPrune,
   enqueueAutopilotUserSync,
@@ -42,6 +43,8 @@ import {
   runUserPushSync,
 } from "@/lib/sync-engine";
 import type { BridgeJobProgress } from "@/lib/types";
+
+const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 15_000;
 
 async function processArenaBridgeJob(job: Job) {
   switch (job.name) {
@@ -189,19 +192,6 @@ async function processArenaBridgeJob(job: Job) {
 
     case "sync-user-push": {
       const data = job.data as SyncUserJobData;
-      // Pre-push auto-prune frees online space before uploading new bidirectional blocks
-      try {
-        const prePrune = await runAutoPruneForUser({ userId: data.userId });
-        if (prePrune.executed) {
-          await markUserAutoPruneRan(data.userId).catch(() => {});
-        }
-      } catch (err) {
-        console.warn(
-          `[worker:arena-bridge] Pre-push auto-prune skipped for user ${data.userId}:`,
-          err instanceof Error ? err.message : String(err)
-        );
-      }
-
       const pushResult = await runUserPushSync({
         userId: data.userId,
         syncRunId: data.syncRunId ?? null,
@@ -228,19 +218,6 @@ async function processArenaBridgeJob(job: Job) {
 
     case "sync-user-bidirectional": {
       const data = job.data as SyncUserJobData;
-      // Pre-bidirectional auto-prune ensures online headroom before pushing local additions
-      try {
-        const prePrune = await runAutoPruneForUser({ userId: data.userId });
-        if (prePrune.executed) {
-          await markUserAutoPruneRan(data.userId).catch(() => {});
-        }
-      } catch (err) {
-        console.warn(
-          `[worker:arena-bridge] Pre-bidirectional auto-prune skipped for user ${data.userId}:`,
-          err instanceof Error ? err.message : String(err)
-        );
-      }
-
       const result = await runUserBidirectionalSync({
         userId: data.userId,
         syncRunId: data.syncRunId ?? null,
@@ -319,7 +296,6 @@ async function processArenaBridgeJob(job: Job) {
               entry.userId
             );
             if (enqueued) {
-              await markUserAutoSyncRan(entry.userId).catch(() => {});
               queuedSyncs += 1;
             }
           } catch (err) {
@@ -332,7 +308,6 @@ async function processArenaBridgeJob(job: Job) {
           try {
             const enqueued = await enqueueAutopilotUserPrune(entry.userId);
             if (enqueued) {
-              await markUserAutoPruneRan(entry.userId).catch(() => {});
               queuedPrunes += 1;
             }
           } catch (err) {
@@ -387,31 +362,53 @@ async function processArenaBridgeJob(job: Job) {
   }
 }
 
-export function createArenaBridgeWorker(): Worker {
-  const worker = new Worker(ARENA_BRIDGE_QUEUE_NAME, processArenaBridgeJob, {
+function attachWorkerLogging(worker: Worker, label: string): Worker {
+  worker.on("completed", (job) => {
+    console.log(`[worker:${label}] Completed job ${job.id} (${job.name})`);
+  });
+
+  worker.on("failed", (job, error) => {
+    console.error(
+      `[worker:${label}] Failed job ${job?.id ?? "unknown"} (${job?.name ?? "unknown"}):`,
+      error.message
+    );
+  });
+
+  worker.on("error", (error) => {
+    console.error(`[worker:${label}] Worker error:`, error.message);
+  });
+
+  return worker;
+}
+
+export function createArenaInteractiveWorker(): Worker {
+  const worker = new Worker(
+    ARENA_INTERACTIVE_QUEUE_NAME,
+    processArenaBridgeJob,
+    {
+      connection: parseRedisConnectionOptions(),
+      concurrency: 4,
+      lockDuration: 120_000,
+      stalledInterval: 60_000,
+      maxStalledCount: 2,
+    }
+  );
+  return attachWorkerLogging(worker, ARENA_INTERACTIVE_QUEUE_NAME);
+}
+
+export function createArenaSyncWorker(): Worker {
+  const worker = new Worker(ARENA_SYNC_QUEUE_NAME, processArenaBridgeJob, {
     connection: parseRedisConnectionOptions(),
     concurrency: 2,
     lockDuration: 120_000,
     stalledInterval: 60_000,
     maxStalledCount: 2,
   });
+  return attachWorkerLogging(worker, ARENA_SYNC_QUEUE_NAME);
+}
 
-  worker.on("completed", (job) => {
-    console.log(`[worker:arena-bridge] Completed job ${job.id} (${job.name})`);
-  });
-
-  worker.on("failed", (job, error) => {
-    console.error(
-      `[worker:arena-bridge] Failed job ${job?.id ?? "unknown"} (${job?.name ?? "unknown"}):`,
-      error.message
-    );
-  });
-
-  worker.on("error", (error) => {
-    console.error("[worker:arena-bridge] Worker error:", error.message);
-  });
-
-  return worker;
+export function createArenaBridgeWorker(): Worker {
+  return createArenaSyncWorker();
 }
 
 async function main() {
@@ -442,9 +439,10 @@ async function main() {
     );
   }
 
-  const worker = createArenaBridgeWorker();
+  const interactiveWorker = createArenaInteractiveWorker();
+  const syncWorker = createArenaSyncWorker();
   console.log(
-    `[worker:arena-bridge] Listening on queue "${ARENA_BRIDGE_QUEUE_NAME}"`
+    `[worker:arena-bridge] Listening on queues "${ARENA_INTERACTIVE_QUEUE_NAME}" (concurrency=4) and "${ARENA_SYNC_QUEUE_NAME}" (concurrency=2)`
   );
 
   let shuttingDown = false;
@@ -452,9 +450,21 @@ async function main() {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`[worker:arena-bridge] Received ${signal}, shutting down…`);
-    await worker.close().catch(() => {});
+    const forceExitTimer = setTimeout(() => {
+      console.error(
+        `[worker:arena-bridge] Graceful shutdown exceeded ${GRACEFUL_SHUTDOWN_TIMEOUT_MS}ms; forcing exit.`
+      );
+      process.exit(1);
+    }, GRACEFUL_SHUTDOWN_TIMEOUT_MS);
+    forceExitTimer.unref();
+
+    await Promise.allSettled([
+      interactiveWorker.close().catch(() => {}),
+      syncWorker.close().catch(() => {}),
+    ]);
     await closeQueueConnections().catch(() => {});
     await pool.end().catch(() => {});
+    clearTimeout(forceExitTimer);
     process.exit(0);
   };
 

@@ -129,7 +129,10 @@ export async function GET(request: NextRequest) {
           })
         : demo.blocks;
       return applyCorsHeaders(
-        NextResponse.json({ blocks: filtered.slice(offset, offset + limit) }),
+        NextResponse.json({
+          blocks: filtered.slice(offset, offset + limit),
+          total: q ? filtered.length : demo.total,
+        }),
         auth.corsHeaders
       );
     }
@@ -170,18 +173,27 @@ export async function GET(request: NextRequest) {
       conditions.push(searchClause);
     }
 
-    const rows = await db
-      .select({
-        block: BLOCK_SUMMARY_COLUMNS,
-        authorUsername: users.username,
-        authorFullName: users.fullName,
-      })
-      .from(blocks)
-      .innerJoin(users, eq(blocks.authorId, users.id))
-      .where(conditions.length > 0 ? and(...conditions) : undefined)
-      .orderBy(desc(blocks.createdAt))
-      .limit(limit)
-      .offset(offset);
+    const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+
+    const [rows, countRows] = await Promise.all([
+      db
+        .select({
+          block: BLOCK_SUMMARY_COLUMNS,
+          authorUsername: users.username,
+          authorFullName: users.fullName,
+        })
+        .from(blocks)
+        .innerJoin(users, eq(blocks.authorId, users.id))
+        .where(whereClause)
+        .orderBy(desc(blocks.createdAt))
+        .limit(limit)
+        .offset(offset),
+      db
+        .select({ total: sql<number>`count(*)::int` })
+        .from(blocks)
+        .where(whereClause),
+    ]);
+    const total = Number(countRows[0]?.total ?? 0);
 
     const blockIds = rows.map((r) => r.block.id);
     const linkedChannelIds = Array.from(
@@ -307,7 +319,7 @@ export async function GET(request: NextRequest) {
     }));
 
     return applyCorsHeaders(
-      NextResponse.json({ blocks: result }),
+      NextResponse.json({ blocks: result, total }),
       auth.corsHeaders
     );
   } catch (error) {

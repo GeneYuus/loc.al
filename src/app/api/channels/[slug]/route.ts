@@ -26,8 +26,15 @@ import {
   updateDemoChannel,
 } from "@/lib/demo-store";
 import { invalidateMediaAuthCache } from "@/lib/media-access";
-import { chunkItems } from "@/lib/media-reclaim";
-import { scheduleDebouncedUserPush } from "@/lib/queue";
+import {
+  chunkItems,
+  reclaimMediaPathsWithDbRecheck,
+} from "@/lib/media-reclaim";
+import {
+  cancelQueuedSyncChannelJobs,
+  enqueueReclaimMedia,
+  scheduleDebouncedUserPush,
+} from "@/lib/queue";
 import { BLOCK_SUMMARY_COLUMNS } from "@/lib/serializers";
 import { writeThroughUpdateChannelToArena } from "@/lib/sync-engine";
 import type {
@@ -177,63 +184,77 @@ export async function GET(
     const blockIdChunks = chunkItems(blockIds, 1000);
     const linkedChannelIdChunks = chunkItems(linkedChannelIds, 1000);
 
+    const runBoundedChunks = async <T, R>(
+      chunks: readonly T[],
+      concurrency: number,
+      worker: (chunk: T) => Promise<R>
+    ): Promise<R[]> => {
+      if (chunks.length === 0) return [];
+      const results = new Array<R>(chunks.length);
+      let cursor = 0;
+      const limit = Math.min(concurrency, chunks.length);
+      await Promise.all(
+        Array.from({ length: limit }, async () => {
+          while (cursor < chunks.length) {
+            const index = cursor++;
+            results[index] = await worker(chunks[index]);
+          }
+        })
+      );
+      return results;
+    };
+
+    const CHUNK_DB_CONCURRENCY = 3;
+
     const [connCountChunks, commentCountChunks, linkedChunks, linkedCountChunks] =
       await Promise.all([
-        Promise.all(
-          blockIdChunks.map((chunk) =>
-            db
-              .select({
-                blockId: connections.blockId,
-                count: sql<number>`count(*)::int`,
-              })
-              .from(connections)
-              .where(inArray(connections.blockId, chunk))
-              .groupBy(connections.blockId)
-          )
+        runBoundedChunks(blockIdChunks, CHUNK_DB_CONCURRENCY, (chunk) =>
+          db
+            .select({
+              blockId: connections.blockId,
+              count: sql<number>`count(*)::int`,
+            })
+            .from(connections)
+            .where(inArray(connections.blockId, chunk))
+            .groupBy(connections.blockId)
         ),
-        Promise.all(
-          blockIdChunks.map((chunk) =>
-            db
-              .select({
-                blockId: comments.blockId,
-                count: sql<number>`count(*)::int`,
-              })
-              .from(comments)
-              .where(inArray(comments.blockId, chunk))
-              .groupBy(comments.blockId)
-          )
+        runBoundedChunks(blockIdChunks, CHUNK_DB_CONCURRENCY, (chunk) =>
+          db
+            .select({
+              blockId: comments.blockId,
+              count: sql<number>`count(*)::int`,
+            })
+            .from(comments)
+            .where(inArray(comments.blockId, chunk))
+            .groupBy(comments.blockId)
         ),
-        Promise.all(
-          linkedChannelIdChunks.map((chunk) =>
-            db
-              .select({
-                id: channels.id,
-                slug: channels.slug,
-                title: channels.title,
-                visibility: channels.visibility,
-                ownerUsername: users.username,
-              })
-              .from(channels)
-              .innerJoin(users, eq(channels.ownerId, users.id))
-              .where(
-                and(
-                  inArray(channels.id, chunk),
-                  visibleChannelSql(viewerId)
-                )
+        runBoundedChunks(linkedChannelIdChunks, CHUNK_DB_CONCURRENCY, (chunk) =>
+          db
+            .select({
+              id: channels.id,
+              slug: channels.slug,
+              title: channels.title,
+              visibility: channels.visibility,
+              ownerUsername: users.username,
+            })
+            .from(channels)
+            .innerJoin(users, eq(channels.ownerId, users.id))
+            .where(
+              and(
+                inArray(channels.id, chunk),
+                visibleChannelSql(viewerId)
               )
-          )
+            )
         ),
-        Promise.all(
-          linkedChannelIdChunks.map((chunk) =>
-            db
-              .select({
-                channelId: connections.channelId,
-                count: sql<number>`count(*)::int`,
-              })
-              .from(connections)
-              .where(inArray(connections.channelId, chunk))
-              .groupBy(connections.channelId)
-          )
+        runBoundedChunks(linkedChannelIdChunks, CHUNK_DB_CONCURRENCY, (chunk) =>
+          db
+            .select({
+              channelId: connections.channelId,
+              count: sql<number>`count(*)::int`,
+            })
+            .from(connections)
+            .where(inArray(connections.channelId, chunk))
+            .groupBy(connections.channelId)
         ),
       ]);
 
@@ -609,8 +630,43 @@ export async function DELETE(
       );
     }
 
+    const linkedMediaRows = await db
+      .select({
+        localFilePath: blocks.localFilePath,
+        thumbFilePath: blocks.thumbFilePath,
+      })
+      .from(connections)
+      .innerJoin(blocks, eq(connections.blockId, blocks.id))
+      .where(eq(connections.channelId, found.channel.id));
+
+    const candidatePaths = Array.from(
+      new Set(
+        linkedMediaRows
+          .flatMap((row) => [row.localFilePath, row.thumbFilePath])
+          .filter((p): p is string => Boolean(p))
+      )
+    );
+
     await db.delete(channels).where(eq(channels.id, found.channel.id));
     invalidateMediaAuthCache();
+
+    await cancelQueuedSyncChannelJobs([
+      found.channel.slug,
+      found.channel.arenaSlug,
+      found.channel.arenaChannelId,
+    ]).catch(() => 0);
+
+    if (candidatePaths.length > 0) {
+      const queued = await enqueueReclaimMedia({
+        candidatePaths,
+        reason: "channel-delete",
+      });
+      if (!queued) {
+        setImmediate(() => {
+          void reclaimMediaPathsWithDbRecheck(candidatePaths).catch(() => {});
+        });
+      }
+    }
 
     return NextResponse.json({ deleted: true, slug: found.channel.slug });
   } catch (error) {

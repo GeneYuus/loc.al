@@ -274,7 +274,10 @@ export function DiscoveryCacheSettingsPanel({
           className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-arena-fg-muted hover:text-arena-fg"
         >
           <RefreshCw
-            className={cn("h-3.5 w-3.5", loading && "animate-spin")}
+            className={cn(
+              "h-3.5 w-3.5",
+              loading && "animate-spin motion-reduce:animate-none"
+            )}
             aria-hidden="true"
           />
           <span>Refresh</span>
@@ -298,14 +301,14 @@ export function DiscoveryCacheSettingsPanel({
         <div className="relative h-1.5 w-full overflow-hidden bg-arena-surface">
           <div
             className={cn(
-              "h-full transition-all",
+              "h-full w-full origin-left transition-transform duration-150 ease-out",
               pct >= 95
                 ? "bg-arena-private-fg"
                 : pct >= 80
                   ? "bg-arena-fg"
                   : "bg-arena-open-fg"
             )}
-            style={{ width: `${pct}%` }}
+            style={{ transform: `scaleX(${Math.max(0, Math.min(1, pct / 100))})` }}
           />
           <div
             title="95% LRU Auto-GC trigger"
@@ -503,7 +506,7 @@ export function DiscoveryCacheSettingsPanel({
               <RefreshCw
                 className={cn(
                   "h-3.5 w-3.5",
-                  syncingMiniflux && "animate-spin"
+                  syncingMiniflux && "animate-spin motion-reduce:animate-none"
                 )}
                 aria-hidden="true"
               />

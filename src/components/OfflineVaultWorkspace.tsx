@@ -406,7 +406,7 @@ export function OfflineVaultWorkspace() {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <main className="arena-page-shell pb-24 max-[520px]:pb-[86px]">
+      <main className="arena-page-shell min-[521px]:pb-24">
         {/* Clean Are.na Breadcrumb Header */}
         <section aria-label="Offline replication header" className="pb-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
@@ -640,7 +640,8 @@ export function OfflineVaultWorkspace() {
                                 <RotateCcw
                                   className={cn(
                                     "h-3 w-3",
-                                    isRestoring && "animate-spin"
+                                    isRestoring &&
+                                      "animate-spin motion-reduce:animate-none"
                                   )}
                                   aria-hidden="true"
                                 />
@@ -1029,7 +1030,7 @@ export function OfflineVaultWorkspace() {
                     checked={showLandingSplash}
                     disabled={savingSplashPref}
                     onChange={(e) => void setShowLandingSplash(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 accent-black"
+                    className="mt-0.5 h-4 w-4 accent-[var(--arena-fg)]"
                   />
                 </label>
               </div>

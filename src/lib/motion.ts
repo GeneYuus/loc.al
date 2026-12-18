@@ -1,144 +1,70 @@
 import type { Transition, Variants } from "motion/react";
 
 /**
- * Adaptive display-refresh-rate spring physics with crisp, zero-bounce settle.
- * Strictly animates GPU compositor properties (transform & opacity) synchronized
- * to native vsync (60Hz / 120Hz ProMotion / 144Hz+ — never frame-capped).
+ * Strictly stationary opacity-only motion core (Pass 45).
+ *
+ * Every transition uses pure opacity micro-fades (zero x/y/scale/rotate
+ * spatial displacement and zero spring physics) so frosted glass surfaces
+ * stay locked to the compositor grid with zero backdrop-filter settle hitch.
  */
-export const IOS_SPRING_SNAPPY: Transition = {
-  type: "spring",
-  stiffness: 460,
-  damping: 38,
-  mass: 0.85,
+export const FADE_EASE = [0.2, 0, 0, 1] as const;
+
+export const FADE_INSTANT: Transition = {
+  duration: 0.08,
+  ease: FADE_EASE,
 };
 
-export const IOS_SPRING_TAB: Transition = {
-  type: "spring",
-  stiffness: 540,
-  damping: 42,
-  mass: 0.78,
+export const FADE_FAST: Transition = {
+  duration: 0.11,
+  ease: FADE_EASE,
 };
 
-export const IOS_SPRING_SLIDE: Transition = {
-  type: "spring",
-  stiffness: 430,
-  damping: 37,
-  mass: 0.9,
+export const FADE_SURFACE: Transition = {
+  duration: 0.14,
+  ease: FADE_EASE,
 };
 
-export const IOS_BACKDROP_TRANSITION: Transition = {
-  duration: 0.19,
-  ease: [0.16, 1, 0.3, 1],
+export const FADE_EXIT: Transition = {
+  duration: 0.1,
+  ease: FADE_EASE,
 };
 
 export const backdropVariants: Variants = {
   hidden: { opacity: 0 },
-  visible: { opacity: 1, transition: IOS_BACKDROP_TRANSITION },
-  exit: { opacity: 0, transition: { duration: 0.15, ease: [0.16, 1, 0.3, 1] } },
+  visible: { opacity: 1, transition: FADE_SURFACE },
+  exit: { opacity: 0, transition: FADE_EXIT },
 };
 
 export const glassModalVariants: Variants = {
-  hidden: { opacity: 0, scale: 0.96, y: 12 },
-  visible: {
-    opacity: 1,
-    scale: 1,
-    y: 0,
-    transition: IOS_SPRING_SNAPPY,
-  },
-  exit: {
-    opacity: 0,
-    scale: 0.97,
-    y: 8,
-    transition: { duration: 0.14, ease: [0.16, 1, 0.3, 1] },
-  },
+  hidden: { opacity: 0 },
+  visible: { opacity: 1, transition: FADE_SURFACE },
+  exit: { opacity: 0, transition: FADE_EXIT },
 };
 
 export const glassPopoverVariants: Variants = {
-  hidden: { opacity: 0, y: -4 },
-  visible: {
-    opacity: 1,
-    y: 0,
-    transition: { duration: 0.16, ease: [0.16, 1, 0.3, 1] },
-  },
-  exit: {
-    opacity: 0,
-    y: -3,
-    transition: { duration: 0.12, ease: [0.16, 1, 0.3, 1] },
-  },
+  hidden: { opacity: 0 },
+  visible: { opacity: 1, transition: FADE_FAST },
+  exit: { opacity: 0, transition: FADE_EXIT },
 };
 
-export const glassPopoverUpVariants: Variants = {
-  hidden: { opacity: 0, y: 6 },
-  visible: {
-    opacity: 1,
-    y: 0,
-    transition: { duration: 0.16, ease: [0.16, 1, 0.3, 1] },
-  },
-  exit: {
-    opacity: 0,
-    y: 4,
-    transition: { duration: 0.12, ease: [0.16, 1, 0.3, 1] },
-  },
+export const glassPopoverUpVariants: Variants = glassPopoverVariants;
+
+export const sheetBottomVariants: Variants = glassModalVariants;
+
+export const glassToastVariants: Variants = {
+  hidden: { opacity: 0 },
+  visible: { opacity: 1, transition: FADE_FAST },
+  exit: { opacity: 0, transition: FADE_EXIT },
 };
 
-export const drawerLeftVariants: Variants = {
-  hidden: { x: "-100%", opacity: 0.6 },
-  visible: {
-    x: 0,
-    opacity: 1,
-    transition: IOS_SPRING_SLIDE,
-  },
-  exit: {
-    x: "-100%",
-    opacity: 0.6,
-    transition: { duration: 0.18, ease: [0.32, 0.72, 0, 1] },
-  },
-};
-
-export const sheetBottomVariants: Variants = {
-  hidden: { y: "100%", opacity: 0.7 },
-  visible: {
-    y: 0,
-    opacity: 1,
-    transition: IOS_SPRING_SLIDE,
-  },
-  exit: {
-    y: "100%",
-    opacity: 0.7,
-    transition: { duration: 0.18, ease: [0.32, 0.72, 0, 1] },
-  },
-};
-
-export const lightboxSlideVariants: Variants = {
-  enter: (direction: number) => ({
-    x: direction === 0 ? 0 : direction > 0 ? 44 : -44,
-    opacity: 0,
-    scale: 0.992,
-  }),
-  center: {
-    x: 0,
-    opacity: 1,
-    scale: 1,
-    transition: IOS_SPRING_SLIDE,
-  },
-  exit: (direction: number) => ({
-    x: direction === 0 ? 0 : direction > 0 ? -36 : 36,
-    opacity: 0,
-    scale: 0.992,
-    transition: { duration: 0.14, ease: [0.16, 1, 0.3, 1] },
-  }),
+export const lightboxCrossfadeVariants: Variants = {
+  enter: { opacity: 0 },
+  center: { opacity: 1, transition: FADE_INSTANT },
+  exit: { opacity: 0, transition: FADE_INSTANT },
 };
 
 export const settingsPanelVariants: Variants = {
-  hidden: { opacity: 0, y: 4 },
-  visible: {
-    opacity: 1,
-    y: 0,
-    transition: { duration: 0.14, ease: [0.16, 1, 0.3, 1] },
-  },
-  exit: {
-    opacity: 0,
-    y: -2,
-    transition: { duration: 0.1 },
-  },
+  hidden: { opacity: 0 },
+  visible: { opacity: 1, transition: FADE_FAST },
+  exit: { opacity: 0, transition: FADE_INSTANT },
 };

@@ -262,7 +262,7 @@ export function ArenaConnectionSection({
                   <RefreshCw
                     className={cn(
                       "h-3.5 w-3.5",
-                      triggerBusy !== null && "animate-spin"
+                      triggerBusy !== null && "animate-spin motion-reduce:animate-none"
                     )}
                     aria-hidden="true"
                   />

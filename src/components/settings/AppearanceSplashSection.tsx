@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState } from "react";
-import { motion } from "motion/react";
 import {
   Check,
   LayoutGrid,
@@ -17,7 +16,6 @@ import { useAuth } from "@/components/AuthProvider";
 import { QuietInfoPopover } from "@/components/QuietInfoPopover";
 import { useVaultOverlay } from "@/components/VaultOverlayProvider";
 import { useTheme } from "@/hooks/use-theme";
-import { IOS_SPRING_SNAPPY } from "@/lib/motion";
 import { safeReadJson } from "@/lib/route-cache";
 import {
   ARENA_THEME_METADATA,
@@ -458,14 +456,11 @@ export function AppearanceSplashSection() {
               className={cn(
                 "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors",
                 showLandingSplash
-                  ? "border-arena-fg bg-arena-fg"
-                  : "border-arena-border-strong bg-arena-bg"
+                  ? "justify-end border-arena-fg bg-arena-fg"
+                  : "justify-start border-arena-border-strong bg-arena-bg"
               )}
             >
-              <motion.span
-                initial={false}
-                animate={{ x: showLandingSplash ? 16 : 0 }}
-                transition={IOS_SPRING_SNAPPY}
+              <span
                 className={cn(
                   "block h-3.5 w-3.5 rounded-full shadow-sm",
                   showLandingSplash ? "bg-arena-bg" : "bg-arena-fg-muted"

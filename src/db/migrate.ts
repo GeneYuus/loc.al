@@ -382,6 +382,7 @@ const STARTUP_DDL_STATEMENTS: readonly string[] = [
     PRIMARY KEY (user_id, arena_channel_id)
   );`,
   `CREATE INDEX IF NOT EXISTS dismissed_followed_channels_user_idx ON dismissed_followed_channels(user_id);`,
+  `CREATE INDEX IF NOT EXISTS connections_channel_pin_pos_idx ON connections(channel_id, is_pinned DESC, position ASC, connected_at DESC);`,
 ];
 
 /**

@@ -13,6 +13,7 @@ import { useRouter } from "next/navigation";
 import { useAuth } from "@/components/AuthProvider";
 import { SyncToastProvider } from "@/components/SyncToastProvider";
 import { TopBar, type TopBarShortcutsHandle } from "@/components/TopBar";
+import { UploadProgressToast } from "@/components/UploadProgressToast";
 import { useGlobalShortcuts } from "@/hooks/use-global-shortcuts";
 import type { ChannelSummary } from "@/lib/types";
 
@@ -23,14 +24,23 @@ export interface ChromePageOverride {
   onChannelCreated?: (channel: ChannelSummary) => void;
 }
 
-interface AppChromeContextValue {
+interface AppChromeSearchBinding {
+  query: string;
+  onChange: (query: string) => void;
+}
+
+interface AppChromeSearchContextValue {
   searchQuery?: string;
   onSearchChange?: (query: string) => void;
+}
+
+interface AppChromeSearchActionsValue {
+  setSearchBinding: (binding: AppChromeSearchBinding | null) => void;
+}
+
+interface AppChromeContextValue {
   defaultChannelId: string | null;
   onChannelCreated?: (channel: ChannelSummary) => void;
-  setSearchBinding: (
-    binding: { query: string; onChange: (query: string) => void } | null
-  ) => void;
   setDefaultChannelId: (channelId: string | null) => void;
   registerChannelCreatedHandler: (
     handler: (channel: ChannelSummary) => void
@@ -40,13 +50,17 @@ interface AppChromeContextValue {
 }
 
 const AppChromeContext = createContext<AppChromeContextValue | null>(null);
+const AppChromeSearchContext = createContext<AppChromeSearchContextValue>({});
+const AppChromeSearchActionsContext =
+  createContext<AppChromeSearchActionsValue>({
+    setSearchBinding: () => {},
+  });
 
 export function useAppChrome(): AppChromeContextValue {
   const ctx = useContext(AppChromeContext);
   if (!ctx) {
     return {
       defaultChannelId: null,
-      setSearchBinding: () => {},
       setDefaultChannelId: () => {},
       registerChannelCreatedHandler: () => () => {},
       openNewChannel: () => {},
@@ -54,6 +68,47 @@ export function useAppChrome(): AppChromeContextValue {
     };
   }
   return ctx;
+}
+
+export function useAppChromeSearch(): AppChromeSearchContextValue {
+  return useContext(AppChromeSearchContext);
+}
+
+/**
+ * Isolated provider for page-bound search query state so typing in SearchWorkspace
+ * only re-renders TopBarSearchBox, never AppChrome or sibling consumers.
+ */
+function AppChromeSearchProvider({ children }: { children: React.ReactNode }) {
+  const [searchBinding, setSearchBindingState] =
+    useState<AppChromeSearchBinding | null>(null);
+
+  const setSearchBinding = useCallback(
+    (binding: AppChromeSearchBinding | null) => {
+      setSearchBindingState(binding);
+    },
+    []
+  );
+
+  const searchActions = useMemo<AppChromeSearchActionsValue>(
+    () => ({ setSearchBinding }),
+    [setSearchBinding]
+  );
+
+  const searchValue = useMemo<AppChromeSearchContextValue>(
+    () => ({
+      searchQuery: searchBinding?.query,
+      onSearchChange: searchBinding?.onChange,
+    }),
+    [searchBinding]
+  );
+
+  return (
+    <AppChromeSearchActionsContext.Provider value={searchActions}>
+      <AppChromeSearchContext.Provider value={searchValue}>
+        {children}
+      </AppChromeSearchContext.Provider>
+    </AppChromeSearchActionsContext.Provider>
+  );
 }
 
 /**
@@ -99,7 +154,7 @@ export function useChromeSearchBinding(
   query: string,
   onChange: (next: string) => void
 ): void {
-  const { setSearchBinding } = useAppChrome();
+  const { setSearchBinding } = useContext(AppChromeSearchActionsContext);
   const onChangeRef = useRef(onChange);
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -130,10 +185,6 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
   const { authenticated } = useAuth();
   const topBarShortcutsRef = useRef<TopBarShortcutsHandle | null>(null);
 
-  const [searchBinding, setSearchBindingState] = useState<{
-    query: string;
-    onChange: (query: string) => void;
-  } | null>(null);
   const [defaultChannelId, setDefaultChannelId] = useState<string | null>(null);
   const channelCreatedListenersRef = useRef<
     Set<(channel: ChannelSummary) => void>
@@ -172,13 +223,6 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
     canOpenAddBlock: authenticated,
   });
 
-  const setSearchBinding = useCallback(
-    (binding: { query: string; onChange: (query: string) => void } | null) => {
-      setSearchBindingState(binding);
-    },
-    []
-  );
-
   const registerChannelCreatedHandler = useCallback(
     (handler: (channel: ChannelSummary) => void) => {
       channelCreatedListenersRef.current.add(handler);
@@ -201,24 +245,19 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
 
   const value = useMemo<AppChromeContextValue>(
     () => ({
-      searchQuery: searchBinding?.query,
-      onSearchChange: searchBinding?.onChange,
       defaultChannelId,
       onChannelCreated: hasChannelCreatedListener
         ? dispatchChannelCreated
         : undefined,
-      setSearchBinding,
       setDefaultChannelId,
       registerChannelCreatedHandler,
       openNewChannel,
       openArenaConnect,
     }),
     [
-      searchBinding,
       defaultChannelId,
       hasChannelCreatedListener,
       dispatchChannelCreated,
-      setSearchBinding,
       registerChannelCreatedHandler,
       openNewChannel,
       openArenaConnect,
@@ -227,17 +266,23 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
 
   return (
     <AppChromeContext.Provider value={value}>
-      <TopBar
-        shortcutsRef={topBarShortcutsRef}
-        searchQuery={searchBinding?.query}
-        onSearchChange={searchBinding?.onChange}
-        defaultChannelId={defaultChannelId}
-        onChannelCreated={
-          hasChannelCreatedListener ? dispatchChannelCreated : undefined
-        }
-      />
-      {children}
-      <SyncToastProvider />
+      <AppChromeSearchProvider>
+        <TopBar
+          shortcutsRef={topBarShortcutsRef}
+          defaultChannelId={defaultChannelId}
+          onChannelCreated={
+            hasChannelCreatedListener ? dispatchChannelCreated : undefined
+          }
+        />
+        {children}
+      </AppChromeSearchProvider>
+      <div
+        data-toast-stack="true"
+        className="pointer-events-none fixed z-[77] flex flex-col gap-2 min-[521px]:bottom-5 min-[521px]:right-5 min-[521px]:items-end max-[520px]:inset-x-4 max-[520px]:top-[calc(env(safe-area-inset-top)+12px)] max-[520px]:items-center"
+      >
+        <UploadProgressToast embedded />
+        <SyncToastProvider embedded />
+      </div>
     </AppChromeContext.Provider>
   );
 }

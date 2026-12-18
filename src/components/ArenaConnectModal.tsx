@@ -168,11 +168,12 @@ export function ArenaConnectModal({
           <LiquidGlassSurface
             ref={dialogRef}
             variant="modal"
+            specularSheen
             variants={glassModalVariants}
             initial="hidden"
             animate="visible"
             exit="exit"
-            className="arena-liquid-glass max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl text-arena-fg"
+            className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl text-arena-fg"
           >
         <div className="flex items-center justify-between gap-4 border-b border-arena-border px-5 py-4">
           <h2
@@ -218,7 +219,7 @@ export function ArenaConnectModal({
                   className="inline-flex cursor-pointer items-center gap-1.5 border border-arena-fg bg-arena-fg px-3.5 py-2 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:opacity-50"
                 >
                   <RefreshCw
-                    className={`h-3.5 w-3.5 ${phase === "syncing" ? "animate-spin" : ""}`}
+                    className={`h-3.5 w-3.5 ${phase === "syncing" ? "animate-spin motion-reduce:animate-none" : ""}`}
                     aria-hidden="true"
                   />
                   <span>{phase === "syncing" ? "Syncing..." : "Sync now"}</span>

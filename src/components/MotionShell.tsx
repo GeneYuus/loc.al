@@ -2,12 +2,12 @@
 
 import React from "react";
 import { domAnimation, LazyMotion, MotionConfig } from "motion/react";
-import { IOS_SPRING_SNAPPY } from "@/lib/motion";
+import { FADE_FAST } from "@/lib/motion";
 
 export function MotionShell({ children }: { children: React.ReactNode }) {
   return (
     <LazyMotion features={domAnimation}>
-      <MotionConfig reducedMotion="user" transition={IOS_SPRING_SNAPPY}>
+      <MotionConfig reducedMotion="user" transition={FADE_FAST}>
         {children}
       </MotionConfig>
     </LazyMotion>

@@ -50,78 +50,37 @@ describe("Pass 39 — Ultra-Refined Whisper-Subtle 3D iOS Liquid Glass", () => {
     const dawnBlock = extractCssBlock(css, '[data-theme="dawn"]');
     const duskBlock = extractCssBlock(css, '[data-theme="dusk"]');
 
-    // Light
-    assert.match(lightBlock, /--arena-glass-bg:\s*rgba\(255,\s*255,\s*255,\s*0\.68\);/);
-    assert.match(lightBlock, /--arena-glass-bg-elevated:\s*rgba\(255,\s*255,\s*255,\s*0\.78\);/);
-    assert.match(lightBlock, /--arena-glass-bar-bg:\s*rgba\(255,\s*255,\s*255,\s*0\.64\);/);
-    assert.match(lightBlock, /--arena-glass-pill-bg:\s*rgba\(255,\s*255,\s*255,\s*0\.60\);/);
-    assert.match(lightBlock, /--arena-glass-border:\s*rgba\(0,\s*0,\s*0,\s*0\.07\);/);
-    assert.match(lightBlock, /--arena-glass-rim-top:\s*rgba\(255,\s*255,\s*255,\s*0\.78\);/);
-    assert.match(lightBlock, /--arena-glass-bevel-top:\s*rgba\(255,\s*255,\s*255,\s*0\.22\);/);
-    assert.match(lightBlock, /--arena-glass-rim-bottom:\s*rgba\(0,\s*0,\s*0,\s*0\.035\);/);
-    assert.match(lightBlock, /--arena-scrim:\s*rgba\(15,\s*15,\s*18,\s*0\.24\);/);
-    assert.match(lightBlock, /rgba\(255,\s*255,\s*255,\s*0\.14\)\s+0%/);
-
-    // Dark (#000 OLED — zero chalky white outline)
-    assert.match(darkBlock, /--arena-glass-bg:\s*rgba\(18,\s*18,\s*20,\s*0\.62\);/);
-    assert.match(darkBlock, /--arena-glass-bg-elevated:\s*rgba\(16,\s*16,\s*18,\s*0\.74\);/);
-    assert.match(darkBlock, /--arena-glass-bar-bg:\s*rgba\(0,\s*0,\s*0,\s*0\.56\);/);
-    assert.match(darkBlock, /--arena-glass-pill-bg:\s*rgba\(18,\s*18,\s*20,\s*0\.52\);/);
-    assert.match(darkBlock, /--arena-glass-border:\s*rgba\(255,\s*255,\s*255,\s*0\.08\);/);
-    assert.match(darkBlock, /--arena-glass-rim-top:\s*rgba\(255,\s*255,\s*255,\s*0\.11\);/);
-    assert.match(darkBlock, /--arena-glass-bevel-top:\s*rgba\(255,\s*255,\s*255,\s*0\.025\);/);
-    assert.match(darkBlock, /--arena-glass-rim-bottom:\s*rgba\(255,\s*255,\s*255,\s*0\.035\);/);
-    assert.match(darkBlock, /--arena-scrim:\s*rgba\(0,\s*0,\s*0,\s*0\.52\);/);
-    assert.match(darkBlock, /rgba\(255,\s*255,\s*255,\s*0\.035\)\s+0%/);
-
-    // Dawn
-    assert.match(dawnBlock, /--arena-glass-bg:\s*rgba\(245,\s*241,\s*240,\s*0\.70\);/);
-    assert.match(dawnBlock, /--arena-glass-bg-elevated:\s*rgba\(248,\s*244,\s*243,\s*0\.80\);/);
-    assert.match(dawnBlock, /--arena-glass-bar-bg:\s*rgba\(245,\s*241,\s*240,\s*0\.66\);/);
-    assert.match(dawnBlock, /--arena-glass-pill-bg:\s*rgba\(245,\s*241,\s*240,\s*0\.62\);/);
-    assert.match(dawnBlock, /--arena-glass-border:\s*rgba\(52,\s*44,\s*42,\s*0\.08\);/);
-    assert.match(dawnBlock, /--arena-glass-rim-top:\s*rgba\(255,\s*253,\s*251,\s*0\.72\);/);
-    assert.match(dawnBlock, /--arena-glass-bevel-top:\s*rgba\(255,\s*252,\s*250,\s*0\.20\);/);
-    assert.match(dawnBlock, /--arena-glass-rim-bottom:\s*rgba\(52,\s*44,\s*42,\s*0\.045\);/);
-    assert.match(dawnBlock, /--arena-scrim:\s*rgba\(52,\s*44,\s*42,\s*0\.22\);/);
-    assert.match(dawnBlock, /rgba\(255,\s*252,\s*250,\s*0\.14\)\s+0%/);
-
-    // Dusk
-    assert.match(duskBlock, /--arena-glass-bg:\s*rgba\(26,\s*25,\s*34,\s*0\.66\);/);
-    assert.match(duskBlock, /--arena-glass-bg-elevated:\s*rgba\(24,\s*23,\s*32,\s*0\.76\);/);
-    assert.match(duskBlock, /--arena-glass-bar-bg:\s*rgba\(22,\s*23,\s*30,\s*0\.60\);/);
-    assert.match(duskBlock, /--arena-glass-pill-bg:\s*rgba\(28,\s*27,\s*36,\s*0\.56\);/);
-    assert.match(duskBlock, /--arena-glass-border:\s*rgba\(231,\s*219,\s*240,\s*0\.09\);/);
-    assert.match(duskBlock, /--arena-glass-rim-top:\s*rgba\(231,\s*219,\s*240,\s*0\.13\);/);
-    assert.match(duskBlock, /--arena-glass-bevel-top:\s*rgba\(231,\s*219,\s*240,\s*0\.03\);/);
-    assert.match(duskBlock, /--arena-glass-rim-bottom:\s*rgba\(231,\s*219,\s*240,\s*0\.04\);/);
-    assert.match(duskBlock, /--arena-scrim:\s*rgba\(10,\s*10,\s*16,\s*0\.54\);/);
-    assert.match(duskBlock, /rgba\(231,\s*219,\s*240,\s*0\.035\)\s+0%/);
-
-    // Calibrated 0.5px catchlights & 1px 2px bevel across all 4 themes
+    // Restrained monochrome 4-theme Specular FX tokens (aligned Pass 45)
     for (const block of [lightBlock, darkBlock, dawnBlock, duskBlock]) {
-      assert.match(block, /inset 0 0\.5px 0 0 var\(--arena-glass-rim-top\)/);
-      assert.match(block, /inset 0 1px 2px 0 var\(--arena-glass-bevel-top\)/);
-      assert.match(block, /inset 0 -0\.5px 0 0 var\(--arena-glass-rim-bottom\)/);
+      assert.match(block, /--spec-popover-bg:/);
+      assert.match(block, /--spec-modal-bg:/);
+      assert.match(block, /--spec-pill-bg:/);
+      assert.match(block, /--spec-border:/);
+      assert.match(block, /--spec-rim-top:/);
+      assert.match(block, /--spec-rim-side:/);
+      assert.match(block, /--spec-rim-bottom:/);
+      assert.match(block, /--spec-sheen-peak:/);
+      assert.match(block, /--spec-sheen-mid:/);
+      assert.match(block, /--arena-scrim:/);
+      assert.doesNotMatch(block, /inset 0 1px 2px/);
       assert.doesNotMatch(block, /brightness\(/);
     }
   });
 
-  it("configures flush .arena-liquid-glass-bar without sheen/top-rim and adds popover-safe .arena-liquid-glass-pill with reduced-transparency degradation", () => {
+  it("configures popover-safe .arena-spec-pill and .arena-liquid-glass-pill with reduced-transparency degradation", () => {
     const css = readSrc("src/app/globals.css");
 
-    const barBlock = extractCssBlock(css, ".arena-liquid-glass-bar {");
-    assert.match(barBlock, /background-image:\s*none;/);
-    assert.doesNotMatch(barBlock, /--arena-glass-rim-top/);
-    assert.match(barBlock, /inset 0 -0\.5px 0 0 var\(--arena-glass-rim-bottom\)/);
-    assert.match(barBlock, /isolation:\s*isolate;/);
-    assert.match(barBlock, /contain:\s*style;/);
-    assert.doesNotMatch(barBlock, /contain:\s*[^;]*paint/);
+    const specPillBlock = extractCssBlock(css, ".arena-spec-pill {");
+    assert.match(specPillBlock, /background-color:\s*var\(--spec-pill-bg\);/);
+    assert.match(specPillBlock, /backdrop-filter:\s*var\(--spec-pill-filter\);/);
+    assert.match(specPillBlock, /box-shadow:\s*var\(--spec-shadow-pill\);/);
+    assert.match(specPillBlock, /contain:\s*style;/);
+    assert.doesNotMatch(specPillBlock, /contain:\s*[^;]*paint/);
 
     const pillBlock = extractCssBlock(css, ".arena-liquid-glass-pill {");
-    assert.match(pillBlock, /background-color:\s*var\(--arena-glass-pill-bg\);/);
-    assert.match(pillBlock, /backdrop-filter:\s*var\(--arena-glass-bar-filter\);/);
-    assert.match(pillBlock, /box-shadow:\s*var\(--arena-glass-pill-shadow\);/);
+    assert.match(pillBlock, /background-color:\s*var\(--spec-pill-bg\);/);
+    assert.match(pillBlock, /backdrop-filter:\s*var\(--spec-pill-filter\);/);
+    assert.match(pillBlock, /box-shadow:\s*var\(--spec-shadow-pill\);/);
     assert.match(pillBlock, /isolation:\s*isolate;/);
     assert.match(pillBlock, /contain:\s*style;/);
     assert.doesNotMatch(pillBlock, /contain:\s*[^;]*paint/);
@@ -130,23 +89,22 @@ describe("Pass 39 — Ultra-Refined Whisper-Subtle 3D iOS Liquid Glass", () => {
       css,
       "@media (prefers-reduced-transparency: reduce)"
     );
-    assert.match(reducedTransparencyBlock, /\.arena-liquid-glass-pill,/);
-    assert.match(
-      reducedTransparencyBlock,
-      /\.arena-liquid-glass-bar,\s*\.arena-liquid-glass-pill\s*\{[\s\S]*?background-color:\s*var\(--arena-bg\);/
-    );
+    assert.match(reducedTransparencyBlock, /\.arena-spec-pill,/);
+    assert.match(reducedTransparencyBlock, /\.arena-liquid-glass-pill\s*\{/);
+    assert.match(reducedTransparencyBlock, /background-color:\s*var\(--arena-bg\);/);
   });
 
-  it("maps LiquidGlassSurface pill variant to arena-liquid-glass-pill with zero pointermove or RAF logic", () => {
+  it("maps LiquidGlassSurface pill variant to arena-spec-surface arena-spec-pill and delegates opt-in sheen to useSpecularSheen", () => {
     const surface = readSrc("src/components/LiquidGlassSurface.tsx");
 
-    assert.match(surface, /pill:\s*"arena-liquid-glass-pill"/);
-    assert.match(surface, /cls === "arena-liquid-glass-pill"/);
+    assert.match(surface, /pill:\s*"arena-spec-surface arena-spec-pill"/);
+    assert.match(surface, /cls === "arena-spec-pill"/);
+    assert.match(surface, /useSpecularSheen\(internalRef,\s*specularSheen\)/);
     assert.doesNotMatch(surface, /pointermove|onPointerMove|mousemove|onMouseMove/);
     assert.doesNotMatch(surface, /requestAnimationFrame|getBoundingClientRect/);
   });
 
-  it("wires transparent glass chrome in EditToggleModal, BlockLightbox modal rail, and TopBar mobile sheets", () => {
+  it("wires restrained glass chrome in EditToggleModal and TopBar mobile sheets, and pure matte BlockLightbox", () => {
     const editModal = readSrc("src/components/EditToggleModal.tsx");
     const lightbox = readSrc("src/components/BlockLightbox.tsx");
     const topBar = readSrc("src/components/TopBar.tsx");
@@ -157,33 +115,27 @@ describe("Pass 39 — Ultra-Refined Whisper-Subtle 3D iOS Liquid Glass", () => {
     assert.match(editModal, /border-t border-\[var\(--arena-glass-border\)\] bg-transparent px-5 py-3/);
     assert.doesNotMatch(editModal, /bg-\[var\(--arena-surface\)\]\/55/);
 
-    // BlockLightbox: transparent modal outer wrapper & metadata rail, solid bg-arena-bg on media stage & page mode
-    assert.match(
-      lightbox,
-      /mode === "modal"\s*\?\s*"h-full bg-transparent max-\[520px\]:overflow-y-auto min-\[521px\]:overflow-hidden"\s*:\s*"min-h-\[calc\(100dvh-57px\)\] bg-arena-bg"/
-    );
+    // BlockLightbox: pure matte Are.na shell & inspector rail (zero glass/blur)
+    assert.doesNotMatch(lightbox, /LiquidGlassSurface/);
     assert.match(
       lightbox,
       /flex-col items-center justify-center overflow-x-hidden bg-arena-bg min-\[521px\]:h-full/
     );
-    assert.match(
-      lightbox,
-      /<aside[\s\S]*?mode === "modal" \? "bg-transparent" : "bg-arena-bg"/
-    );
+    assert.match(lightbox, /<aside[\s\S]*?bg-arena-bg/);
 
-    // TopBar: subtle glass on mobile popovers anchored mb-3 above variant="pill" dock
+    // TopBar: floating specular popovers anchored mb-3 above variant="pill" dock
     assert.match(
       topBar,
-      /key="mobile-create-sheet"[\s\S]*?className="arena-liquid-glass-subtle[^"]*mb-3/
+      /key="mobile-create-sheet"[\s\S]*?variant="popover"[\s\S]*?mb-3/
     );
     assert.match(
       topBar,
-      /key="mobile-profile-sheet"[\s\S]*?className="arena-liquid-glass-subtle[^"]*mb-3/
+      /key="mobile-profile-sheet"[\s\S]*?variant="popover"[\s\S]*?mb-3/
     );
-    assert.match(topBar, /<LiquidGlassSurface[\s\S]*?variant="pill"/);
+    assert.match(topBar, /<LiquidGlassSurface[\s\S]*?variant="pill"[\s\S]*?specularSheen/);
   });
 
-  it("enforces strict Canvas vs Chrome purity — zero canvas block cards or channel strips use LiquidGlassSurface or .arena-liquid-glass*", () => {
+  it("enforces strict Canvas vs Chrome purity — zero canvas block cards or channel strips use LiquidGlassSurface, .arena-liquid-glass*, or .arena-spec-surface", () => {
     const canvasFiles = [
       "src/components/BlockCard.tsx",
       "src/components/HomeWorkspace.tsx",
@@ -197,8 +149,8 @@ describe("Pass 39 — Ultra-Refined Whisper-Subtle 3D iOS Liquid Glass", () => {
       const content = readSrc(file);
       assert.doesNotMatch(
         content,
-        /LiquidGlassSurface|arena-liquid-glass/,
-        `${file} must keep pure Are.na canvas without LiquidGlassSurface or .arena-liquid-glass*`
+        /LiquidGlassSurface|arena-liquid-glass|arena-spec-surface/,
+        `${file} must keep pure Are.na canvas without LiquidGlassSurface, .arena-liquid-glass*, or .arena-spec-surface`
       );
     }
   });

@@ -225,7 +225,7 @@ export function EditToggleModal({
           >
             <LiquidGlassSurface
               variant="modal"
-              interactiveSheen={false}
+              specularSheen
               className={`flex max-h-[86dvh] w-full flex-col overflow-hidden ${
                 isMobileSheet
                   ? "rounded-t-2xl rounded-b-none border-b-0"

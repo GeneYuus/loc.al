@@ -9,7 +9,7 @@ import React, {
   useSyncExternalStore,
 } from "react";
 import Link from "next/link";
-import { AnimatePresence, motion } from "motion/react";
+import { motion } from "motion/react";
 import {
   ArrowRight,
   Check,
@@ -34,7 +34,6 @@ import {
   EditToggleModal,
   type EditToggleModalSection,
 } from "@/components/EditToggleModal";
-import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
 import { MarkdownProse } from "@/components/MarkdownProse";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import {
@@ -47,7 +46,7 @@ import { isSafeHttpUrl, toMediaUrl } from "@/lib/media-url";
 import {
   backdropVariants,
   glassModalVariants,
-  lightboxSlideVariants,
+  lightboxCrossfadeVariants,
 } from "@/lib/motion";
 import { buildCanonicalBlockId } from "@/lib/pagination";
 import { safeReadJson } from "@/lib/route-cache";
@@ -274,15 +273,12 @@ export function BlockLightbox({
   const [reloadTick, setReloadTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
-  const [slideDirection, setSlideDirection] = useState(0);
 
   const handleStepPrev = useCallback(() => {
-    setSlideDirection(-1);
     onPrev?.();
   }, [onPrev]);
 
   const handleStepNext = useCallback(() => {
-    setSlideDirection(1);
     onNext?.();
   }, [onNext]);
   const loading =
@@ -292,30 +288,17 @@ export function BlockLightbox({
     loadedBlockId !== blockId &&
     !error;
 
-  const [title, setTitle] = useState(initialResolved.detail?.title ?? "");
-  const [descriptionMd, setDescriptionMd] = useState(
-    initialResolved.detail?.descriptionMd ?? ""
-  );
-  const [contentMd, setContentMd] = useState(
-    initialResolved.detail?.contentMd ?? ""
-  );
-  const [altText, setAltText] = useState(initialResolved.detail?.altText ?? "");
-  const [sourceUrl, setSourceUrl] = useState(
-    initialResolved.detail?.sourceUrl ?? ""
-  );
   const [editModalOpen, setEditModalOpen] = useState(false);
-  const [savingMeta, setSavingMeta] = useState(false);
-  const [deletingBlock, setDeletingBlock] = useState(false);
   const [metaSavedNotice, setMetaSavedNotice] = useState(false);
-  const editTitleInputRef = useRef<HTMLInputElement>(null);
+  const metaSavedTimerRef = useRef<number | null>(null);
+  const copiedLinkTimerRef = useRef<number | null>(null);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const [connectOpen, setConnectOpen] = useState(false);
+  const connectTriggerRef = useRef<HTMLButtonElement>(null);
   const [activeTab, setActiveTab] = useState<"connections" | "comments">(
     "connections"
   );
-  const [commentBody, setCommentBody] = useState("");
-  const [postingComment, setPostingComment] = useState(false);
 
   // Ephemeral discovery connect state
   const [discChannels, setDiscChannels] = useState<ChannelSummary[]>([]);
@@ -326,14 +309,20 @@ export function BlockLightbox({
   const [discConnectErr, setDiscConnectErr] = useState<string | null>(null);
 
   const bridgeWriteEnabled = arenaConnection?.scope === "write";
-  const [pushTargetChannel, setPushTargetChannel] = useState("");
-  const [pushSubmitting, setPushSubmitting] = useState(false);
-  const [pushError, setPushError] = useState<string | null>(null);
   const [pushJob, setPushJob] = useState<BridgeJobStatus | null>(null);
-  const [restoreBusy, setRestoreBusy] = useState(false);
-  const [restoreMessage, setRestoreMessage] = useState<string | null>(null);
-  const [restoreError, setRestoreError] = useState<string | null>(null);
-  const [shieldBusy, setShieldBusy] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (metaSavedTimerRef.current !== null) {
+        window.clearTimeout(metaSavedTimerRef.current);
+        metaSavedTimerRef.current = null;
+      }
+      if (copiedLinkTimerRef.current !== null) {
+        window.clearTimeout(copiedLinkTimerRef.current);
+        copiedLinkTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const layoutRef = useRef<HTMLDivElement>(null);
   const isWide = useSyncExternalStore(
@@ -499,11 +488,6 @@ export function BlockLightbox({
       nextResolved.detail && !nextResolved.isOptimistic ? (blockId ?? null) : null
     );
     setError(null);
-    setTitle(nextResolved.detail?.title ?? "");
-    setDescriptionMd(nextResolved.detail?.descriptionMd ?? "");
-    setContentMd(nextResolved.detail?.contentMd ?? "");
-    setAltText(nextResolved.detail?.altText ?? "");
-    setSourceUrl(nextResolved.detail?.sourceUrl ?? "");
     setConnectOpen(false);
     setEditModalOpen(false);
     setActiveTab("connections");
@@ -618,11 +602,6 @@ export function BlockLightbox({
       setCachedBlockDetail(hydrated);
       setError(null);
       setBlock(hydrated);
-      setTitle(hydrated.title ?? "");
-      setDescriptionMd(hydrated.descriptionMd ?? "");
-      setContentMd(hydrated.contentMd ?? "");
-      setAltText(hydrated.altText ?? "");
-      setSourceUrl(hydrated.sourceUrl ?? "");
       setLoadedBlockId(blockId);
     };
 
@@ -689,98 +668,57 @@ export function BlockLightbox({
     handleStepNext,
   ]);
 
-  const handleSaveMeta = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    if (!block) return;
-    if (!authenticated) {
-      promptSignIn("edit block metadata");
-      return;
-    }
-    setSavingMeta(true);
-    setError(null);
-
-    try {
-      const bodyPayload: Record<string, string | null> = {
-        title: title.trim() || null,
-        descriptionMd: descriptionMd.trim() || null,
-        altText: altText.trim() || null,
-        sourceUrl: sourceUrl.trim() || null,
-      };
-      if (block.type === "Text") {
-        bodyPayload.contentMd = contentMd;
-      }
-
-      const res = await fetch(`/api/blocks/${encodeURIComponent(block.id)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(bodyPayload),
-      });
-      if (res.status === 401) {
-        promptSignIn("edit block metadata");
-        return;
-      }
-      const data = await safeReadJson<{
-        block?: BlockDetail;
-        arenaSync?: ArenaSyncFeedback;
-        error?: string;
-      }>(res);
-      if (!res.ok || !data.block) {
-        setError(data.error ?? "Failed to save changes.");
-        return;
-      }
-      emitArenaSyncToast(data.arenaSync);
-      setBlock(data.block);
+  const handleMetaSaved = useCallback(
+    (updated: BlockDetail) => {
+      setBlock(updated);
       setEditModalOpen(false);
       setMetaSavedNotice(true);
-      window.setTimeout(() => setMetaSavedNotice(false), 1800);
+      if (metaSavedTimerRef.current !== null) {
+        window.clearTimeout(metaSavedTimerRef.current);
+      }
+      metaSavedTimerRef.current = window.setTimeout(() => {
+        metaSavedTimerRef.current = null;
+        setMetaSavedNotice(false);
+      }, 1800);
       emitVaultMutation({
         kind: "block-updated",
-        blockId: data.block.id,
+        blockId: updated.id,
       });
       onBlockChanged?.();
-    } catch {
-      setError("Network error while saving block.");
-    } finally {
-      setSavingMeta(false);
-    }
-  };
+    },
+    [onBlockChanged]
+  );
 
-  const handlePostComment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!block || !commentBody.trim()) return;
-    if (!authenticated) {
-      promptSignIn("post a comment");
-      return;
-    }
-    setPostingComment(true);
-    try {
-      const res = await fetch("/api/comments", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          blockId: block.id,
-          bodyMd: commentBody.trim(),
-        }),
+  const handleShieldUpdated = useCallback(
+    (updated: BlockDetail) => {
+      setBlock(updated);
+      onBlockChanged?.();
+    },
+    [onBlockChanged]
+  );
+
+  const handleBlockDeletedFromModal = useCallback(
+    (deletedId: string) => {
+      setEditModalOpen(false);
+      emitVaultMutation({
+        kind: "block-deleted",
+        blockId: deletedId,
       });
-      if (res.status === 401) {
-        promptSignIn("post a comment");
-        return;
-      }
-      if (res.ok) {
-        setCommentBody("");
-        emitVaultMutation({
-          kind: "block-updated",
-          blockId: block.id,
-        });
-        await loadBlock();
-        onBlockChanged?.();
-      }
-    } catch {
-      setError("Network error while posting comment.");
-    } finally {
-      setPostingComment(false);
-    }
-  };
+      onBlockDeleted?.(deletedId);
+      onClose?.();
+    },
+    [onBlockDeleted, onClose]
+  );
+
+  const handleCommentPosted = useCallback(async () => {
+    if (!block) return;
+    emitVaultMutation({
+      kind: "block-updated",
+      blockId: block.id,
+    });
+    await loadBlock();
+    onBlockChanged?.();
+  }, [block, loadBlock, onBlockChanged]);
 
   const handleDeleteComment = async (commentId: string) => {
     if (!authenticated) {
@@ -839,145 +777,6 @@ export function BlockLightbox({
       }
     } catch {
       setError("Network error while disconnecting block.");
-    }
-  };
-
-  const handleDeleteBlock = async () => {
-    if (!block) return;
-    if (!authenticated) {
-      promptSignIn("delete this block");
-      return;
-    }
-    setDeletingBlock(true);
-    setError(null);
-    try {
-      const res = await fetch(`/api/blocks/${encodeURIComponent(block.id)}`, {
-        method: "DELETE",
-      });
-      if (res.status === 401) {
-        promptSignIn("delete this block");
-        return;
-      }
-      if (res.ok) {
-        setEditModalOpen(false);
-        emitVaultMutation({
-          kind: "block-deleted",
-          blockId: block.id,
-        });
-        onBlockDeleted?.(block.id);
-        onClose?.();
-      } else {
-        const payload = await safeReadJson<{ error?: string }>(res);
-        setError(payload.error ?? "Failed to delete block.");
-      }
-    } catch {
-      setError("Network error while deleting block.");
-    } finally {
-      setDeletingBlock(false);
-    }
-  };
-
-  const handlePushToArena = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!block || !pushTargetChannel.trim()) return;
-    if (!authenticated) {
-      promptSignIn("push blocks to Are.na");
-      return;
-    }
-    setPushSubmitting(true);
-    setPushError(null);
-
-    try {
-      const res = await fetch("/api/bridge/push", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          localBlockId: block.id,
-          targetArenaChannel: pushTargetChannel.trim(),
-        }),
-      });
-      if (res.status === 401) {
-        promptSignIn("push blocks to Are.na");
-        return;
-      }
-      const data = (await res.json()) as {
-        job?: BridgeJobStatus;
-        error?: string;
-      };
-      if (!res.ok || !data.job) {
-        setPushError(data.error ?? "Unable to enqueue push to Are.na.");
-        return;
-      }
-      setPushJob(data.job);
-      setPushTargetChannel("");
-    } catch {
-      setPushError("Network error while enqueuing push to Are.na.");
-    } finally {
-      setPushSubmitting(false);
-    }
-  };
-
-  const handleToggleShield = async (nextShield: boolean) => {
-    if (!block) return;
-    if (!authenticated) {
-      promptSignIn("update auto-prune shield");
-      return;
-    }
-    setShieldBusy(true);
-    setError(null);
-    try {
-      const res = await fetch(`/api/blocks/${encodeURIComponent(block.id)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ protectFromPrune: nextShield }),
-      });
-      if (res.status === 401) {
-        promptSignIn("update auto-prune shield");
-        return;
-      }
-      const data = (await res.json()) as { block?: BlockDetail; error?: string };
-      if (!res.ok || !data.block) {
-        setError(data.error ?? "Unable to update shield.");
-        return;
-      }
-      setBlock(data.block);
-      onBlockChanged?.();
-    } catch {
-      setError("Network error while updating shield.");
-    } finally {
-      setShieldBusy(false);
-    }
-  };
-
-  const handleRestoreArchived = async (connectionId: string) => {
-    if (!authenticated) {
-      promptSignIn("restore archived blocks to Are.na");
-      return;
-    }
-    setRestoreBusy(true);
-    setRestoreError(null);
-    setRestoreMessage(null);
-    try {
-      const res = await fetch(
-        `/api/sync/restore/${encodeURIComponent(connectionId)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({}),
-        }
-      );
-      const data = (await res.json()) as { notice?: string; error?: string };
-      if (!res.ok) {
-        setRestoreError(data.error ?? "Unable to restore block.");
-        return;
-      }
-      setRestoreMessage(data.notice ?? "Restored to Are.na.");
-      loadBlock();
-      onBlockChanged?.();
-    } catch {
-      setRestoreError("Network error while restoring block.");
-    } finally {
-      setRestoreBusy(false);
     }
   };
 
@@ -1297,6 +1096,8 @@ export function BlockLightbox({
               <img
                 src={previewImageUrl}
                 alt={block?.altText || displayTitle || "Image block"}
+                decoding="async"
+                fetchPriority="high"
                 referrerPolicy="no-referrer"
                 className="max-[520px]:max-h-[calc(50dvh-2.5rem)] w-auto max-w-full object-contain min-[521px]:max-h-[calc(100dvh-7.5rem)]"
               />
@@ -1317,6 +1118,8 @@ export function BlockLightbox({
                   <img
                     src={previewImageUrl}
                     alt={block?.altText || displayTitle || "Link preview"}
+                    decoding="async"
+                    fetchPriority="high"
                     referrerPolicy="no-referrer"
                     className="max-[520px]:max-h-[38dvh] w-auto max-w-full object-contain min-[521px]:max-h-[58dvh]"
                   />
@@ -1360,6 +1163,8 @@ export function BlockLightbox({
                   <img
                     src={previewImageUrl}
                     alt={block?.altText || displayTitle || "Media preview"}
+                    decoding="async"
+                    fetchPriority="high"
                     referrerPolicy="no-referrer"
                     className="max-h-[72dvh] w-auto max-w-full object-contain"
                   />
@@ -1518,10 +1323,7 @@ export function BlockLightbox({
               }
             : undefined
         }
-        className={cn(
-          "flex w-full max-w-full min-w-0 box-border shrink-0 flex-col overflow-x-hidden min-[521px]:h-full min-[521px]:overflow-y-auto",
-          mode === "modal" ? "bg-transparent" : "bg-arena-bg"
-        )}
+        className="flex w-full max-w-full min-w-0 box-border shrink-0 flex-col overflow-x-hidden bg-arena-bg min-[521px]:h-full min-[521px]:overflow-y-auto"
       >
         {/* Desktop Top-Right Utility Bar (>= 521px): Exact Are.na <  >  × */}
         <div className="hidden w-full max-w-full min-w-0 box-border shrink-0 items-center justify-between gap-2 px-5 pt-3.5 pb-1 min-[521px]:flex">
@@ -1618,8 +1420,14 @@ export function BlockLightbox({
                                   .writeText(permalink)
                                   .then(() => {
                                     setCopiedLink(true);
-                                    window.setTimeout(
-                                      () => setCopiedLink(false),
+                                    if (copiedLinkTimerRef.current !== null) {
+                                      window.clearTimeout(copiedLinkTimerRef.current);
+                                    }
+                                    copiedLinkTimerRef.current = window.setTimeout(
+                                      () => {
+                                        copiedLinkTimerRef.current = null;
+                                        setCopiedLink(false);
+                                      },
                                       1800
                                     );
                                   })
@@ -1792,6 +1600,7 @@ export function BlockLightbox({
             <div className="relative w-full max-w-full min-w-0 box-border px-4 py-2.5 min-[521px]:px-5">
               <div className="flex w-full min-w-0 box-border items-center justify-between gap-2.5 rounded-[var(--arena-radius-1)] border border-arena-border px-3 py-2.5">
                 <button
+                  ref={connectTriggerRef}
                   type="button"
                   data-connect-trigger="true"
                   onClick={() => {
@@ -1812,14 +1621,7 @@ export function BlockLightbox({
                         promptSignIn("edit block settings");
                         return;
                       }
-                      setTitle(block.title ?? "");
-                      setDescriptionMd(block.descriptionMd ?? "");
-                      setContentMd(block.contentMd ?? "");
-                      setAltText(block.altText ?? "");
-                      setSourceUrl(block.sourceUrl ?? "");
                       setError(null);
-                      setPushError(null);
-                      setRestoreError(null);
                       setEditModalOpen(true);
                     }}
                     aria-haspopup="dialog"
@@ -1846,6 +1648,8 @@ export function BlockLightbox({
                     blockId={block.id}
                     blockTitle={block.title}
                     open={connectOpen}
+                    surface="matte"
+                    triggerRef={connectTriggerRef}
                     onClose={() => setConnectOpen(false)}
                     onConnectionsChanged={() => {
                       void loadBlock();
@@ -2106,7 +1910,7 @@ export function BlockLightbox({
                                   type="button"
                                   onClick={() => void handleDeleteComment(comment.id)}
                                   aria-label="Delete comment"
-                                  className="shrink-0 cursor-pointer opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 hover:text-arena-private-fg"
+                                  className="shrink-0 cursor-pointer p-1.5 opacity-0 transition-opacity max-[520px]:opacity-70 group-hover:opacity-100 focus-visible:opacity-100 hover:text-arena-private-fg"
                                 >
                                   <Trash2 className="h-3 w-3" aria-hidden="true" />
                                 </button>
@@ -2121,27 +1925,13 @@ export function BlockLightbox({
                         </p>
                       )}
 
-                      <form onSubmit={handlePostComment} className="space-y-2">
-                        <textarea
-                          rows={2}
-                          value={commentBody}
-                          onChange={(e) => setCommentBody(e.target.value)}
-                          placeholder="Add a comment..."
-                          aria-label="Add comment"
-                          className="w-full min-w-0 box-border resize-none rounded-[var(--arena-radius-1)] border border-transparent bg-arena-surface px-3 py-2 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:bg-arena-bg focus:outline-none"
-                        />
-                        {commentBody.trim().length > 0 && (
-                          <div className="flex justify-end">
-                            <button
-                              type="submit"
-                              disabled={postingComment}
-                              className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3 py-1 text-xs font-medium text-arena-bg disabled:opacity-50"
-                            >
-                              {postingComment ? "Posting..." : "Post"}
-                            </button>
-                          </div>
-                        )}
-                      </form>
+                      <BlockLightboxCommentComposer
+                        blockId={block.id}
+                        authenticated={authenticated}
+                        promptSignIn={promptSignIn}
+                        onCommentPosted={handleCommentPosted}
+                        onError={setError}
+                      />
                     </div>
                   )}
                 </div>
@@ -2158,8 +1948,396 @@ export function BlockLightbox({
     </div>
   );
 
+  const blockEditModal =
+    canOpenEditModal && block && editModalOpen ? (
+      <BlockLightboxEditModal
+        block={block}
+        displayTitle={displayTitle}
+        displayType={displayType}
+        canEditBlock={canEditBlock}
+        canShieldBlock={canShieldBlock}
+        canPushBlock={canPushBlock}
+        canDeleteBlock={canDeleteBlock}
+        authenticated={authenticated}
+        promptSignIn={promptSignIn}
+        pushJob={pushJob}
+        onPushJobCreated={setPushJob}
+        onClose={() => setEditModalOpen(false)}
+        onMetaSaved={handleMetaSaved}
+        onShieldUpdated={handleShieldUpdated}
+        onRestored={() => {
+          loadBlock();
+          onBlockChanged?.();
+        }}
+        onDeleted={handleBlockDeletedFromModal}
+      />
+    ) : null;
+
+  if (mode === "page") {
+    return (
+      <>
+        {innerLayout}
+        {blockEditModal}
+      </>
+    );
+  }
+
+  const activeSlideKey = blockId ?? discoveryItem?.id ?? "block";
+
+  return (
+    <>
+      <motion.div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Block inspector"
+        variants={backdropVariants}
+        initial="hidden"
+        animate="visible"
+        exit="exit"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) {
+            onClose?.();
+          }
+        }}
+        className="arena-scrim fixed inset-0 z-[70] h-full w-full max-w-full overflow-hidden p-0 min-[521px]:p-4 sm:p-5 lg:p-6"
+      >
+        <motion.div
+          ref={lightboxRef}
+          variants={glassModalVariants}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+          className="h-full w-full max-w-full min-w-0 overflow-hidden border border-arena-border bg-arena-bg min-[521px]:rounded-2xl"
+        >
+          <motion.div
+            key={activeSlideKey}
+            variants={lightboxCrossfadeVariants}
+            initial="enter"
+            animate="center"
+            className="h-full w-full"
+          >
+            {innerLayout}
+          </motion.div>
+        </motion.div>
+      </motion.div>
+      {blockEditModal}
+    </>
+  );
+}
+
+/**
+ * Isolated comment composer so typing in the textarea never re-renders the
+ * BlockLightbox media stage or metadata inspector.
+ */
+const BlockLightboxCommentComposer = React.memo(
+  function BlockLightboxCommentComposer({
+    blockId,
+    authenticated,
+    promptSignIn,
+    onCommentPosted,
+    onError,
+  }: {
+    blockId: string;
+    authenticated: boolean;
+    promptSignIn: (reason?: string) => void;
+    onCommentPosted: () => Promise<void>;
+    onError: (message: string) => void;
+  }) {
+    const [commentBody, setCommentBody] = useState("");
+    const [postingComment, setPostingComment] = useState(false);
+
+    const handlePostComment = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!commentBody.trim()) return;
+      if (!authenticated) {
+        promptSignIn("post a comment");
+        return;
+      }
+      setPostingComment(true);
+      try {
+        const res = await fetch("/api/comments", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            blockId,
+            bodyMd: commentBody.trim(),
+          }),
+        });
+        if (res.status === 401) {
+          promptSignIn("post a comment");
+          return;
+        }
+        if (res.ok) {
+          setCommentBody("");
+          await onCommentPosted();
+        }
+      } catch {
+        onError("Network error while posting comment.");
+      } finally {
+        setPostingComment(false);
+      }
+    };
+
+    return (
+      <form onSubmit={handlePostComment} className="space-y-2">
+        <textarea
+          rows={2}
+          value={commentBody}
+          onChange={(e) => setCommentBody(e.target.value)}
+          placeholder="Add a comment..."
+          aria-label="Add comment"
+          className="w-full min-w-0 box-border resize-none rounded-[var(--arena-radius-1)] border border-transparent bg-arena-surface px-3 py-2 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:bg-arena-bg focus:outline-none"
+        />
+        {commentBody.trim().length > 0 && (
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={postingComment}
+              className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3 py-1 text-xs font-medium text-arena-bg disabled:opacity-50"
+            >
+              {postingComment ? "Posting..." : "Post"}
+            </button>
+          </div>
+        )}
+      </form>
+    );
+  }
+);
+
+/**
+ * Isolated edit/sync/delete modal mounted ONLY while `editModalOpen === true`
+ * so form keystrokes never re-render the main BlockLightbox media stage.
+ */
+function BlockLightboxEditModal({
+  block,
+  displayTitle,
+  displayType,
+  canEditBlock,
+  canShieldBlock,
+  canPushBlock,
+  canDeleteBlock,
+  authenticated,
+  promptSignIn,
+  pushJob,
+  onPushJobCreated,
+  onClose,
+  onMetaSaved,
+  onShieldUpdated,
+  onRestored,
+  onDeleted,
+}: {
+  block: BlockDetail;
+  displayTitle: string | null;
+  displayType: string;
+  canEditBlock: boolean;
+  canShieldBlock: boolean;
+  canPushBlock: boolean;
+  canDeleteBlock: boolean;
+  authenticated: boolean;
+  promptSignIn: (reason?: string) => void;
+  pushJob: BridgeJobStatus | null;
+  onPushJobCreated: (job: BridgeJobStatus) => void;
+  onClose: () => void;
+  onMetaSaved: (updated: BlockDetail) => void;
+  onShieldUpdated: (updated: BlockDetail) => void;
+  onRestored: () => void;
+  onDeleted: (deletedId: string) => void;
+}) {
+  const [title, setTitle] = useState(block.title ?? "");
+  const [descriptionMd, setDescriptionMd] = useState(block.descriptionMd ?? "");
+  const [contentMd, setContentMd] = useState(block.contentMd ?? "");
+  const [altText, setAltText] = useState(block.altText ?? "");
+  const [sourceUrl, setSourceUrl] = useState(block.sourceUrl ?? "");
+  const [savingMeta, setSavingMeta] = useState(false);
+  const [deletingBlock, setDeletingBlock] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [pushTargetChannel, setPushTargetChannel] = useState("");
+  const [pushSubmitting, setPushSubmitting] = useState(false);
+  const [pushError, setPushError] = useState<string | null>(null);
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [restoreMessage, setRestoreMessage] = useState<string | null>(null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [shieldBusy, setShieldBusy] = useState(false);
+  const editTitleInputRef = useRef<HTMLInputElement>(null);
+
+  const handleSaveMeta = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!authenticated) {
+      promptSignIn("edit block metadata");
+      return;
+    }
+    setSavingMeta(true);
+    setModalError(null);
+
+    try {
+      const bodyPayload: Record<string, string | null> = {
+        title: title.trim() || null,
+        descriptionMd: descriptionMd.trim() || null,
+        altText: altText.trim() || null,
+        sourceUrl: sourceUrl.trim() || null,
+      };
+      if (block.type === "Text") {
+        bodyPayload.contentMd = contentMd;
+      }
+
+      const res = await fetch(`/api/blocks/${encodeURIComponent(block.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bodyPayload),
+      });
+      if (res.status === 401) {
+        promptSignIn("edit block metadata");
+        return;
+      }
+      const data = await safeReadJson<{
+        block?: BlockDetail;
+        arenaSync?: ArenaSyncFeedback;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.block) {
+        setModalError(data.error ?? "Failed to save changes.");
+        return;
+      }
+      emitArenaSyncToast(data.arenaSync);
+      onMetaSaved(data.block);
+    } catch {
+      setModalError("Network error while saving block.");
+    } finally {
+      setSavingMeta(false);
+    }
+  };
+
+  const handleDeleteBlock = async () => {
+    if (!authenticated) {
+      promptSignIn("delete this block");
+      return;
+    }
+    setDeletingBlock(true);
+    setModalError(null);
+    try {
+      const res = await fetch(`/api/blocks/${encodeURIComponent(block.id)}`, {
+        method: "DELETE",
+      });
+      if (res.status === 401) {
+        promptSignIn("delete this block");
+        return;
+      }
+      if (res.ok) {
+        onDeleted(block.id);
+      } else {
+        const payload = await safeReadJson<{ error?: string }>(res);
+        setModalError(payload.error ?? "Failed to delete block.");
+      }
+    } catch {
+      setModalError("Network error while deleting block.");
+    } finally {
+      setDeletingBlock(false);
+    }
+  };
+
+  const handlePushToArena = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pushTargetChannel.trim()) return;
+    if (!authenticated) {
+      promptSignIn("push blocks to Are.na");
+      return;
+    }
+    setPushSubmitting(true);
+    setPushError(null);
+
+    try {
+      const res = await fetch("/api/bridge/push", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          localBlockId: block.id,
+          targetArenaChannel: pushTargetChannel.trim(),
+        }),
+      });
+      if (res.status === 401) {
+        promptSignIn("push blocks to Are.na");
+        return;
+      }
+      const data = (await res.json()) as {
+        job?: BridgeJobStatus;
+        error?: string;
+      };
+      if (!res.ok || !data.job) {
+        setPushError(data.error ?? "Unable to enqueue push to Are.na.");
+        return;
+      }
+      onPushJobCreated(data.job);
+      setPushTargetChannel("");
+    } catch {
+      setPushError("Network error while enqueuing push to Are.na.");
+    } finally {
+      setPushSubmitting(false);
+    }
+  };
+
+  const handleToggleShield = async (nextShield: boolean) => {
+    if (!authenticated) {
+      promptSignIn("update auto-prune shield");
+      return;
+    }
+    setShieldBusy(true);
+    setModalError(null);
+    try {
+      const res = await fetch(`/api/blocks/${encodeURIComponent(block.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ protectFromPrune: nextShield }),
+      });
+      if (res.status === 401) {
+        promptSignIn("update auto-prune shield");
+        return;
+      }
+      const data = (await res.json()) as { block?: BlockDetail; error?: string };
+      if (!res.ok || !data.block) {
+        setModalError(data.error ?? "Unable to update shield.");
+        return;
+      }
+      onShieldUpdated(data.block);
+    } catch {
+      setModalError("Network error while updating shield.");
+    } finally {
+      setShieldBusy(false);
+    }
+  };
+
+  const handleRestoreArchived = async (connectionId: string) => {
+    if (!authenticated) {
+      promptSignIn("restore archived blocks to Are.na");
+      return;
+    }
+    setRestoreBusy(true);
+    setRestoreError(null);
+    setRestoreMessage(null);
+    try {
+      const res = await fetch(
+        `/api/sync/restore/${encodeURIComponent(connectionId)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        }
+      );
+      const data = (await res.json()) as { notice?: string; error?: string };
+      if (!res.ok) {
+        setRestoreError(data.error ?? "Unable to restore block.");
+        return;
+      }
+      setRestoreMessage(data.notice ?? "Restored to Are.na.");
+      onRestored();
+    } catch {
+      setRestoreError("Network error while restoring block.");
+    } finally {
+      setRestoreBusy(false);
+    }
+  };
+
   const editModalSections: EditToggleModalSection[] = [];
-  if (block && canEditBlock) {
+  if (canEditBlock) {
     editModalSections.push({
       id: "details",
       label: "Details",
@@ -2254,10 +2432,9 @@ export function BlockLightbox({
   }
 
   if (
-    block &&
-    (canShieldBlock ||
-      canPushBlock ||
-      (block.syncState === "archived_local_only" && canEditBlock))
+    canShieldBlock ||
+    canPushBlock ||
+    (block.syncState === "archived_local_only" && canEditBlock)
   ) {
     editModalSections.push({
       id: "sync-archive",
@@ -2280,7 +2457,7 @@ export function BlockLightbox({
                 checked={Boolean(block.protectFromPrune)}
                 disabled={shieldBusy}
                 onChange={(e) => void handleToggleShield(e.target.checked)}
-                className="mt-0.5 h-4 w-4 accent-black"
+                className="mt-0.5 h-4 w-4 accent-[var(--arena-fg)]"
               />
             </label>
           )}
@@ -2301,7 +2478,10 @@ export function BlockLightbox({
                   className="inline-flex min-h-[34px] max-[520px]:min-h-[44px] cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong disabled:opacity-50"
                 >
                   <RotateCcw
-                    className={cn("h-3.5 w-3.5", restoreBusy && "animate-spin")}
+                    className={cn(
+                      "h-3.5 w-3.5",
+                      restoreBusy && "animate-spin motion-reduce:animate-none"
+                    )}
                     aria-hidden="true"
                   />
                   <span>
@@ -2361,110 +2541,53 @@ export function BlockLightbox({
     });
   }
 
-  const blockEditModal =
-    canOpenEditModal && block ? (
-      <EditToggleModal
-        open={editModalOpen}
-        onClose={() => setEditModalOpen(false)}
-        title="Edit Block"
-        subtitle={displayTitle || `Untitled ${displayType}`}
-        icon={<Pencil className="h-3.5 w-3.5" />}
-        layer="nested"
-        size="md"
-        error={error}
-        initialFocusRef={canEditBlock ? editTitleInputRef : undefined}
-        sections={editModalSections}
-        dangerZone={
-          canDeleteBlock
-            ? {
-                title: "Delete block",
-                description:
-                  "Permanently deletes this block and disconnects it from all channels in loc.al.",
-                actionLabel: "Delete block",
-                confirmLabel: "Confirm delete",
-                busyLabel: "Deleting…",
-                busy: deletingBlock,
-                onConfirm: handleDeleteBlock,
-              }
-            : undefined
-        }
-        footer={
-          canEditBlock ? (
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setEditModalOpen(false)}
-                className="inline-flex min-h-[34px] max-[520px]:min-h-[44px] max-[520px]:flex-1 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={savingMeta}
-                onClick={() => void handleSaveMeta()}
-                className="inline-flex min-h-[34px] max-[520px]:min-h-[44px] max-[520px]:flex-1 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:opacity-60"
-              >
-                {savingMeta ? "Saving…" : "Save changes"}
-              </button>
-            </div>
-          ) : undefined
-        }
-      />
-    ) : null;
-
-  if (mode === "page") {
-    return (
-      <>
-        {innerLayout}
-        {blockEditModal}
-      </>
-    );
-  }
-
-  const activeSlideKey = blockId ?? discoveryItem?.id ?? "block";
-
   return (
-    <>
-      <motion.div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Block inspector"
-        variants={backdropVariants}
-        initial="hidden"
-        animate="visible"
-        exit="exit"
-        onMouseDown={(e) => {
-          if (e.target === e.currentTarget) {
-            onClose?.();
-          }
-        }}
-        className="arena-scrim fixed inset-0 z-[70] h-full w-full max-w-full overflow-hidden p-0 min-[521px]:p-4 sm:p-5 lg:p-6"
-      >
-        <LiquidGlassSurface
-          ref={lightboxRef}
-          variant="modal"
-          variants={glassModalVariants}
-          initial="hidden"
-          animate="visible"
-          exit="exit"
-          className="arena-liquid-glass h-full w-full max-w-full min-w-0 overflow-hidden min-[521px]:rounded-2xl"
-        >
-          <AnimatePresence mode="wait" initial={false} custom={slideDirection}>
-            <motion.div
-              key={activeSlideKey}
-              custom={slideDirection}
-              variants={lightboxSlideVariants}
-              initial="enter"
-              animate="center"
-              exit="exit"
-              className="h-full w-full"
+    <EditToggleModal
+      open
+      onClose={onClose}
+      title="Edit Block"
+      subtitle={displayTitle || `Untitled ${displayType}`}
+      icon={<Pencil className="h-3.5 w-3.5" />}
+      layer="nested"
+      size="md"
+      error={modalError}
+      initialFocusRef={canEditBlock ? editTitleInputRef : undefined}
+      sections={editModalSections}
+      dangerZone={
+        canDeleteBlock
+          ? {
+              title: "Delete block",
+              description:
+                "Permanently deletes this block and disconnects it from all channels in loc.al.",
+              actionLabel: "Delete block",
+              confirmLabel: "Confirm delete",
+              busyLabel: "Deleting…",
+              busy: deletingBlock,
+              onConfirm: handleDeleteBlock,
+            }
+          : undefined
+      }
+      footer={
+        canEditBlock ? (
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex min-h-[34px] max-[520px]:min-h-[44px] max-[520px]:flex-1 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
             >
-              {innerLayout}
-            </motion.div>
-          </AnimatePresence>
-        </LiquidGlassSurface>
-      </motion.div>
-      {blockEditModal}
-    </>
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={savingMeta}
+              onClick={() => void handleSaveMeta()}
+              className="inline-flex min-h-[34px] max-[520px]:min-h-[44px] max-[520px]:flex-1 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:opacity-60"
+            >
+              {savingMeta ? "Saving…" : "Save changes"}
+            </button>
+          </div>
+        ) : undefined
+      }
+    />
   );
 }

@@ -1,6 +1,7 @@
 import { Queue, type ConnectionOptions, type Job } from "bullmq";
 import Redis from "ioredis";
 import { getRedisUrl } from "@/lib/arena-bridge-core";
+import { closeArenaLockRedis } from "@/lib/arena-deadlock-retry";
 import {
   buildActiveUserSyncJobId,
   buildBlockMirrorJobId,
@@ -16,7 +17,9 @@ if (typeof window !== "undefined") {
   throw new Error("queue.ts must never be imported in client code.");
 }
 
-export const ARENA_BRIDGE_QUEUE_NAME = "arena-bridge";
+export const ARENA_INTERACTIVE_QUEUE_NAME = "arena-interactive";
+export const ARENA_SYNC_QUEUE_NAME = "arena-sync";
+export const ARENA_BRIDGE_QUEUE_NAME = ARENA_SYNC_QUEUE_NAME;
 
 export interface BridgeBlockJobData {
   arenaBlockId: number;
@@ -111,7 +114,8 @@ export function parseRedisConnectionOptions(
 const REDIS_HEALTH_TTL_MS = 5_000;
 
 const globalForQueue = globalThis as typeof globalThis & {
-  __locAlArenaBridgeQueue?: Queue;
+  __locAlArenaInteractiveQueue?: Queue;
+  __locAlArenaSyncQueue?: Queue;
   __locAlHealthRedis?: Redis;
   __locAlRedisHealthOkUntil?: number;
 };
@@ -186,10 +190,16 @@ export async function assertRedisAvailable(): Promise<void> {
 export async function closeQueueConnections(): Promise<void> {
   globalForQueue.__locAlRedisHealthOkUntil = 0;
 
-  const queue = globalForQueue.__locAlArenaBridgeQueue;
-  globalForQueue.__locAlArenaBridgeQueue = undefined;
-  if (queue) {
-    await queue.close().catch(() => {});
+  const interactiveQueue = globalForQueue.__locAlArenaInteractiveQueue;
+  globalForQueue.__locAlArenaInteractiveQueue = undefined;
+  if (interactiveQueue) {
+    await interactiveQueue.close().catch(() => {});
+  }
+
+  const syncQueue = globalForQueue.__locAlArenaSyncQueue;
+  globalForQueue.__locAlArenaSyncQueue = undefined;
+  if (syncQueue) {
+    await syncQueue.close().catch(() => {});
   }
 
   const healthRedis = globalForQueue.__locAlHealthRedis;
@@ -199,34 +209,53 @@ export async function closeQueueConnections(): Promise<void> {
       healthRedis.disconnect();
     });
   }
+
+  await closeArenaLockRedis().catch(() => {});
+}
+
+function createNamedQueue(queueName: string): Queue {
+  const queue = new Queue(queueName, {
+    connection: parseRedisConnectionOptions(),
+    defaultJobOptions: {
+      attempts: 3,
+      backoff: {
+        type: "exponential",
+        delay: 3000,
+      },
+      removeOnComplete: {
+        count: 100,
+        age: 86_400,
+      },
+      removeOnFail: {
+        count: 100,
+        age: 86_400,
+      },
+    },
+  });
+  queue.on("error", () => {
+    // Errors are surfaced cleanly via assertRedisAvailable() on route calls.
+  });
+  return queue;
+}
+
+export function getArenaInteractiveQueue(): Queue {
+  if (!globalForQueue.__locAlArenaInteractiveQueue) {
+    globalForQueue.__locAlArenaInteractiveQueue = createNamedQueue(
+      ARENA_INTERACTIVE_QUEUE_NAME
+    );
+  }
+  return globalForQueue.__locAlArenaInteractiveQueue;
+}
+
+export function getArenaSyncQueue(): Queue {
+  if (!globalForQueue.__locAlArenaSyncQueue) {
+    globalForQueue.__locAlArenaSyncQueue = createNamedQueue(ARENA_SYNC_QUEUE_NAME);
+  }
+  return globalForQueue.__locAlArenaSyncQueue;
 }
 
 export function getArenaBridgeQueue(): Queue {
-  if (!globalForQueue.__locAlArenaBridgeQueue) {
-    const queue = new Queue(ARENA_BRIDGE_QUEUE_NAME, {
-      connection: parseRedisConnectionOptions(),
-      defaultJobOptions: {
-        attempts: 3,
-        backoff: {
-          type: "exponential",
-          delay: 3000,
-        },
-        removeOnComplete: {
-          count: 100,
-          age: 86_400,
-        },
-        removeOnFail: {
-          count: 100,
-          age: 86_400,
-        },
-      },
-    });
-    queue.on("error", () => {
-      // Errors are surfaced cleanly via assertRedisAvailable() on route calls.
-    });
-    globalForQueue.__locAlArenaBridgeQueue = queue;
-  }
-  return globalForQueue.__locAlArenaBridgeQueue;
+  return getArenaSyncQueue();
 }
 
 function normalizeJobProgress(raw: unknown): BridgeJobProgress | number {
@@ -280,6 +309,16 @@ async function serializeJob(job: Job): Promise<BridgeJobStatus> {
   };
 }
 
+function isLiveJobState(state: string): boolean {
+  return (
+    state === "active" ||
+    state === "waiting" ||
+    state === "delayed" ||
+    state === "prioritized" ||
+    state === "waiting-children"
+  );
+}
+
 async function findLiveJobByIds(
   queue: Queue,
   jobIds: string[]
@@ -288,7 +327,7 @@ async function findLiveJobByIds(
     const existing = await queue.getJob(id);
     if (!existing) continue;
     const state = await existing.getState();
-    if (state === "active" || state === "waiting" || state === "delayed") {
+    if (isLiveJobState(state)) {
       return existing;
     }
     await existing.remove().catch(() => {});
@@ -296,11 +335,20 @@ async function findLiveJobByIds(
   return null;
 }
 
+function buildUserSyncDedupeJobIds(userId: string): string[] {
+  return [
+    buildActiveUserSyncJobId(userId),
+    `autopilot-sync-${userId}`,
+    `debounced-push-${userId}`,
+    `debounced-push-followup-${userId}`,
+  ];
+}
+
 export async function enqueueBridgeBlock(
   data: BridgeBlockJobData
 ): Promise<BridgeJobStatus & { coalesced?: boolean }> {
   await assertRedisAvailable();
-  const queue = getArenaBridgeQueue();
+  const queue = getArenaInteractiveQueue();
   const jobId = buildBlockMirrorJobId(data.arenaBlockId);
   const existing = await findLiveJobByIds(queue, [jobId]);
   if (existing) {
@@ -314,7 +362,7 @@ export async function enqueueSyncChannel(
   data: SyncChannelJobData
 ): Promise<BridgeJobStatus & { coalesced?: boolean }> {
   await assertRedisAvailable();
-  const queue = getArenaBridgeQueue();
+  const queue = getArenaSyncQueue();
   const jobId = buildChannelSyncJobId(data.channelInput);
   const existing = await findLiveJobByIds(queue, [jobId]);
   if (existing) {
@@ -342,14 +390,19 @@ export async function cancelQueuedSyncChannelJobs(
 
   try {
     await assertRedisAvailable();
-    const queue = getArenaBridgeQueue();
+    const queue = getArenaSyncQueue();
     let removed = 0;
 
     for (const jobId of uniqueIds) {
       const existing = await queue.getJob(jobId);
       if (!existing) continue;
       const state = await existing.getState();
-      if (state === "waiting" || state === "delayed" || state === "prioritized") {
+      if (
+        state === "waiting" ||
+        state === "delayed" ||
+        state === "prioritized" ||
+        state === "waiting-children"
+      ) {
         await existing.remove().catch(() => {});
         removed += 1;
       }
@@ -373,7 +426,7 @@ export async function enqueueReclaimMedia(
   }
   try {
     await assertRedisAvailable();
-    const queue = getArenaBridgeQueue();
+    const queue = getArenaInteractiveQueue();
     await queue.add("reclaim-media", data, {
       attempts: 2,
       backoff: {
@@ -393,7 +446,7 @@ export async function enqueuePushToArena(
   data: PushToArenaJobData
 ): Promise<BridgeJobStatus> {
   await assertRedisAvailable();
-  const queue = getArenaBridgeQueue();
+  const queue = getArenaInteractiveQueue();
   const job = await queue.add("push-to-arena", data);
   return serializeJob(job);
 }
@@ -403,10 +456,9 @@ export async function enqueueUserSyncJob(
   data: SyncUserJobData
 ): Promise<BridgeJobStatus & { coalesced?: boolean }> {
   await assertRedisAvailable();
-  const queue = getArenaBridgeQueue();
+  const queue = getArenaSyncQueue();
   const manualJobId = buildActiveUserSyncJobId(data.userId);
-  const autopilotJobId = `autopilot-sync-${data.userId}`;
-  const liveJob = await findLiveJobByIds(queue, [manualJobId, autopilotJobId]);
+  const liveJob = await findLiveJobByIds(queue, buildUserSyncDedupeJobIds(data.userId));
   if (liveJob) {
     return { ...(await serializeJob(liveJob)), coalesced: true };
   }
@@ -432,7 +484,7 @@ export async function enqueueAutoPruneAccount(
   data: AutoPruneAccountJobData
 ): Promise<BridgeJobStatus> {
   await assertRedisAvailable();
-  const queue = getArenaBridgeQueue();
+  const queue = getArenaSyncQueue();
   const job = await queue.add("auto-prune-account", data, {
     attempts: 2,
     backoff: {
@@ -455,14 +507,19 @@ export async function scheduleDebouncedUserPush(
 ): Promise<boolean> {
   try {
     await assertRedisAvailable();
-    const queue = getArenaBridgeQueue();
+    const queue = getArenaSyncQueue();
     const primaryJobId = `debounced-push-${userId}`;
     const existing = await queue.getJob(primaryJobId);
     let targetJobId = primaryJobId;
 
     if (existing) {
       const state = await existing.getState();
-      if (state === "delayed" || state === "waiting") {
+      if (
+        state === "delayed" ||
+        state === "waiting" ||
+        state === "prioritized" ||
+        state === "waiting-children"
+      ) {
         // Already queued to push in the next couple of seconds
         return true;
       }
@@ -473,7 +530,7 @@ export async function scheduleDebouncedUserPush(
         const followup = await queue.getJob(targetJobId);
         if (followup) {
           const fState = await followup.getState();
-          if (fState === "delayed" || fState === "waiting") {
+          if (isLiveJobState(fState)) {
             return true;
           }
           if (fState === "completed" || fState === "failed") {
@@ -515,10 +572,9 @@ export async function enqueueAutopilotUserSync(
   userId: string
 ): Promise<boolean> {
   await assertRedisAvailable();
-  const queue = getArenaBridgeQueue();
+  const queue = getArenaSyncQueue();
   const jobId = `autopilot-sync-${userId}`;
-  const manualJobId = buildActiveUserSyncJobId(userId);
-  const liveJob = await findLiveJobByIds(queue, [jobId, manualJobId]);
+  const liveJob = await findLiveJobByIds(queue, buildUserSyncDedupeJobIds(userId));
   if (liveJob) {
     return false;
   }
@@ -549,12 +605,12 @@ export async function enqueueAutopilotUserPrune(
   userId: string
 ): Promise<boolean> {
   await assertRedisAvailable();
-  const queue = getArenaBridgeQueue();
+  const queue = getArenaSyncQueue();
   const jobId = `autopilot-prune-${userId}`;
   const existing = await queue.getJob(jobId);
   if (existing) {
     const state = await existing.getState();
-    if (state === "active" || state === "waiting" || state === "delayed") {
+    if (isLiveJobState(state)) {
       return false;
     }
     await existing.remove().catch(() => {});
@@ -592,7 +648,7 @@ export const DAILY_INTERVAL_MS = 24 * 60 * 60 * 1000;
  */
 export async function ensurePeriodicSyncRepeatableJob(): Promise<void> {
   await assertRedisAvailable();
-  const queue = getArenaBridgeQueue();
+  const queue = getArenaSyncQueue();
   await queue.upsertJobScheduler(
     PERIODIC_SYNC_SCHEDULER_ID,
     { every: AUTOPILOT_TICK_INTERVAL_MS },
@@ -617,7 +673,7 @@ export async function ensurePeriodicSyncRepeatableJob(): Promise<void> {
  */
 export async function ensureDiscoveryRepeatableJobs(): Promise<void> {
   await assertRedisAvailable();
-  const queue = getArenaBridgeQueue();
+  const queue = getArenaSyncQueue();
 
   await queue.upsertJobScheduler(
     DISCOVERY_CACHE_GC_SCHEDULER_ID,
@@ -652,8 +708,13 @@ export async function getBridgeJobStatus(
   jobId: string
 ): Promise<BridgeJobStatus | null> {
   await assertRedisAvailable();
-  const queue = getArenaBridgeQueue();
-  const job = await queue.getJob(jobId);
+  const interactiveQueue = getArenaInteractiveQueue();
+  const syncQueue = getArenaSyncQueue();
+  const [interactiveJob, syncJob] = await Promise.all([
+    interactiveQueue.getJob(jobId),
+    syncQueue.getJob(jobId),
+  ]);
+  const job = interactiveJob ?? syncJob;
   if (!job) return null;
   return serializeJob(job);
 }
@@ -662,17 +723,26 @@ export async function listRecentBridgeJobs(
   limit = 15
 ): Promise<BridgeJobStatus[]> {
   await assertRedisAvailable();
-  const queue = getArenaBridgeQueue();
+  const interactiveQueue = getArenaInteractiveQueue();
+  const syncQueue = getArenaSyncQueue();
   const safeLimit = Math.max(1, Math.min(limit, 50));
+  const states: Array<"active" | "waiting" | "delayed" | "prioritized" | "completed" | "failed"> = [
+    "active",
+    "waiting",
+    "delayed",
+    "prioritized",
+    "completed",
+    "failed",
+  ];
 
-  const jobs = await queue.getJobs(
-    ["active", "waiting", "delayed", "completed", "failed"],
-    0,
-    safeLimit - 1,
-    false
+  const [interactiveJobs, syncJobs] = await Promise.all([
+    interactiveQueue.getJobs(states, 0, safeLimit - 1, false),
+    syncQueue.getJobs(states, 0, safeLimit - 1, false),
+  ]);
+
+  const serialized = await Promise.all(
+    [...interactiveJobs, ...syncJobs].map((job) => serializeJob(job))
   );
-
-  const serialized = await Promise.all(jobs.map((job) => serializeJob(job)));
   return serialized
     .sort((a, b) => b.createdAt - a.createdAt)
     .slice(0, safeLimit);

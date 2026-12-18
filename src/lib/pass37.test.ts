@@ -81,12 +81,18 @@ describe("Pass 37 — Unified Are.na Margins, 3-Tier Visual Spacing, 4-Slot Mobi
     for (const rel of workspaces) {
       const src = readSrc(rel);
       assert.match(src, /arena-page-shell/, `${rel} must use .arena-page-shell`);
-      assert.match(
+      assert.doesNotMatch(
         src,
         /max-\[520px\]:pb-\[86px\]/,
-        `${rel} must provide 86px mobile floating pill dock clearance`
+        `${rel} must rely on .arena-page-shell safe-area dock clearance`
       );
     }
+
+    const css = readSrc("src/app/globals.css");
+    assert.match(
+      css,
+      /padding-bottom:\s*max\(92px,\s*calc\(84px \+ env\(safe-area-inset-bottom\)\)\)/
+    );
 
     const discovery = readSrc("src/components/DiscoveryFeedPanel.tsx");
     assert.match(discovery, /space-y-8 pt-0 px-0 min-\[521px\]:space-y-10/);
@@ -158,10 +164,13 @@ describe("Pass 37 — Unified Are.na Margins, 3-Tier Visual Spacing, 4-Slot Mobi
     assert.match(channelWs, /invalidateRouteCache\("\/api\/sync\/status"\)/);
     assert.match(channelWs, /invalidateRouteCache\("\/api\/sync\/quota"\)/);
 
-    assert.match(connectPop, /\[data-connect-trigger\]/);
-    assert.match(bridgePop, /\[data-connect-trigger\]/);
+    const hoverOverlay = readSrc("src/components/BlockHoverOverlay.tsx");
+
+    assert.match(connectPop, /triggerRef/);
+    assert.match(bridgePop, /triggerRef/);
     assert.match(channelHeader, /data-connect-trigger="true"/);
-    assert.match(blockCard, /data-connect-trigger="true"/);
-    assert.match(blockCard, /pointer-events-none absolute inset-0 z-20/);
+    assert.match(blockCard, /BlockHoverOverlay/);
+    assert.match(hoverOverlay, /data-connect-trigger="true"/);
+    assert.match(hoverOverlay, /pointer-events-none absolute inset-0 z-20/);
   });
 });

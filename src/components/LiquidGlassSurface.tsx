@@ -1,10 +1,11 @@
 "use client";
 
-import React, { forwardRef } from "react";
+import React, { forwardRef, useCallback, useRef } from "react";
 import { motion, type Transition, type Variants } from "motion/react";
+import { useSpecularSheen } from "@/hooks/use-specular-sheen";
 
-export type LiquidGlassVariant = "bar" | "popover" | "modal" | "pill";
-export type LiquidGlassElementTag = "div" | "aside" | "nav" | "header";
+export type LiquidGlassVariant = "popover" | "modal" | "pill";
+export type LiquidGlassElementTag = "div" | "aside" | "nav";
 
 export interface LiquidGlassSurfaceProps
   extends Omit<
@@ -12,8 +13,8 @@ export interface LiquidGlassSurfaceProps
     "onAnimationStart" | "onDrag" | "onDragStart" | "onDragEnd"
   > {
   variant: LiquidGlassVariant;
-  /** @deprecated Pass 33 retired pointer-chasing sheen in favor of pure-CSS passive optical FX. Kept as a no-op for API compatibility. */
-  interactiveSheen?: boolean;
+  /** Opt-in rAF-throttled monochrome pointer specular sheen (modals & mobile dock pill). */
+  specularSheen?: boolean;
   as?: LiquidGlassElementTag;
   variants?: Variants;
   initial?: string | boolean;
@@ -23,31 +24,31 @@ export interface LiquidGlassSurfaceProps
   children?: React.ReactNode;
 }
 
-const VARIANT_GLASS_CLASS: Record<LiquidGlassVariant, string> = {
-  bar: "arena-liquid-glass-bar",
-  popover: "arena-liquid-glass-subtle",
-  modal: "arena-liquid-glass",
-  pill: "arena-liquid-glass-pill",
+const VARIANT_SPEC_CLASS: Record<LiquidGlassVariant, string> = {
+  popover: "arena-spec-surface arena-spec-popover",
+  modal: "arena-spec-surface arena-spec-modal",
+  pill: "arena-spec-surface arena-spec-pill",
 };
 
 function mergeClasses(
   variant: LiquidGlassVariant,
   className?: string
 ): string {
-  const baseClass = VARIANT_GLASS_CLASS[variant];
-  const tokens: string[] = [];
+  const baseClass = VARIANT_SPEC_CLASS[variant];
   const existing = className ?? "";
   const existingParts = existing.split(/\s+/).filter(Boolean);
-  const hasExplicitGlassClass = existingParts.some(
+  const hasExplicitSpecClass = existingParts.some(
     (cls) =>
-      cls === "arena-liquid-glass" ||
-      cls === "arena-liquid-glass-subtle" ||
-      cls === "arena-liquid-glass-bar" ||
-      cls === "arena-liquid-glass-pill"
+      cls === "arena-spec-popover" ||
+      cls === "arena-spec-modal" ||
+      cls === "arena-spec-pill"
   );
 
-  if (!hasExplicitGlassClass) {
+  const tokens: string[] = [];
+  if (!hasExplicitSpecClass) {
     tokens.push(baseClass);
+  } else if (!existingParts.includes("arena-spec-surface")) {
+    tokens.push("arena-spec-surface");
   }
   if (existing) {
     tokens.push(existing);
@@ -61,7 +62,7 @@ export const LiquidGlassSurface = forwardRef<
 >(function LiquidGlassSurface(
   {
     variant,
-    interactiveSheen,
+    specularSheen = false,
     as = "div",
     variants,
     initial,
@@ -74,7 +75,22 @@ export const LiquidGlassSurface = forwardRef<
   },
   forwardedRef
 ) {
-  void interactiveSheen;
+  const internalRef = useRef<HTMLElement | null>(null);
+
+  const assignRef = useCallback(
+    (node: HTMLElement | null) => {
+      internalRef.current = node;
+      if (typeof forwardedRef === "function") {
+        forwardedRef(node as HTMLDivElement | null);
+      } else if (forwardedRef) {
+        (forwardedRef as React.MutableRefObject<HTMLDivElement | null>).current =
+          node as HTMLDivElement | null;
+      }
+    },
+    [forwardedRef]
+  );
+
+  useSpecularSheen(internalRef, specularSheen);
 
   const mergedClassName = mergeClasses(variant, className);
   const hasMotionProps =
@@ -86,7 +102,7 @@ export const LiquidGlassSurface = forwardRef<
 
   if (hasMotionProps) {
     const motionProps = {
-      ref: forwardedRef as React.Ref<never>,
+      ref: assignRef as React.Ref<never>,
       className: mergedClassName,
       variants,
       initial,
@@ -114,15 +130,6 @@ export const LiquidGlassSurface = forwardRef<
         </motion.nav>
       );
     }
-    if (as === "header") {
-      return (
-        <motion.header
-          {...(motionProps as React.ComponentProps<typeof motion.header>)}
-        >
-          {children}
-        </motion.header>
-      );
-    }
     return (
       <motion.div
         {...(motionProps as React.ComponentProps<typeof motion.div>)}
@@ -133,7 +140,7 @@ export const LiquidGlassSurface = forwardRef<
   }
 
   const domProps = {
-    ref: forwardedRef as React.Ref<never>,
+    ref: assignRef as React.Ref<never>,
     className: mergedClassName,
     ...rest,
   };
@@ -150,13 +157,6 @@ export const LiquidGlassSurface = forwardRef<
       <nav {...(domProps as React.HTMLAttributes<HTMLElement>)}>
         {children}
       </nav>
-    );
-  }
-  if (as === "header") {
-    return (
-      <header {...(domProps as React.HTMLAttributes<HTMLElement>)}>
-        {children}
-      </header>
     );
   }
   return (

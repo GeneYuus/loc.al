@@ -83,7 +83,7 @@ export function QuietInfoPopover({
             animate="visible"
             exit="exit"
             className={cn(
-              "arena-liquid-glass-subtle absolute top-full z-[50] mt-2 w-64 rounded-xl p-3 text-left text-[0.78125rem] leading-snug text-arena-fg-secondary",
+              "absolute top-full z-[50] mt-2 w-64 rounded-xl p-3 text-left text-[0.78125rem] leading-snug text-arena-fg-secondary",
               align === "right" ? "right-0" : "left-0"
             )}
           >

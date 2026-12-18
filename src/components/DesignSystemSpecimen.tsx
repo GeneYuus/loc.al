@@ -186,7 +186,7 @@ export function DesignSystemSpecimen() {
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
       {/* 3-Zone Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-arena-border bg-arena-bg/95 backdrop-blur-sm">
+      <header className="sticky top-0 z-30 border-b border-arena-border bg-arena-bg">
         <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-8 px-6 py-4">
           <Link
             href="/"
@@ -284,7 +284,8 @@ export function DesignSystemSpecimen() {
                 <RefreshCw
                   className={cn(
                     "h-3.5 w-3.5",
-                    health.status === "checking" && "animate-spin"
+                    health.status === "checking" &&
+                      "animate-spin motion-reduce:animate-none"
                   )}
                   aria-hidden="true"
                 />

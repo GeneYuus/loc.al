@@ -1,18 +1,17 @@
 "use client";
 
-import React, { useState } from "react";
-import { useRouter } from "next/navigation";
+import React, { useRef, useState } from "react";
 import {
   ArrowRight,
   ExternalLink,
   FileText,
   Globe,
-  GripVertical,
   MoreHorizontal,
   Play,
 } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { BlockCardActionMenu } from "@/components/BlockCardActionMenu";
+import { BlockHoverOverlay } from "@/components/BlockHoverOverlay";
 import { ConnectPopover } from "@/components/ConnectPopover";
 import { MarkdownProse } from "@/components/MarkdownProse";
 import { formatRelativeTime } from "@/components/settings/settings-types";
@@ -58,6 +57,7 @@ export interface BlockCardProps {
   draggable?: boolean;
   isDragTarget?: boolean;
   onOpen?: (block: BlockSummary) => void;
+  onNavigateChannel?: (href: string) => void;
   onTogglePin?: (connectionId: string) => void;
   onDisconnect?: (connectionId: string) => void;
   onConnectionsChanged?: () => void;
@@ -76,6 +76,7 @@ function BlockCardInner({
   draggable = false,
   isDragTarget = false,
   onOpen,
+  onNavigateChannel,
   onTogglePin,
   onDisconnect,
   onConnectionsChanged,
@@ -84,12 +85,15 @@ function BlockCardInner({
   onDragLeave,
   onDrop,
 }: BlockCardProps) {
-  const router = useRouter();
   const [connectOpen, setConnectOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [imgFailed, setImgFailed] = useState(false);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+
+  const activeMenuTriggerRef = useRef<HTMLElement | null>(null);
+  const activeConnectTriggerRef = useRef<HTMLElement | null>(null);
 
   const previewImageUrl = toMediaUrl(block.thumbFilePath || block.localFilePath);
+  const imgFailed = Boolean(previewImageUrl && failedUrl === previewImageUrl);
   const safeSourceUrl = isSafeHttpUrl(block.sourceUrl) ? block.sourceUrl : null;
   const host = getHostname(safeSourceUrl);
   const displayTitle =
@@ -112,14 +116,22 @@ function BlockCardInner({
   const authorDisplayName = block.authorFullName || block.authorUsername;
   const relativeAddedLabel = formatRelativeTime(connectedAt || block.createdAt);
 
+  const intrinsicWidth =
+    block.width && block.height ? block.width : undefined;
+  const intrinsicHeight =
+    block.width && block.height ? block.height : undefined;
+
   const handleCardActivate = () => {
     if (connectOpen || menuOpen) return;
     if (block.type === "Channel" && block.linkedChannel) {
-      router.push(
-        `/${encodeURIComponent(
-          block.linkedChannel.ownerUsername
-        )}/${encodeURIComponent(block.linkedChannel.slug)}`
-      );
+      const href = `/${encodeURIComponent(
+        block.linkedChannel.ownerUsername
+      )}/${encodeURIComponent(block.linkedChannel.slug)}`;
+      if (onNavigateChannel) {
+        onNavigateChannel(href);
+      } else if (typeof window !== "undefined") {
+        window.location.assign(href);
+      }
       return;
     }
     if (onOpen) {
@@ -144,6 +156,7 @@ function BlockCardInner({
       onDrop={onDrop ? (e) => onDrop(e, effectiveConnectionId) : undefined}
       className={cn(
         "group relative flex min-w-0 flex-col",
+        (menuOpen || connectOpen) && "z-30",
         draggable && "cursor-grab active:cursor-grabbing"
       )}
     >
@@ -153,6 +166,7 @@ function BlockCardInner({
         tabIndex={0}
         onClick={handleCardActivate}
         onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             handleCardActivate();
@@ -185,11 +199,13 @@ function BlockCardInner({
               <img
                 src={previewImageUrl}
                 alt={block.altText || displayTitle}
+                width={intrinsicWidth}
+                height={intrinsicHeight}
                 loading={priority ? "eager" : "lazy"}
                 decoding="async"
                 fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
-                onError={() => setImgFailed(true)}
+                onError={() => setFailedUrl(previewImageUrl)}
                 className="max-h-full max-w-full object-contain"
               />
             ) : (
@@ -226,11 +242,13 @@ function BlockCardInner({
               <img
                 src={previewImageUrl}
                 alt={block.altText || displayTitle}
+                width={intrinsicWidth}
+                height={intrinsicHeight}
                 loading={priority ? "eager" : "lazy"}
                 decoding="async"
                 fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
-                onError={() => setImgFailed(true)}
+                onError={() => setFailedUrl(previewImageUrl)}
                 className="max-h-full max-w-full object-contain"
               />
               <span
@@ -263,11 +281,13 @@ function BlockCardInner({
               <img
                 src={previewImageUrl}
                 alt={block.altText || displayTitle}
+                width={intrinsicWidth}
+                height={intrinsicHeight}
                 loading={priority ? "eager" : "lazy"}
                 decoding="async"
                 fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
-                onError={() => setImgFailed(true)}
+                onError={() => setFailedUrl(previewImageUrl)}
                 className="max-h-full max-w-full object-contain"
               />
               <span
@@ -309,11 +329,13 @@ function BlockCardInner({
               <img
                 src={previewImageUrl}
                 alt={block.altText || displayTitle}
+                width={intrinsicWidth}
+                height={intrinsicHeight}
                 loading={priority ? "eager" : "lazy"}
                 decoding="async"
                 fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
-                onError={() => setImgFailed(true)}
+                onError={() => setFailedUrl(previewImageUrl)}
                 className="max-h-full max-w-full object-contain"
               />
             ) : (
@@ -372,129 +394,97 @@ function BlockCardInner({
         )}
 
         {/* Minimal Are.na Hover Overlay */}
-        <div
-          className={cn(
-            "pointer-events-none absolute inset-0 z-20 flex flex-col justify-between bg-gradient-to-b from-black/55 via-black/15 to-black/75 p-2.5 transition-opacity duration-150",
-            connectOpen || menuOpen
-              ? "opacity-100"
-              : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
-          )}
-        >
-          {/* Top row: borderless drag handle (left, manual mode only) & overflow trigger (right) */}
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center">
-              {draggable && (
-                <span
-                  title="Drag to reorder"
-                  aria-hidden="true"
-                  className="pointer-events-auto hidden [@media(hover:hover)_and_(pointer:fine)]:inline-flex cursor-grab items-center justify-center p-0.5 text-white/75 transition-colors hover:text-white active:cursor-grabbing"
-                >
-                  <GripVertical className="h-4 w-4" aria-hidden="true" />
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center">
-              {hasMenuActions && (
-                <button
-                  type="button"
-                  data-block-menu-trigger="true"
-                  aria-label="Block actions"
-                  aria-expanded={menuOpen}
-                  aria-haspopup="menu"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setConnectOpen(false);
-                    setMenuOpen((prev) => !prev);
-                  }}
-                  className="pointer-events-auto inline-flex cursor-pointer items-center justify-center p-0.5 text-white/80 transition-colors hover:text-white"
-                >
-                  <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Bottom-center: borderless Connect trigger + author & relative timestamp */}
-          <div className="flex flex-col items-center gap-1 pb-0.5 text-center">
-            <button
-              type="button"
-              data-connect-trigger="true"
-              onClick={(e) => {
-                e.stopPropagation();
-                setMenuOpen(false);
-                setConnectOpen((prev) => !prev);
-              }}
-              className="pointer-events-auto inline-flex cursor-pointer items-center justify-center gap-1.5 text-[13px] font-semibold tracking-tight text-white transition-opacity hover:opacity-80"
-            >
-              <span>Connect</span>
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-
-            <div className="flex max-w-full flex-col items-center text-[11px] leading-snug text-white/70">
-              <span className="max-w-full truncate">
-                Added by {authorDisplayName}
-              </span>
-              <span className="max-w-full truncate">{relativeAddedLabel}</span>
-            </div>
-          </div>
-        </div>
+        <BlockHoverOverlay
+          active={connectOpen || menuOpen}
+          draggable={draggable}
+          showMenuTrigger={hasMenuActions}
+          menuOpen={menuOpen}
+          onMenuToggle={(e) => {
+            e.stopPropagation();
+            activeMenuTriggerRef.current = e.currentTarget;
+            setConnectOpen(false);
+            setMenuOpen((prev) => !prev);
+          }}
+          onConnectToggle={(e) => {
+            e.stopPropagation();
+            activeConnectTriggerRef.current = e.currentTarget;
+            setMenuOpen(false);
+            setConnectOpen((prev) => !prev);
+          }}
+          authorLabel={authorDisplayName}
+          timestampLabel={relativeAddedLabel}
+        />
       </div>
 
-      {/* Anchored Top-Right Overflow Actions Menu */}
-      {menuOpen && hasMenuActions && (
-        <div className="absolute top-9 right-2.5 z-[25]">
-          <BlockCardActionMenu
-            open={menuOpen}
-            onClose={() => setMenuOpen(false)}
-            safeSourceUrl={safeSourceUrl}
-            host={host}
-            isPinned={isPinned}
-            onTogglePin={
-              onTogglePin
-                ? () => onTogglePin(effectiveConnectionId)
-                : undefined
-            }
-            onDisconnect={
-              onDisconnect
-                ? () => onDisconnect(effectiveConnectionId)
-                : undefined
-            }
-          />
-        </div>
-      )}
+      {/* Portaled Overflow Actions Menu */}
+      <BlockCardActionMenu
+        open={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        triggerRef={activeMenuTriggerRef}
+        safeSourceUrl={safeSourceUrl}
+        host={host}
+        isPinned={isPinned}
+        onConnect={() => setConnectOpen(true)}
+        onTogglePin={
+          onTogglePin
+            ? () => onTogglePin(effectiveConnectionId)
+            : undefined
+        }
+        onDisconnect={
+          onDisconnect
+            ? () => onDisconnect(effectiveConnectionId)
+            : undefined
+        }
+      />
 
-      {/* Anchored Connect Popover */}
-      {connectOpen && (
-        <div className="absolute top-11 left-2.5 z-[25]">
-          <ConnectPopover
-            blockId={
-              block.type === "Channel" && block.linkedChannel
-                ? undefined
-                : block.id
-            }
-            linkedChannelId={
-              block.type === "Channel" && block.linkedChannel
-                ? block.linkedChannel.id
-                : undefined
-            }
-            blockTitle={displayTitle}
-            open={connectOpen}
-            onClose={() => setConnectOpen(false)}
-            onConnectionsChanged={onConnectionsChanged}
-          />
-        </div>
-      )}
+      {/* Portaled Connect Popover */}
+      <ConnectPopover
+        blockId={
+          block.type === "Channel" && block.linkedChannel
+            ? undefined
+            : block.id
+        }
+        linkedChannelId={
+          block.type === "Channel" && block.linkedChannel
+            ? block.linkedChannel.id
+            : undefined
+        }
+        blockTitle={displayTitle}
+        open={connectOpen}
+        triggerRef={activeConnectTriggerRef}
+        onClose={() => setConnectOpen(false)}
+        onConnectionsChanged={onConnectionsChanged}
+      />
 
-      {/* Below-tile Caption */}
+      {/* Below-tile Caption + Quiet Touch Overflow Trigger (@media hover: none) */}
       <div className="mt-[10px] px-1 text-center">
-        <button
-          type="button"
-          onClick={handleCardActivate}
-          className="block w-full cursor-pointer truncate text-center text-xs text-arena-fg-muted transition-colors hover:text-arena-fg hover:underline"
-        >
-          {displayTitle}
-        </button>
+        <div className="flex items-center justify-center gap-1">
+          <button
+            type="button"
+            onClick={handleCardActivate}
+            className="min-w-0 flex-1 cursor-pointer truncate text-center text-xs text-arena-fg-muted transition-colors hover:text-arena-fg hover:underline"
+          >
+            {displayTitle}
+          </button>
+          <button
+            type="button"
+            data-block-menu-trigger="true"
+            aria-label="Block actions"
+            aria-expanded={menuOpen}
+            aria-haspopup="menu"
+            onKeyDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              activeMenuTriggerRef.current = e.currentTarget;
+              activeConnectTriggerRef.current = e.currentTarget;
+              setConnectOpen(false);
+              setMenuOpen((prev) => !prev);
+            }}
+            className="hidden [@media(hover:none)]:inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[3px] text-arena-fg-muted transition-colors hover:bg-arena-surface hover:text-arena-fg"
+          >
+            <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
         {block.syncState === "archived_local_only" && (
           <p
             title="Removed on Are.na; preserved permanently in loc.al"

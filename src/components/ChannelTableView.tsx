@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowDown,
@@ -119,6 +119,7 @@ export function ChannelTableView({
   const [sortField, setSortField] = useState<SortField>("manual");
   const [sortDir, setSortDir] = useState<SortDirection>("asc");
   const [connectTargetId, setConnectTargetId] = useState<string | null>(null);
+  const connectTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const toggleSort = (field: Exclude<SortField, "manual">) => {
     if (sortField === field) {
@@ -276,7 +277,7 @@ export function ChannelTableView({
           </thead>
 
           <tbody className="divide-y divide-arena-border">
-            {sortedConnections.map((conn, rowIndex) => {
+            {sortedConnections.map((conn) => {
               const { block } = conn;
               const safeSourceUrl = isSafeHttpUrl(block.sourceUrl)
                 ? block.sourceUrl
@@ -285,9 +286,6 @@ export function ChannelTableView({
                 ? block.arenaSourceUrl
                 : null;
               const isConnectOpen = connectTargetId === conn.connectionId;
-              const openPopoverUpward =
-                sortedConnections.length > 3 &&
-                rowIndex >= sortedConnections.length - 2;
 
               return (
                 <tr
@@ -402,11 +400,12 @@ export function ChannelTableView({
                       <button
                         type="button"
                         data-connect-trigger="true"
-                        onClick={() =>
+                        onClick={(e) => {
+                          connectTriggerRef.current = e.currentTarget;
                           setConnectTargetId(
                             isConnectOpen ? null : conn.connectionId
-                          )
-                        }
+                          );
+                        }}
                         className={cn(
                           "inline-flex cursor-pointer items-center gap-1 rounded-[2px] border px-2 py-1 text-[11px] font-medium transition-colors",
                           isConnectOpen
@@ -453,12 +452,10 @@ export function ChannelTableView({
                         blockId={block.id}
                         blockTitle={getDisplayTitle(block)}
                         open={isConnectOpen}
+                        triggerRef={connectTriggerRef}
+                        align="end"
                         onClose={() => setConnectTargetId(null)}
                         onConnectionsChanged={onConnectionsChanged}
-                        className={cn(
-                          "absolute right-4 text-left",
-                          openPopoverUpward ? "bottom-full mb-1" : "top-full mt-1"
-                        )}
                       />
                     )}
                   </td>

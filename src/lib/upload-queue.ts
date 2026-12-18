@@ -117,16 +117,20 @@ export async function parseApiJsonSafe<T>(
   };
 }
 
+export type QueueItemResult<R> =
+  | { ok: true; value: R }
+  | { ok: false; error: unknown };
+
 /**
  * Processes items with bounded concurrency (default 3) while preserving
- * result index ordering and ensuring a single worker failure never aborts
- * remaining items in the batch.
+ * result index ordering and returning a discriminated settled result per item
+ * so a single worker failure never aborts remaining items or leaks untyped errors.
  */
 export async function runBoundedQueue<T, R>(
   items: readonly T[],
   concurrency: number = DEFAULT_UPLOAD_CONCURRENCY,
   worker: (item: T, index: number) => Promise<R>
-): Promise<R[]> {
+): Promise<QueueItemResult<R>[]> {
   if (items.length === 0) {
     return [];
   }
@@ -136,7 +140,7 @@ export async function runBoundedQueue<T, R>(
       ? Math.floor(concurrency)
       : DEFAULT_UPLOAD_CONCURRENCY;
   const workerCount = Math.min(normalizedConcurrency, items.length);
-  const results = new Array<R>(items.length);
+  const results = new Array<QueueItemResult<R>>(items.length);
   let nextIndex = 0;
 
   const runWorker = async (): Promise<void> => {
@@ -147,9 +151,10 @@ export async function runBoundedQueue<T, R>(
       }
       nextIndex += 1;
       try {
-        results[index] = await worker(items[index], index);
-      } catch (err) {
-        results[index] = err as R;
+        const value = await worker(items[index], index);
+        results[index] = { ok: true, value };
+      } catch (error) {
+        results[index] = { ok: false, error };
       }
     }
   };

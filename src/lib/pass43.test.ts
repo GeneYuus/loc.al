@@ -205,11 +205,12 @@ describe("Pass 43 — Fast, Reliable Channel Media Uploads & Minimal Hover Overl
     assert.ok(peakInFlight <= 3, `Expected peak concurrency <= 3, got ${peakInFlight}`);
     assert.equal(peakInFlight, 3);
     assert.equal(executed.length, items.length);
-    assert.equal(results[0], 0);
-    assert.equal(results[1], 10);
-    assert.ok((results[2] as unknown) instanceof Error);
-    assert.equal(results[3], 30);
-    assert.equal(results[6], 60);
+    assert.deepEqual(results[0], { ok: true, value: 0 });
+    assert.deepEqual(results[1], { ok: true, value: 10 });
+    assert.equal(results[2].ok, false);
+    assert.ok(!results[2].ok && results[2].error instanceof Error);
+    assert.deepEqual(results[3], { ok: true, value: 30 });
+    assert.deepEqual(results[6], { ok: true, value: 60 });
 
     // Progress clamping & 8% initial floor
     assert.equal(computeUploadProgress({ total: 0, completed: 0, failed: 0 }), 0);
@@ -253,8 +254,10 @@ describe("Pass 43 — Fast, Reliable Channel Media Uploads & Minimal Hover Overl
     assert.match(blocksRoute, /status:\s*413/);
 
     const channelWs = readSrc("src/components/ChannelWorkspace.tsx");
+    const appChrome = readSrc("src/components/AppChrome.tsx");
     assert.match(channelWs, /dragDepthRef/);
-    assert.match(channelWs, /<UploadProgressToast\b/);
+    assert.match(channelWs, /publishUploadToast/);
+    assert.match(appChrome, /<UploadProgressToast\b/);
     assert.match(channelWs, /connectedAt=\{conn\.connectedAt\}/);
     assert.match(channelWs, /onUploadFiles=/);
 
@@ -270,24 +273,26 @@ describe("Pass 43 — Fast, Reliable Channel Media Uploads & Minimal Hover Overl
     );
 
     const toastSrc = readSrc("src/components/UploadProgressToast.tsx");
-    assert.match(toastSrc, /arena-liquid-glass-pill/);
+    assert.match(toastSrc, /arena-spec-pill/);
     assert.match(toastSrc, /z-\[77\]/);
     assert.match(toastSrc, /role="status"/);
     assert.match(toastSrc, /h-\[2px\]/);
 
     const blockCard = readSrc("src/components/BlockCard.tsx");
+    const hoverOverlay = readSrc("src/components/BlockHoverOverlay.tsx");
     const actionMenu = readSrc("src/components/BlockCardActionMenu.tsx");
-    assert.match(blockCard, /GripVertical/);
-    assert.match(blockCard, /MoreHorizontal/);
-    assert.match(blockCard, /Added by /);
-    assert.match(blockCard, /data-connect-trigger="true"/);
-    assert.match(blockCard, /bg-gradient-to-b from-black\/55 via-black\/15 to-black\/75/);
+    assert.match(blockCard, /BlockHoverOverlay/);
+    assert.match(hoverOverlay, /GripVertical/);
+    assert.match(hoverOverlay, /MoreHorizontal/);
+    assert.match(hoverOverlay, /Added by /);
+    assert.match(hoverOverlay, /data-connect-trigger="true"/);
+    assert.match(hoverOverlay, /bg-gradient-to-b from-black\/55 via-black\/15 to-black\/75/);
     // Ensure old boxed top-row action button strip is gone from BlockCard
     assert.doesNotMatch(
       blockCard,
       /rounded-\[3px\] border border-arena-border-strong bg-arena-bg\/95/
     );
-    assert.match(actionMenu, /arena-liquid-glass-menu/);
+    assert.match(actionMenu, /arena-spec-popover/);
     assert.match(actionMenu, /Open source/);
     assert.match(actionMenu, /Pin block/);
     assert.match(actionMenu, /Disconnect/);

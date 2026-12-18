@@ -45,6 +45,11 @@ import {
   runBoundedQueue,
   validateUploadFile,
 } from "@/lib/upload-queue";
+import {
+  dismissUploadToast,
+  publishUploadToast,
+  scheduleUploadToastDismiss,
+} from "@/lib/upload-toast";
 import { cn } from "@/lib/utils";
 import {
   emitVaultMutation,
@@ -106,6 +111,7 @@ export function AddBlockModal({
     useState<ChannelVisibility>("closed");
   const [creatingChannel, setCreatingChannel] = useState(false);
   const [vaultRevision, setVaultRevision] = useState(0);
+  const [prevOpen, setPrevOpen] = useState(open);
 
   const [submitting, setSubmitting] = useState(false);
   const [statusLabel, setStatusLabel] = useState<string | null>(null);
@@ -115,7 +121,15 @@ export function AddBlockModal({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const queuedFilesRef = useRef<QueuedFile[]>([]);
+  const lastAutoSelectSessionRef = useRef<string | null>(null);
   const [isMobileSheet, setIsMobileSheet] = useState(false);
+
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    if (!open) {
+      setVaultRevision(0);
+    }
+  }
 
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
@@ -180,8 +194,12 @@ export function AddBlockModal({
 
   // Load owned channels whenever the modal opens and auto-select current route's channel
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      lastAutoSelectSessionRef.current = null;
+      return;
+    }
     let cancelled = false;
+    const sessionKey = `${open}:${pathname}:${defaultChannelId ?? ""}`;
 
     fetch("/api/channels", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
@@ -197,10 +215,13 @@ export function AddBlockModal({
           allChannels,
           currentMatch?.id ?? null
         );
+        const isNewSession = lastAutoSelectSessionRef.current !== sessionKey;
+        lastAutoSelectSessionRef.current = sessionKey;
+
         setChannels(ordered);
         setCurrentChannelId(currentMatch?.id ?? null);
         setSelectedChannelIds((prev) => {
-          if (vaultRevision > 0) {
+          if (!isNewSession && vaultRevision > 0) {
             const validIds = new Set(ordered.map((c) => c.id));
             return prev.filter((id) => validIds.has(id));
           }
@@ -344,23 +365,38 @@ export function AddBlockModal({
   const connectExtraChannels = async (
     blockId: string,
     extraChannelIds: string[]
-  ) => {
-    if (extraChannelIds.length === 0) return;
+  ): Promise<string[]> => {
+    if (extraChannelIds.length === 0) return [];
+    const failures: string[] = [];
     await Promise.all(
       extraChannelIds.map(async (channelId) => {
-        const res = await fetch("/api/connections", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ channelId, blockId }),
-        });
-        if (res.ok) {
-          const payload = (await res.json().catch(() => ({}))) as {
+        const chTitle =
+          channels.find((c) => c.id === channelId)?.title ?? "extra channel";
+        try {
+          const res = await fetch("/api/connections", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ channelId, blockId }),
+          });
+          const parsed = await parseApiJsonSafe<{
             arenaSync?: ArenaSyncFeedback;
-          };
-          emitArenaSyncToast(payload.arenaSync);
+            error?: string;
+          }>(res);
+          if (res.ok && parsed.ok) {
+            emitArenaSyncToast(parsed.data?.arenaSync);
+          } else {
+            failures.push(
+              parsed.error
+                ? `failed to connect to ${chTitle}: ${parsed.error}`
+                : `failed to connect to ${chTitle} (HTTP ${res.status})`
+            );
+          }
+        } catch {
+          failures.push(`network error connecting to ${chTitle}`);
         }
       })
     );
+    return failures;
   };
 
   const hasContent = queuedFiles.length > 0 || detected.kind !== "empty";
@@ -383,6 +419,7 @@ export function AddBlockModal({
     const createdEvents: BlockCreatedEventDetail[] = [];
     const succeededFileIds = new Set<string>();
     let firstFileError: string | null = null;
+    let partialConnectWarning: string | null = null;
     let lastArenaSync: ArenaSyncFeedback | null = null;
     let authRequired = false;
 
@@ -391,20 +428,41 @@ export function AddBlockModal({
       if (queuedFiles.length > 0) {
         const snapshot = [...queuedFiles];
         let settledCount = 0;
+        let completedFiles = 0;
+        let failedFiles = 0;
         setStatusLabel(
           snapshot.length === 1
             ? `Uploading ${snapshot[0].file.name}...`
             : `Uploading 1 of ${snapshot.length}...`
         );
+        publishUploadToast({
+          active: true,
+          total: snapshot.length,
+          completed: 0,
+          failed: 0,
+          currentFileName: snapshot[0]?.file.name ?? null,
+          errorMessage: null,
+        });
 
-        await runBoundedQueue(
+        const queueResults = await runBoundedQueue(
           snapshot,
           DEFAULT_UPLOAD_CONCURRENCY,
           async (item) => {
             const validationError = validateUploadFile(item.file);
             if (validationError) {
               settledCount += 1;
+              failedFiles += 1;
               if (!firstFileError) firstFileError = validationError;
+              publishUploadToast((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      failed: failedFiles,
+                      currentFileName: item.file.name,
+                      errorMessage: firstFileError,
+                    }
+                  : prev
+              );
               return;
             }
 
@@ -428,6 +486,7 @@ export function AddBlockModal({
               });
               if (res.status === 401) {
                 authRequired = true;
+                failedFiles += 1;
                 return;
               }
               const parsed = await parseApiJsonSafe<{
@@ -437,29 +496,79 @@ export function AddBlockModal({
                 error?: string;
               }>(res);
               if (!parsed.ok || !parsed.data?.block) {
+                failedFiles += 1;
                 if (!firstFileError) {
                   firstFileError =
                     parsed.error ?? `Failed to upload ${item.file.name}.`;
                 }
+                publishUploadToast((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        failed: failedFiles,
+                        currentFileName: item.file.name,
+                        errorMessage: firstFileError,
+                      }
+                    : prev
+                );
                 return;
               }
 
+              const createdBlock = parsed.data.block;
               if (parsed.data.arenaSync) {
                 lastArenaSync = parsed.data.arenaSync;
               }
-              await connectExtraChannels(parsed.data.block.id, extraChannelIds);
-              seedBlockPreviews([parsed.data.block]);
+              // Record upload success immediately so extra-channel errors never re-queue or duplicate the file
+              succeededFileIds.add(item.id);
+              completedFiles += 1;
+              seedBlockPreviews([createdBlock]);
               const detail: BlockCreatedEventDetail = {
-                block: parsed.data.block,
+                block: createdBlock,
                 connection: parsed.data.connection ?? null,
                 channelIds: [...selectedChannelIds],
               };
               createdEvents.push(detail);
-              succeededFileIds.add(item.id);
+
+              publishUploadToast((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      completed: completedFiles,
+                      currentFileName: item.file.name,
+                    }
+                  : prev
+              );
+
+              if (extraChannelIds.length > 0) {
+                try {
+                  const extraFailures = await connectExtraChannels(
+                    createdBlock.id,
+                    extraChannelIds
+                  );
+                  if (extraFailures.length > 0 && !partialConnectWarning) {
+                    partialConnectWarning = `Uploaded ${item.file.name}, but ${extraFailures[0]}.`;
+                  }
+                } catch {
+                  if (!partialConnectWarning) {
+                    partialConnectWarning = `Uploaded ${item.file.name}, but failed to connect to some extra channels.`;
+                  }
+                }
+              }
             } catch {
+              failedFiles += 1;
               if (!firstFileError) {
                 firstFileError = `Network error uploading ${item.file.name}.`;
               }
+              publishUploadToast((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      failed: failedFiles,
+                      currentFileName: item.file.name,
+                      errorMessage: firstFileError,
+                    }
+                  : prev
+              );
             } finally {
               settledCount += 1;
               if (snapshot.length > 1) {
@@ -471,10 +580,35 @@ export function AddBlockModal({
           }
         );
 
+        for (const entry of queueResults) {
+          if (!entry.ok) {
+            failedFiles += 1;
+            if (!firstFileError) {
+              firstFileError =
+                entry.error instanceof Error
+                  ? entry.error.message
+                  : "Unexpected error while uploading file.";
+            }
+          }
+        }
+
         if (authRequired) {
+          dismissUploadToast();
           handleClose();
           promptSignIn("upload files");
           return;
+        }
+
+        publishUploadToast({
+          active: false,
+          total: snapshot.length,
+          completed: completedFiles,
+          failed: failedFiles,
+          currentFileName: null,
+          errorMessage: firstFileError,
+        });
+        if (failedFiles === 0 && completedFiles > 0) {
+          scheduleUploadToastDismiss(2200);
         }
 
         if (succeededFileIds.size > 0) {
@@ -531,13 +665,13 @@ export function AddBlockModal({
         if (!parsed.ok || !parsed.data?.block) {
           textOrUrlError = parsed.error ?? "Failed to create block.";
         } else {
+          const createdBlock = parsed.data.block;
           if (parsed.data.arenaSync) {
             lastArenaSync = parsed.data.arenaSync;
           }
-          await connectExtraChannels(parsed.data.block.id, extraChannelIds);
-          seedBlockPreviews([parsed.data.block]);
+          seedBlockPreviews([createdBlock]);
           const detail: BlockCreatedEventDetail = {
-            block: parsed.data.block,
+            block: createdBlock,
             connection: parsed.data.connection ?? null,
             channelIds: [...selectedChannelIds],
           };
@@ -545,6 +679,23 @@ export function AddBlockModal({
           setInputValue("");
           setTitle("");
           setShowTitleField(false);
+
+          if (extraChannelIds.length > 0) {
+            try {
+              const extraFailures = await connectExtraChannels(
+                createdBlock.id,
+                extraChannelIds
+              );
+              if (extraFailures.length > 0 && !partialConnectWarning) {
+                partialConnectWarning = `Block saved, but ${extraFailures[0]}.`;
+              }
+            } catch {
+              if (!partialConnectWarning) {
+                partialConnectWarning =
+                  "Block saved, but failed to connect to some extra channels.";
+              }
+            }
+          }
         }
       }
 
@@ -562,7 +713,8 @@ export function AddBlockModal({
         });
       }
 
-      const finalError = firstFileError ?? textOrUrlError;
+      const finalError =
+        firstFileError ?? textOrUrlError ?? partialConnectWarning;
       if (finalError) {
         setError(finalError);
         return;
@@ -633,6 +785,7 @@ export function AddBlockModal({
           <LiquidGlassSurface
             ref={dialogRef}
             variant="modal"
+            specularSheen
             variants={isMobileSheet ? sheetBottomVariants : glassModalVariants}
             initial="hidden"
             animate="visible"
@@ -654,7 +807,7 @@ export function AddBlockModal({
               }
             }}
             className={cn(
-              "arena-liquid-glass flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden min-[521px]:rounded-2xl",
+              "flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden min-[521px]:rounded-2xl",
               "max-[520px]:rounded-t-2xl max-[520px]:border-x-0 max-[520px]:border-b-0",
               isDragOver && "ring-1 ring-arena-fg"
             )}
@@ -1000,7 +1153,7 @@ export function AddBlockModal({
         </form>
 
         {/* Pinned Footer CTA Bar */}
-        <div className="flex shrink-0 items-center justify-end gap-2.5 border-t border-arena-border bg-arena-bg px-5 py-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] min-[521px]:pb-3.5">
+        <div className="flex shrink-0 items-center justify-end gap-2.5 border-t border-arena-border bg-transparent px-5 py-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] min-[521px]:pb-3.5">
           <button
             type="button"
             onClick={handleClose}

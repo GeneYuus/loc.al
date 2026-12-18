@@ -16,10 +16,6 @@ import {
   useInfiniteScrollBatch,
 } from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
-import {
-  UploadProgressToast,
-  type UploadToastState,
-} from "@/components/UploadProgressToast";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import { subscribeBlockCreatedEvent } from "@/lib/create-flow";
 import {
@@ -52,6 +48,12 @@ import {
   runBoundedQueue,
   validateUploadFile,
 } from "@/lib/upload-queue";
+import {
+  cancelUploadToastDismiss,
+  dismissUploadToast,
+  publishUploadToast,
+  scheduleUploadToastDismiss,
+} from "@/lib/upload-toast";
 import {
   emitVaultMutation,
   subscribeVaultMutation,
@@ -86,8 +88,13 @@ const PresentationMode = dynamic(
   { ssr: false }
 );
 
+const CHANNEL_PAGE_SIZE = 48;
+
 interface ChannelPayload {
   channel?: ChannelDetail;
+  totalConnections?: number;
+  page?: number;
+  per?: number;
   error?: string;
   dbUnavailable?: boolean;
 }
@@ -107,13 +114,32 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     preferences.defaultChannelView
   );
 
-  const cacheKey = channelRouteKey(slug);
-  const initialCached = getCachedRoute<ChannelPayload>(cacheKey, {
-    touch: false,
-  });
+  const cacheKey = `${channelRouteKey(slug)}?page=1&per=${CHANNEL_PAGE_SIZE}`;
+  const initialCached =
+    getCachedRoute<ChannelPayload>(cacheKey, { touch: false }) ??
+    getCachedRoute<ChannelPayload>(channelRouteKey(slug), { touch: false });
 
   const [channel, setChannel] = useState<ChannelDetail | null>(
     initialCached?.data.channel ?? null
+  );
+  const [totalConnections, setTotalConnections] = useState<number>(
+    initialCached?.data.totalConnections ??
+      initialCached?.data.channel?.blockCount ??
+      initialCached?.data.channel?.connections.length ??
+      0
+  );
+  const [loadedPage, setLoadedPage] = useState<number>(
+    initialCached?.data.page ?? 1
+  );
+  const [serverExhausted, setServerExhausted] = useState<boolean>(false);
+  const [loadingMore, setLoadingMore] = useState<boolean>(false);
+  const loadingMoreRef = useRef<boolean>(false);
+  const loadedPageRef = useRef<number>(initialCached?.data.page ?? 1);
+  const totalConnectionsRef = useRef<number>(
+    initialCached?.data.totalConnections ??
+      initialCached?.data.channel?.blockCount ??
+      initialCached?.data.channel?.connections.length ??
+      0
   );
   const [loadedSlug, setLoadedSlug] = useState<string | null>(
     initialCached?.data.channel ? slug : null
@@ -121,12 +147,30 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
   const [reloadTick, setReloadTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [dbUnavailable, setDbUnavailable] = useState(false);
+  const channelRef = useRef<ChannelDetail | null>(channel);
 
-  // Drag-and-drop file upload overlay + non-blocking progress toast
+  // Drag-and-drop file upload overlay & overlapping-drop accumulator
   const [isFileDragging, setIsFileDragging] = useState(false);
   const dragDepthRef = useRef(0);
-  const [uploadToast, setUploadToast] = useState<UploadToastState | null>(null);
-  const uploadToastTimerRef = useRef<number | null>(null);
+  const activeUploadRef = useRef<{
+    inFlight: number;
+    total: number;
+    completed: number;
+    failed: number;
+    firstError: string | null;
+    createdBlockIds: string[];
+    lastArenaSync: ArenaSyncFeedback | null;
+    authRequired: boolean;
+  }>({
+    inFlight: 0,
+    total: 0,
+    completed: 0,
+    failed: 0,
+    firstError: null,
+    createdBlockIds: [],
+    lastArenaSync: null,
+    authRequired: false,
+  });
 
   // Drag-to-reorder block state (active when sortMode === 'manual')
   const [draggedConnectionId, setDraggedConnectionId] = useState<string | null>(
@@ -174,13 +218,25 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
-    const key = channelRouteKey(slug);
+    const key = `${channelRouteKey(slug)}?page=1&per=${CHANNEL_PAGE_SIZE}`;
 
     const applyPayload = (data: ChannelPayload) => {
       if (cancelled || !data.channel) return;
+      const nextTotal =
+        typeof data.totalConnections === "number"
+          ? data.totalConnections
+          : Math.max(data.channel.blockCount, data.channel.connections.length);
+      const nextPage = typeof data.page === "number" ? data.page : 1;
       setDbUnavailable(false);
       setError(null);
       setChannel(data.channel);
+      setTotalConnections(nextTotal);
+      totalConnectionsRef.current = nextTotal;
+      setLoadedPage(nextPage);
+      loadedPageRef.current = nextPage;
+      setServerExhausted(data.channel.connections.length >= nextTotal);
+      setLoadingMore(false);
+      loadingMoreRef.current = false;
       setLoadedSlug(slug);
     };
 
@@ -297,11 +353,11 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     const raw = channel?.connections ?? [];
     if (sortMode === "manual") return raw;
     const copy = [...raw];
-    copy.sort((a, b) => {
-      const timeA = new Date(a.connectedAt).getTime();
-      const timeB = new Date(b.connectedAt).getTime();
-      return sortMode === "newest" ? timeB - timeA : timeA - timeB;
-    });
+    copy.sort((a, b) =>
+      sortMode === "newest"
+        ? b.connectedAt.localeCompare(a.connectedAt)
+        : a.connectedAt.localeCompare(b.connectedAt)
+    );
     return copy;
   }, [channel?.connections, sortMode]);
 
@@ -313,7 +369,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
 
   const connectionsBatch = useInfiniteScrollBatch(
     connections.length,
-    DEFAULT_GRID_PAGE_SIZE,
+    Math.max(DEFAULT_GRID_PAGE_SIZE, CHANNEL_PAGE_SIZE),
     `${slug}|${sortMode}|${viewMode}|${reloadTick}`,
     viewMode !== "present" && !loading
   );
@@ -323,6 +379,90 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     [connections, connectionsBatch.visibleCount]
   );
 
+  const hasMoreServerPages =
+    !loading &&
+    !serverExhausted &&
+    (channel?.connections.length ?? 0) < totalConnections;
+  const hasMoreConnections = connectionsBatch.hasMore || hasMoreServerPages;
+
+  const loadNextServerPage = useCallback(async () => {
+    if (loadingMoreRef.current) return;
+    const currentChannel = channelRef.current;
+    if (!currentChannel) return;
+    if (currentChannel.connections.length >= totalConnectionsRef.current) {
+      setServerExhausted(true);
+      return;
+    }
+
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    const nextPage = loadedPageRef.current + 1;
+    try {
+      const nextUrl = `${channelRouteKey(slug)}?page=${nextPage}&per=${CHANNEL_PAGE_SIZE}`;
+      const data = await fetchJsonRoute<ChannelPayload>(nextUrl);
+      const incoming = data.channel?.connections ?? [];
+      const nextTotal =
+        typeof data.totalConnections === "number"
+          ? data.totalConnections
+          : totalConnectionsRef.current;
+
+      setTotalConnections(nextTotal);
+      totalConnectionsRef.current = nextTotal;
+      setLoadedPage(nextPage);
+      loadedPageRef.current = nextPage;
+
+      if (incoming.length === 0) {
+        setServerExhausted(true);
+        return;
+      }
+
+      setChannel((prev) => {
+        if (!prev || prev.slug !== currentChannel.slug) return prev;
+        const existingIds = new Set(prev.connections.map((c) => c.connectionId));
+        const appended = incoming.filter((c) => !existingIds.has(c.connectionId));
+        if (appended.length === 0) {
+          setServerExhausted(true);
+          return prev;
+        }
+        const mergedConnections = [...prev.connections, ...appended];
+        const nextChannel: ChannelDetail = {
+          ...prev,
+          connections: mergedConnections,
+        };
+        setCachedRoute(cacheKey, {
+          channel: nextChannel,
+          totalConnections: nextTotal,
+          page: nextPage,
+          per: CHANNEL_PAGE_SIZE,
+        });
+        if (
+          incoming.length < CHANNEL_PAGE_SIZE ||
+          mergedConnections.length >= nextTotal
+        ) {
+          setServerExhausted(true);
+        }
+        return nextChannel;
+      });
+    } catch {
+      // Allow subsequent intersection to retry
+    } finally {
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+    }
+  }, [cacheKey, slug]);
+
+  const handleLoadMoreConnections = useCallback(() => {
+    if (connectionsBatch.hasMore) {
+      connectionsBatch.loadMore();
+      return;
+    }
+    if (hasMoreServerPages) {
+      void loadNextServerPage().then(() => {
+        connectionsBatch.loadMore();
+      });
+    }
+  }, [connectionsBatch, hasMoreServerPages, loadNextServerPage]);
+
   const siblingBlockIds = useMemo(
     () =>
       connections
@@ -331,16 +471,43 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     [connections]
   );
 
+  const isOwnChannel = channel?.isOwnChannel !== false;
+  const connectionsRef = useRef<ConnectionWithBlock[]>(connections);
+  const siblingBlockIdsRef = useRef<string[]>(siblingBlockIds);
+  const draggedConnectionIdRef = useRef<string | null>(draggedConnectionId);
+  const dragOverConnectionIdRef = useRef<string | null>(dragOverConnectionId);
+
+  useEffect(() => {
+    connectionsRef.current = connections;
+    siblingBlockIdsRef.current = siblingBlockIds;
+    channelRef.current = channel;
+  }, [connections, siblingBlockIds, channel]);
+
+  useEffect(() => {
+    draggedConnectionIdRef.current = draggedConnectionId;
+    dragOverConnectionIdRef.current = dragOverConnectionId;
+  }, [draggedConnectionId, dragOverConnectionId]);
+
   const handleOpenBlock = useCallback(
     (blockOrId: BlockSummary | string) => {
+      const ids = siblingBlockIdsRef.current;
       if (typeof blockOrId === "string") {
-        const match = connections.find((c) => c.blockId === blockOrId)?.block;
-        openBlockModal(blockOrId, siblingBlockIds, loadChannel, match);
+        const match = connectionsRef.current.find(
+          (c) => c.blockId === blockOrId
+        )?.block;
+        openBlockModal(blockOrId, ids, loadChannel, match);
       } else {
-        openBlockModal(blockOrId.id, siblingBlockIds, loadChannel, blockOrId);
+        openBlockModal(blockOrId.id, ids, loadChannel, blockOrId);
       }
     },
-    [connections, loadChannel, openBlockModal, siblingBlockIds]
+    [loadChannel, openBlockModal]
+  );
+
+  const handleNavigateChannel = useCallback(
+    (href: string) => {
+      router.push(href);
+    },
+    [router]
   );
 
   const handleChannelUpdated = (updated: ChannelSummary) => {
@@ -350,7 +517,15 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     setChannel((prev) => {
       if (!prev) return prev;
       const next = { ...prev, ...updated };
-      setCachedRoute(channelRouteKey(updated.slug), { channel: next });
+      setCachedRoute(
+        `${channelRouteKey(updated.slug)}?page=1&per=${CHANNEL_PAGE_SIZE}`,
+        {
+          channel: next,
+          totalConnections: totalConnectionsRef.current,
+          page: loadedPageRef.current,
+          per: CHANNEL_PAGE_SIZE,
+        }
+      );
       return next;
     });
     if (updated.slug !== slug) {
@@ -380,33 +555,25 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
         ) {
           return prev;
         }
+        const nextTotal = totalConnectionsRef.current + 1;
+        totalConnectionsRef.current = nextTotal;
+        setTotalConnections(nextTotal);
         const next = {
           ...prev,
           blockCount: prev.blockCount + 1,
           connections: [conn, ...prev.connections],
         };
-        setCachedRoute(channelRouteKey(slug), { channel: next });
+        setCachedRoute(cacheKey, {
+          channel: next,
+          totalConnections: nextTotal,
+          page: loadedPageRef.current,
+          per: CHANNEL_PAGE_SIZE,
+        });
         return next;
       });
     },
-    [slug]
+    [cacheKey, slug]
   );
-
-  const isOwnChannel = channel?.isOwnChannel !== false;
-  const connectionsRef = useRef<ConnectionWithBlock[]>(connections);
-  const channelRef = useRef<ChannelDetail | null>(channel);
-  const draggedConnectionIdRef = useRef<string | null>(draggedConnectionId);
-  const dragOverConnectionIdRef = useRef<string | null>(dragOverConnectionId);
-
-  useEffect(() => {
-    connectionsRef.current = connections;
-    channelRef.current = channel;
-  }, [connections, channel]);
-
-  useEffect(() => {
-    draggedConnectionIdRef.current = draggedConnectionId;
-    dragOverConnectionIdRef.current = dragOverConnectionId;
-  }, [draggedConnectionId, dragOverConnectionId]);
 
   const handleDisconnect = useCallback(
     async (connectionId: string) => {
@@ -439,6 +606,9 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
         });
         setChannel((prev) => {
           if (!prev) return prev;
+          const nextTotal = Math.max(0, totalConnectionsRef.current - 1);
+          totalConnectionsRef.current = nextTotal;
+          setTotalConnections(nextTotal);
           const next = {
             ...prev,
             blockCount: Math.max(0, prev.blockCount - 1),
@@ -446,12 +616,17 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
               (c) => c.connectionId !== connectionId
             ),
           };
-          setCachedRoute(channelRouteKey(slug), { channel: next });
+          setCachedRoute(cacheKey, {
+            channel: next,
+            totalConnections: nextTotal,
+            page: loadedPageRef.current,
+            per: CHANNEL_PAGE_SIZE,
+          });
           return next;
         });
       }
     },
-    [authenticated, isOwnChannel, promptSignIn, slug]
+    [authenticated, cacheKey, isOwnChannel, promptSignIn, slug]
   );
 
   const handleTogglePin = useCallback(
@@ -580,14 +755,17 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
           loadChannel();
           return;
         }
-        setCachedRoute(channelRouteKey(slug), {
+        setCachedRoute(cacheKey, {
           channel: { ...currentChannel, connections: list },
+          totalConnections: totalConnectionsRef.current,
+          page: loadedPageRef.current,
+          per: CHANNEL_PAGE_SIZE,
         });
       } catch {
         loadChannel();
       }
     },
-    [authenticated, isOwnChannel, loadChannel, promptSignIn, slug, sortMode]
+    [authenticated, cacheKey, isOwnChannel, loadChannel, promptSignIn, sortMode]
   );
 
   const handleCardDragStart = useCallback(
@@ -639,14 +817,6 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     [handleReorderDrop, isOwnChannel, sortMode]
   );
 
-  const dismissUploadToast = useCallback(() => {
-    if (uploadToastTimerRef.current !== null) {
-      window.clearTimeout(uploadToastTimerRef.current);
-      uploadToastTimerRef.current = null;
-    }
-    setUploadToast(null);
-  }, []);
-
   // Guarantee the full-screen drop veil never gets stuck on drop/dragend/blur
   useEffect(() => {
     const resetDragState = () => {
@@ -660,10 +830,6 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
       window.removeEventListener("drop", resetDragState);
       window.removeEventListener("dragend", resetDragState);
       window.removeEventListener("blur", resetDragState);
-      if (uploadToastTimerRef.current !== null) {
-        window.clearTimeout(uploadToastTimerRef.current);
-        uploadToastTimerRef.current = null;
-      }
     };
   }, []);
 
@@ -683,151 +849,184 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
         return;
       }
 
-      if (uploadToastTimerRef.current !== null) {
-        window.clearTimeout(uploadToastTimerRef.current);
-        uploadToastTimerRef.current = null;
-      }
+      const batch = activeUploadRef.current;
+      cancelUploadToastDismiss();
 
-      const total = droppedFiles.length;
-      setUploadToast({
+      if (batch.inFlight === 0) {
+        batch.total = droppedFiles.length;
+        batch.completed = 0;
+        batch.failed = 0;
+        batch.firstError = null;
+        batch.createdBlockIds = [];
+        batch.lastArenaSync = null;
+        batch.authRequired = false;
+      } else {
+        batch.total += droppedFiles.length;
+      }
+      batch.inFlight += 1;
+
+      publishUploadToast({
         active: true,
-        total,
-        completed: 0,
-        failed: 0,
+        total: batch.total,
+        completed: batch.completed,
+        failed: batch.failed,
         currentFileName: droppedFiles[0]?.name ?? null,
-        errorMessage: null,
+        errorMessage: batch.firstError,
       });
 
-      let completedCount = 0;
-      let failedCount = 0;
-      let firstError: string | null = null;
-      let lastArenaSync: ArenaSyncFeedback | null = null;
-      let authRequired = false;
-
-      await runBoundedQueue(
-        droppedFiles,
-        DEFAULT_UPLOAD_CONCURRENCY,
-        async (file) => {
-          const validationError = validateUploadFile(file);
-          if (validationError) {
-            failedCount += 1;
-            if (!firstError) firstError = validationError;
-            setUploadToast((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    failed: failedCount,
-                    currentFileName: file.name,
-                    errorMessage: firstError,
-                  }
-                : prev
-            );
-            return;
-          }
-
-          const formData = new FormData();
-          formData.append("file", file);
-          formData.append("channelId", currentChannel.id);
-
-          try {
-            const res = await fetch("/api/blocks", {
-              method: "POST",
-              body: formData,
-            });
-            if (res.status === 401) {
-              authRequired = true;
-              failedCount += 1;
+      try {
+        const results = await runBoundedQueue(
+          droppedFiles,
+          DEFAULT_UPLOAD_CONCURRENCY,
+          async (file) => {
+            const validationError = validateUploadFile(file);
+            if (validationError) {
+              batch.failed += 1;
+              if (!batch.firstError) batch.firstError = validationError;
+              publishUploadToast({
+                active: true,
+                total: batch.total,
+                completed: batch.completed,
+                failed: batch.failed,
+                currentFileName: file.name,
+                errorMessage: batch.firstError,
+              });
               return;
             }
-            const parsed = await parseApiJsonSafe<{
-              connection?: ConnectionWithBlock;
-              arenaSync?: ArenaSyncFeedback;
-              error?: string;
-            }>(res);
-            if (parsed.ok && parsed.data?.connection) {
-              completedCount += 1;
-              if (parsed.data.arenaSync) {
-                lastArenaSync = parsed.data.arenaSync;
-              }
-              handleBlockAdded(parsed.data.connection, {
-                skipCacheInvalidation: true,
+
+            const formData = new FormData();
+            formData.append("file", file);
+            formData.append("channelId", currentChannel.id);
+
+            try {
+              const res = await fetch("/api/blocks", {
+                method: "POST",
+                body: formData,
               });
-              setUploadToast((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      completed: completedCount,
-                      currentFileName: file.name,
-                    }
-                  : prev
-              );
-            } else {
-              failedCount += 1;
-              if (!firstError) {
-                firstError =
-                  parsed.error ?? `Failed to upload ${file.name}.`;
+              if (res.status === 401) {
+                batch.authRequired = true;
+                batch.failed += 1;
+                return;
               }
-              setUploadToast((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      failed: failedCount,
-                      currentFileName: file.name,
-                      errorMessage: firstError,
-                    }
-                  : prev
-              );
+              const parsed = await parseApiJsonSafe<{
+                connection?: ConnectionWithBlock;
+                arenaSync?: ArenaSyncFeedback;
+                error?: string;
+              }>(res);
+              if (parsed.ok && parsed.data?.connection) {
+                batch.completed += 1;
+                batch.createdBlockIds.push(parsed.data.connection.block.id);
+                if (parsed.data.arenaSync) {
+                  batch.lastArenaSync = parsed.data.arenaSync;
+                }
+                handleBlockAdded(parsed.data.connection, {
+                  skipCacheInvalidation: true,
+                });
+                publishUploadToast({
+                  active: true,
+                  total: batch.total,
+                  completed: batch.completed,
+                  failed: batch.failed,
+                  currentFileName: file.name,
+                  errorMessage: batch.firstError,
+                });
+              } else {
+                batch.failed += 1;
+                if (!batch.firstError) {
+                  batch.firstError =
+                    parsed.error ?? `Failed to upload ${file.name}.`;
+                }
+                publishUploadToast({
+                  active: true,
+                  total: batch.total,
+                  completed: batch.completed,
+                  failed: batch.failed,
+                  currentFileName: file.name,
+                  errorMessage: batch.firstError,
+                });
+              }
+            } catch {
+              batch.failed += 1;
+              if (!batch.firstError) {
+                batch.firstError = `Network error uploading ${file.name}.`;
+              }
+              publishUploadToast({
+                active: true,
+                total: batch.total,
+                completed: batch.completed,
+                failed: batch.failed,
+                currentFileName: file.name,
+                errorMessage: batch.firstError,
+              });
             }
-          } catch {
-            failedCount += 1;
-            if (!firstError) {
-              firstError = `Network error uploading ${file.name}.`;
+          }
+        );
+
+        for (const item of results) {
+          if (!item.ok) {
+            batch.failed += 1;
+            if (!batch.firstError) {
+              batch.firstError =
+                item.error instanceof Error
+                  ? item.error.message
+                  : "Unexpected error uploading file.";
             }
-            setUploadToast((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    failed: failedCount,
-                    currentFileName: file.name,
-                    errorMessage: firstError,
-                  }
-                : prev
-            );
           }
         }
-      );
+      } finally {
+        batch.inFlight = Math.max(0, batch.inFlight - 1);
+      }
 
-      if (authRequired) {
-        setUploadToast(null);
+      if (batch.inFlight > 0) {
+        return;
+      }
+
+      const finalTotal = batch.total;
+      const finalCompleted = batch.completed;
+      const finalFailed = batch.failed;
+      const finalError = batch.firstError;
+      const finalBlockIds = [...batch.createdBlockIds];
+      const finalArenaSync = batch.lastArenaSync;
+      const finalAuthRequired = batch.authRequired;
+
+      batch.total = 0;
+      batch.completed = 0;
+      batch.failed = 0;
+      batch.firstError = null;
+      batch.createdBlockIds = [];
+      batch.lastArenaSync = null;
+      batch.authRequired = false;
+
+      if (finalAuthRequired) {
+        dismissUploadToast();
         promptSignIn("upload files to this channel");
         return;
       }
 
-      if (completedCount > 0) {
-        invalidateRouteCache("/api/channels");
-        invalidateRouteCache("/api/feed");
-        invalidateRouteCache("/api/blocks");
-        invalidateRouteCache("/api/users");
-        emitArenaSyncToast(lastArenaSync);
+      if (finalBlockIds.length > 0) {
+        emitVaultMutation({
+          kind: "block-created",
+          channelId: currentChannel.id,
+          channelSlug: slug,
+          blockIds: finalBlockIds,
+        });
+        emitArenaSyncToast(finalArenaSync);
       }
 
-      setUploadToast({
+      publishUploadToast({
         active: false,
-        total,
-        completed: completedCount,
-        failed: failedCount,
+        total: finalTotal,
+        completed: finalCompleted,
+        failed: finalFailed,
         currentFileName: null,
-        errorMessage: firstError,
+        errorMessage: finalError,
       });
 
-      if (failedCount === 0 && completedCount > 0) {
-        uploadToastTimerRef.current = window.setTimeout(() => {
-          uploadToastTimerRef.current = null;
-          setUploadToast(null);
-        }, 2200);
+      if (finalFailed === 0 && finalCompleted > 0) {
+        scheduleUploadToastDismiss(2200);
       }
     },
-    [authenticated, handleBlockAdded, isOwnChannel, promptSignIn]
+    [authenticated, handleBlockAdded, isOwnChannel, promptSignIn, slug]
   );
 
   // Full-channel drag-and-drop file upload handlers (zero 60Hz setState in dragover)
@@ -891,9 +1090,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
         </div>
       )}
 
-      <UploadProgressToast state={uploadToast} onDismiss={dismissUploadToast} />
-
-      <main className="arena-page-shell max-[520px]:pb-[86px]">
+      <main className="arena-page-shell">
         {loading ? (
           <p className="py-16 text-center text-sm text-arena-fg-muted">
             Loading channel...
@@ -966,6 +1163,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
                       draggable={isOwnChannel && sortMode === "manual"}
                       isDragTarget={dragOverConnectionId === conn.connectionId}
                       onOpen={handleOpenBlock}
+                      onNavigateChannel={handleNavigateChannel}
                       onTogglePin={
                         isOwnChannel ? handleCardTogglePin : undefined
                       }
@@ -981,11 +1179,12 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
                   ))}
                 </div>
 
-                {connectionsBatch.hasMore && (
+                {hasMoreConnections && (
                   <InfiniteScrollSentinel
                     className="mt-6"
-                    onIntersect={connectionsBatch.loadMore}
-                    triggerKey={connectionsBatch.visibleCount}
+                    onIntersect={handleLoadMoreConnections}
+                    disabled={loadingMore}
+                    triggerKey={`${connectionsBatch.visibleCount}|${connections.length}|${loadedPage}`}
                   />
                 )}
               </section>
@@ -997,17 +1196,18 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
                 <ChannelTableView
                   connections={visibleConnections}
                   readOnly={!isOwnChannel}
-                  onOpenBlock={(b) => handleOpenBlock(b)}
+                  onOpenBlock={handleOpenBlock}
                   onTogglePin={(conn) => void handleTogglePin(conn)}
                   onDisconnect={(connectionId) =>
                     void handleDisconnect(connectionId)
                   }
                   onConnectionsChanged={loadChannel}
                 />
-                {connectionsBatch.hasMore && (
+                {hasMoreConnections && (
                   <InfiniteScrollSentinel
-                    onIntersect={connectionsBatch.loadMore}
-                    triggerKey={connectionsBatch.visibleCount}
+                    onIntersect={handleLoadMoreConnections}
+                    disabled={loadingMore}
+                    triggerKey={`${connectionsBatch.visibleCount}|${connections.length}|${loadedPage}`}
                   />
                 )}
               </div>

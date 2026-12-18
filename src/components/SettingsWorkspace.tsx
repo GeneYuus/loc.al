@@ -428,11 +428,11 @@ export function SettingsWorkspace() {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <main className="arena-settings-shell pb-[max(5.5rem,calc(4.25rem+env(safe-area-inset-bottom)))] min-[521px]:pb-16">
+      <main className="arena-settings-shell min-[521px]:pb-16">
         {/* Compact Page Header */}
         <header
           className={cn(
-            "mb-8 flex flex-wrap items-end justify-between gap-4 border-b border-arena-surface pb-5",
+            "mb-8 flex flex-wrap items-end justify-between gap-4 border-b border-arena-border pb-5",
             mobileView === "detail" && "max-[900px]:hidden"
           )}
         >
@@ -522,7 +522,7 @@ export function SettingsWorkspace() {
             )}
           >
             {/* Mobile Compact Back Bar (<= 900px) */}
-            <div className="mb-1 flex items-center gap-2 border-b border-arena-surface pb-3 min-[901px]:hidden">
+            <div className="mb-1 flex items-center gap-2 border-b border-arena-border pb-3 min-[901px]:hidden">
               <button
                 type="button"
                 onClick={() => {
@@ -544,7 +544,7 @@ export function SettingsWorkspace() {
               </span>
             </div>
 
-            <AnimatePresence mode="wait" initial={false}>
+            <AnimatePresence initial={false}>
               <motion.section
                 key={activeSection}
                 id={activeSection}

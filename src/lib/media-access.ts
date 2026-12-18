@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 export interface MediaReferenceRecord {
   blockAuthorId: string;
   channelVisibility: "open" | "closed" | "private" | null;
@@ -13,6 +15,9 @@ export interface MediaAccessDecision {
  * Evaluates whether a media asset referenced by local blocks is exclusively
  * linked to `private` channels and whether the current viewer may read it.
  *
+ * - If zero blocks reference the file, fail closed (`allowed: false`,
+ *   `isPrivateOnly: true`) unless the file is explicitly matched to a user's
+ *   `avatarPath` (`options.isUserAvatar === true`).
  * - If the file is linked to at least one `open` or `closed` channel (or has no
  *   private channel links), it remains publicly streamable (`isPrivateOnly: false`).
  * - If every linked channel is `private`, only a signed-in viewer who owns at
@@ -21,10 +26,14 @@ export interface MediaAccessDecision {
  */
 export function evaluateMediaAccessPolicy(
   references: readonly MediaReferenceRecord[],
-  viewerUserId: string | null
+  viewerUserId: string | null,
+  options?: { isUserAvatar?: boolean }
 ): MediaAccessDecision {
   if (references.length === 0) {
-    return { allowed: true, isPrivateOnly: false };
+    if (options?.isUserAvatar) {
+      return { allowed: true, isPrivateOnly: false };
+    }
+    return { allowed: false, isPrivateOnly: true };
   }
 
   let hasPrivateChannel = false;
@@ -98,10 +107,63 @@ export interface MediaAuthCacheEntry {
 export const MEDIA_AUTH_CACHE_TTL_MS = 60_000;
 export const MEDIA_AUTH_CACHE_MAX_ENTRIES = 1000;
 
+export const MEDIA_SESSION_CACHE_TTL_MS = 15_000;
+export const MEDIA_SESSION_CACHE_MAX_ENTRIES = 512;
+
 const mediaAuthCache = new Map<string, MediaAuthCacheEntry>();
+const mediaSessionCache = new Map<
+  string,
+  { userId: string | null; expiresAt: number }
+>();
 
 function normalizeMediaCacheKey(key: string): string {
   return key.replace(/^\/+/, "");
+}
+
+export function hashMediaSessionToken(rawToken: string): string {
+  return createHash("sha256").update(rawToken).digest("hex");
+}
+
+export function getCachedMediaSessionUserId(
+  tokenHash: string,
+  now = Date.now()
+): { hit: true; userId: string | null } | { hit: false } {
+  const entry = mediaSessionCache.get(tokenHash);
+  if (!entry) return { hit: false };
+  if (entry.expiresAt <= now) {
+    mediaSessionCache.delete(tokenHash);
+    return { hit: false };
+  }
+  mediaSessionCache.delete(tokenHash);
+  mediaSessionCache.set(tokenHash, entry);
+  return { hit: true, userId: entry.userId };
+}
+
+export function setCachedMediaSessionUserId(
+  tokenHash: string,
+  userId: string | null,
+  now = Date.now()
+): void {
+  if (mediaSessionCache.has(tokenHash)) {
+    mediaSessionCache.delete(tokenHash);
+  }
+  mediaSessionCache.set(tokenHash, {
+    userId,
+    expiresAt: now + MEDIA_SESSION_CACHE_TTL_MS,
+  });
+  while (mediaSessionCache.size > MEDIA_SESSION_CACHE_MAX_ENTRIES) {
+    const oldestKey = mediaSessionCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    mediaSessionCache.delete(oldestKey);
+  }
+}
+
+export function invalidateMediaSessionCache(tokenHash?: string): void {
+  if (typeof tokenHash === "string" && tokenHash.length > 0) {
+    mediaSessionCache.delete(tokenHash);
+    return;
+  }
+  mediaSessionCache.clear();
 }
 
 export function getCachedMediaAuth(
@@ -154,5 +216,6 @@ export function invalidateMediaAuthCache(key?: string): void {
     return;
   }
   mediaAuthCache.clear();
+  mediaSessionCache.clear();
 }
 

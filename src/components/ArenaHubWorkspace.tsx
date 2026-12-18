@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
+import { BlockHoverOverlay } from "@/components/BlockHoverOverlay";
 import { BridgeConnectPopover } from "@/components/BridgeConnectPopover";
 import {
   InfiniteScrollSentinel,
@@ -145,11 +146,13 @@ function RemoteBlockTile({
 }: RemoteBlockTileProps) {
   const { openBlockModal } = useLightboxNav();
   const [connectOpen, setConnectOpen] = useState(false);
-  const [imgFailed, setImgFailed] = useState(false);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const connectTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const imageUrl = isSafeHttpUrl(block.thumbnailUrl || block.previewImageUrl)
     ? block.thumbnailUrl || block.previewImageUrl
     : null;
+  const imgFailed = Boolean(imageUrl && failedUrl === imageUrl);
   const safeSourceUrl = isSafeHttpUrl(block.sourceUrl) ? block.sourceUrl : null;
   const host = getHostname(safeSourceUrl);
   const displayTitle =
@@ -157,8 +160,13 @@ function RemoteBlockTile({
     block.attachmentFilename ||
     host ||
     `Are.na ${block.type} #${block.arenaBlockId}`;
+  const authorLabel = block.authorName || (block.authorSlug ? `@${block.authorSlug}` : null);
+  const relativeAddedLabel = block.updatedAt
+    ? formatRelativeTime(block.updatedAt)
+    : null;
 
   const handleInspectClick = () => {
+    if (connectOpen) return;
     openBlockModal(
       `arena-${block.arenaBlockId}`,
       siblingIds,
@@ -168,7 +176,12 @@ function RemoteBlockTile({
   };
 
   return (
-    <article className="group relative flex flex-col">
+    <article
+      className={cn(
+        "group relative flex flex-col",
+        connectOpen && "z-30"
+      )}
+    >
       <div className="arena-block-cell relative overflow-hidden text-left">
         <button
           type="button"
@@ -186,7 +199,7 @@ function RemoteBlockTile({
                   loading="lazy"
                   decoding="async"
                   referrerPolicy="no-referrer"
-                  onError={() => setImgFailed(true)}
+                  onError={() => setFailedUrl(imageUrl)}
                   className="max-h-full max-w-full object-contain"
                 />
               ) : (
@@ -225,7 +238,7 @@ function RemoteBlockTile({
                     loading="lazy"
                     decoding="async"
                     referrerPolicy="no-referrer"
-                    onError={() => setImgFailed(true)}
+                    onError={() => setFailedUrl(imageUrl)}
                     className="h-full w-full object-cover"
                   />
                 </div>
@@ -284,7 +297,7 @@ function RemoteBlockTile({
                   loading="lazy"
                   decoding="async"
                   referrerPolicy="no-referrer"
-                  onError={() => setImgFailed(true)}
+                  onError={() => setFailedUrl(imageUrl)}
                   className="h-full w-full object-cover"
                 />
               ) : (
@@ -301,52 +314,31 @@ function RemoteBlockTile({
           )}
         </button>
 
-        {/* Quiet Hover Connect Overlay */}
-        <div
-          className={cn(
-            "pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-1.5 p-2.5 transition-opacity duration-150",
-            connectOpen
-              ? "opacity-100"
-              : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
-          )}
-        >
-          <button
-            type="button"
-            data-connect-trigger="true"
-            onClick={(e) => {
-              e.stopPropagation();
-              setConnectOpen((prev) => !prev);
-            }}
-            className="pointer-events-auto inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg/95 px-2.5 py-1 text-xs font-medium text-arena-fg transition-colors hover:bg-arena-surface"
-          >
-            <span>Connect →</span>
-          </button>
-
-          <a
-            href={block.arenaUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={(e) => e.stopPropagation()}
-            title="Open block on Are.na"
-            aria-label={`Open Are.na block #${block.arenaBlockId}`}
-            className="pointer-events-auto inline-flex items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg/95 p-1.5 text-arena-fg transition-colors hover:bg-arena-surface"
-          >
-            <ExternalLink className="h-3 w-3" aria-hidden="true" />
-          </a>
-        </div>
+        {/* Minimal Are.na Hover Overlay */}
+        <BlockHoverOverlay
+          active={connectOpen}
+          connectTriggerRef={connectTriggerRef}
+          onConnectToggle={(e) => {
+            e.stopPropagation();
+            connectTriggerRef.current = e.currentTarget;
+            setConnectOpen((prev) => !prev);
+          }}
+          authorLabel={authorLabel}
+          timestampLabel={relativeAddedLabel}
+          externalHref={block.arenaUrl}
+          externalTitle="Open block on Are.na"
+          externalAriaLabel={`Open Are.na block #${block.arenaBlockId}`}
+        />
       </div>
 
-      {connectOpen && (
-        <div className="absolute top-11 left-2.5 z-[25]">
-          <BridgeConnectPopover
-            arenaBlockId={block.arenaBlockId}
-            blockTitle={displayTitle}
-            open={connectOpen}
-            onClose={() => setConnectOpen(false)}
-            onJobQueued={onJobQueued}
-          />
-        </div>
-      )}
+      <BridgeConnectPopover
+        arenaBlockId={block.arenaBlockId}
+        blockTitle={displayTitle}
+        open={connectOpen}
+        triggerRef={connectTriggerRef}
+        onClose={() => setConnectOpen(false)}
+        onJobQueued={onJobQueued}
+      />
 
       <div className="mt-2 flex items-baseline justify-between gap-2">
         <button
@@ -942,7 +934,7 @@ export function ArenaHubWorkspace() {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <main className="arena-page-shell max-[520px]:pb-[86px]">
+      <main className="arena-page-shell">
         {/* Compact Browse & Mirror Header */}
         <header className="flex flex-col justify-between gap-4 border-b border-arena-border pb-5 md:flex-row md:items-end">
           <div className="min-w-0 space-y-1.5">
@@ -1175,7 +1167,8 @@ export function ArenaHubWorkspace() {
                 <RefreshCw
                   className={cn(
                     "h-3 w-3",
-                    refreshingInspect && "animate-spin"
+                    refreshingInspect &&
+                      "animate-spin motion-reduce:animate-none"
                   )}
                   aria-hidden="true"
                 />

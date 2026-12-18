@@ -11,6 +11,7 @@ import React, {
 } from "react";
 import dynamic from "next/dynamic";
 import { usePathname, useRouter } from "next/navigation";
+import { AnimatePresence } from "motion/react";
 import {
   fetchAndCacheBlockDetail,
   invalidateCachedBlockDetail,
@@ -100,6 +101,30 @@ function pushOrReplaceLightboxHistory(
   }
 }
 
+function clearLightboxHistoryEntry(): void {
+  if (typeof window === "undefined") return;
+  const state = window.history.state as LightboxHistoryState | null;
+  if (state?.locAlLightbox || window.location.hash.startsWith("#block=")) {
+    const cleanState =
+      state && typeof state === "object"
+        ? Object.fromEntries(
+            Object.entries(state).filter(
+              ([k]) =>
+                k !== "locAlLightbox" &&
+                k !== "kind" &&
+                k !== "blockId" &&
+                k !== "openedFromPath"
+            )
+          )
+        : null;
+    window.history.replaceState(
+      cleanState && Object.keys(cleanState).length > 0 ? cleanState : null,
+      "",
+      `${window.location.pathname}${window.location.search}`
+    );
+  }
+}
+
 export function LightboxNavProvider({
   children,
 }: {
@@ -116,10 +141,21 @@ export function LightboxNavProvider({
     ((itemId: string, newBlockId: string) => void) | undefined
   >(undefined);
   const siblingIdsRef = useRef<string[]>([]);
+  const modalSessionRef = useRef<LightboxSession | null>(null);
+  const lastDiscoverySessionRef = useRef<
+    Extract<LightboxSession, { kind: "discovery" }> | null
+  >(null);
 
   useEffect(() => {
     siblingIdsRef.current = siblingIds;
   }, [siblingIds]);
+
+  useEffect(() => {
+    modalSessionRef.current = modalSession;
+    if (modalSession?.kind === "discovery") {
+      lastDiscoverySessionRef.current = modalSession;
+    }
+  }, [modalSession]);
 
   // Keep modal visible while on the originating pathname; clicking an internal
   // <Link> inside the lightbox to another route hides it immediately.
@@ -146,6 +182,35 @@ export function LightboxNavProvider({
           blockId: state.blockId,
           openedFromPath: state.openedFromPath ?? window.location.pathname,
         });
+      } else if (state?.locAlLightbox && state.kind === "discovery") {
+        const cachedDiscovery = lastDiscoverySessionRef.current;
+        const targetPath = state.openedFromPath ?? window.location.pathname;
+        if (
+          cachedDiscovery &&
+          cachedDiscovery.openedFromPath === targetPath &&
+          typeof state.blockId === "string"
+        ) {
+          const matchIdx = cachedDiscovery.items.findIndex((item) => {
+            const canonical = buildCanonicalBlockId({
+              localBlockId:
+                item.localBlockId ??
+                cachedDiscovery.promotedIds[item.id] ??
+                null,
+              arenaBlockId: item.arenaBlockId,
+            });
+            return canonical === state.blockId;
+          });
+          if (matchIdx >= 0) {
+            setModalSession({
+              ...cachedDiscovery,
+              index: matchIdx,
+            });
+            return;
+          }
+        }
+        // Discovery session is no longer in memory: close cleanly and strip stale hash
+        setModalSession(null);
+        clearLightboxHistoryEntry();
       } else if (!state?.locAlLightbox) {
         setModalSession(null);
       }
@@ -154,7 +219,7 @@ export function LightboxNavProvider({
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
-  // Keep lightbox sibling carousel pruned instantly when blocks are deleted anywhere
+  // Keep lightbox sibling carousel pruned and clean #block= history when active block is deleted
   useEffect(() => {
     return subscribeVaultMutation((event) => {
       if (event.kind === "block-deleted") {
@@ -170,9 +235,24 @@ export function LightboxNavProvider({
             const next = prev.filter((id) => !deleted.has(id));
             return next.length === prev.length ? prev : next;
           });
-          setModalSession((prev) =>
-            prev?.kind === "local" && deleted.has(prev.blockId) ? null : prev
-          );
+
+          const current = modalSessionRef.current;
+          const activeIdMatchesDeleted =
+            (current?.kind === "local" && deleted.has(current.blockId)) ||
+            (current?.kind === "discovery" &&
+              (() => {
+                const item = current.items[current.index];
+                if (!item) return false;
+                const localId =
+                  item.localBlockId ?? current.promotedIds[item.id] ?? null;
+                return Boolean(localId && deleted.has(localId));
+              })());
+
+          if (activeIdMatchesDeleted) {
+            modalSessionRef.current = null;
+            setModalSession(null);
+            clearLightboxHistoryEntry();
+          }
         }
       }
     });
@@ -420,66 +500,70 @@ export function LightboxNavProvider({
   return (
     <LightboxNavContext.Provider value={value}>
       {children}
-      {activeLocalBlockId && (
-        <BlockLightbox
-          blockId={activeLocalBlockId}
-          mode="modal"
-          onClose={closeBlockModal}
-          onNavigate={dismissWithoutBack}
-          onPrev={prevId ? () => stepToBlock(prevId) : undefined}
-          onNext={nextId ? () => stepToBlock(nextId) : undefined}
-          onBlockChanged={notifyBlockMutated}
-          onBlockDeleted={(deletedId) => {
-            invalidateCachedBlockDetail(deletedId, { clearPreview: true });
-            onMutatedRef.current?.();
-          }}
-        />
-      )}
-      {activeSession?.kind === "discovery" && activeDiscoveryItem && (
-        <BlockLightbox
-          blockId={activeDiscoveryLocalId}
-          discoveryItem={activeDiscoveryLocalId ? null : activeDiscoveryItem}
-          mode="modal"
-          onClose={closeBlockModal}
-          onNavigate={dismissWithoutBack}
-          onPrev={
-            activeSession.index > 0
-              ? () => stepDiscoveryIndex(activeSession.index - 1)
-              : undefined
-          }
-          onNext={
-            activeSession.index < activeSession.items.length - 1
-              ? () => stepDiscoveryIndex(activeSession.index + 1)
-              : undefined
-          }
-          onBlockChanged={() => {
-            if (activeDiscoveryLocalId) {
-              invalidateCachedBlockDetail(activeDiscoveryLocalId);
+      <AnimatePresence>
+        {activeLocalBlockId && (
+          <BlockLightbox
+            key="local-lightbox"
+            blockId={activeLocalBlockId}
+            mode="modal"
+            onClose={closeBlockModal}
+            onNavigate={dismissWithoutBack}
+            onPrev={prevId ? () => stepToBlock(prevId) : undefined}
+            onNext={nextId ? () => stepToBlock(nextId) : undefined}
+            onBlockChanged={notifyBlockMutated}
+            onBlockDeleted={(deletedId) => {
+              invalidateCachedBlockDetail(deletedId, { clearPreview: true });
+              onMutatedRef.current?.();
+            }}
+          />
+        )}
+        {activeSession?.kind === "discovery" && activeDiscoveryItem && (
+          <BlockLightbox
+            key="discovery-lightbox"
+            blockId={activeDiscoveryLocalId}
+            discoveryItem={activeDiscoveryLocalId ? null : activeDiscoveryItem}
+            mode="modal"
+            onClose={closeBlockModal}
+            onNavigate={dismissWithoutBack}
+            onPrev={
+              activeSession.index > 0
+                ? () => stepDiscoveryIndex(activeSession.index - 1)
+                : undefined
             }
-            onMutatedRef.current?.();
-          }}
-          onBlockDeleted={(deletedId) => {
-            invalidateCachedBlockDetail(deletedId, { clearPreview: true });
-            onMutatedRef.current?.();
-          }}
-          onDiscoveryPromoted={(newBlockId) => {
-            const promotedItemId = activeDiscoveryItem.id;
-            setModalSession((prev) =>
-              prev?.kind === "discovery"
-                ? {
-                    ...prev,
-                    promotedIds: {
-                      ...prev.promotedIds,
-                      [promotedItemId]: newBlockId,
-                    },
-                  }
-                : prev
-            );
-            onDiscoveryPromotedRef.current?.(promotedItemId, newBlockId);
-            onMutatedRef.current?.();
-          }}
-        />
-      )}
+            onNext={
+              activeSession.index < activeSession.items.length - 1
+                ? () => stepDiscoveryIndex(activeSession.index + 1)
+                : undefined
+            }
+            onBlockChanged={() => {
+              if (activeDiscoveryLocalId) {
+                invalidateCachedBlockDetail(activeDiscoveryLocalId);
+              }
+              onMutatedRef.current?.();
+            }}
+            onBlockDeleted={(deletedId) => {
+              invalidateCachedBlockDetail(deletedId, { clearPreview: true });
+              onMutatedRef.current?.();
+            }}
+            onDiscoveryPromoted={(newBlockId) => {
+              const promotedItemId = activeDiscoveryItem.id;
+              setModalSession((prev) =>
+                prev?.kind === "discovery"
+                  ? {
+                      ...prev,
+                      promotedIds: {
+                        ...prev.promotedIds,
+                        [promotedItemId]: newBlockId,
+                      },
+                    }
+                  : prev
+              );
+              onDiscoveryPromotedRef.current?.(promotedItemId, newBlockId);
+              onMutatedRef.current?.();
+            }}
+          />
+        )}
+      </AnimatePresence>
     </LightboxNavContext.Provider>
   );
 }

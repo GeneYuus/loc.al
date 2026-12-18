@@ -424,11 +424,11 @@ describe("Pass 42: Immediate Are.na Write-Through Sync & Subtle Sync Toast", () 
 
     const appChrome = readFile("src/components/AppChrome.tsx");
     assert.match(appChrome, /import\s*\{\s*SyncToastProvider\s*\}\s*from\s*"@\/components\/SyncToastProvider"/);
-    assert.match(appChrome, /<SyncToastProvider\s*\/>/);
+    assert.match(appChrome, /<SyncToastProvider(?:\s+embedded)?\s*\/>/);
 
     const toastProvider = readFile("src/components/SyncToastProvider.tsx");
-    assert.match(toastProvider, /arena-liquid-glass-pill/);
-    assert.match(toastProvider, /z-\[76\]/);
+    assert.match(toastProvider, /arena-spec-pill/);
+    assert.match(toastProvider, /z-\[77\]/);
     assert.match(toastProvider, /role="status"/);
     assert.match(toastProvider, /aria-live="polite"/);
     assert.match(toastProvider, /min-\[521px\]:bottom-5\s+min-\[521px\]:right-5/);

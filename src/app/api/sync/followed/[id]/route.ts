@@ -113,13 +113,26 @@ export async function PATCH(
       );
     }
 
+    if (!session.user.isLocalOwner && session.user.role !== "admin") {
+      return NextResponse.json(
+        {
+          error:
+            "Only the local vault owner or an administrator can manage followed mirrored channels.",
+        },
+        { status: 403 }
+      );
+    }
+
     const [target] = await db
       .select({
         id: channels.id,
         ownerId: channels.ownerId,
         arenaChannelId: channels.arenaChannelId,
+        ownerIsLocalOwner: users.isLocalOwner,
+        ownerPasswordHash: users.passwordHash,
       })
       .from(channels)
+      .innerJoin(users, eq(channels.ownerId, users.id))
       .where(eq(channels.id, id))
       .limit(1);
 
@@ -130,7 +143,14 @@ export async function PATCH(
       );
     }
 
-    if (target.ownerId === session.user.id || target.arenaChannelId === null) {
+    const isSyntheticMirrorOwner =
+      target.ownerIsLocalOwner === false && target.ownerPasswordHash === null;
+
+    if (
+      target.ownerId === session.user.id ||
+      target.arenaChannelId === null ||
+      !isSyntheticMirrorOwner
+    ) {
       return NextResponse.json(
         { error: "This endpoint only manages followed external Are.na mirrors." },
         { status: 403 }
@@ -238,6 +258,16 @@ export async function DELETE(
       );
     }
 
+    if (!session.user.isLocalOwner && session.user.role !== "admin") {
+      return NextResponse.json(
+        {
+          error:
+            "Only the local vault owner or an administrator can remove followed mirrored channels.",
+        },
+        { status: 403 }
+      );
+    }
+
     const [target] = await db
       .select({
         id: channels.id,
@@ -246,8 +276,11 @@ export async function DELETE(
         title: channels.title,
         arenaChannelId: channels.arenaChannelId,
         arenaSlug: channels.arenaSlug,
+        ownerIsLocalOwner: users.isLocalOwner,
+        ownerPasswordHash: users.passwordHash,
       })
       .from(channels)
+      .innerJoin(users, eq(channels.ownerId, users.id))
       .where(
         and(
           eq(channels.id, id),
@@ -261,6 +294,16 @@ export async function DELETE(
       return NextResponse.json(
         { error: "Followed mirrored channel not found." },
         { status: 404 }
+      );
+    }
+
+    const isSyntheticMirrorOwner =
+      target.ownerIsLocalOwner === false && target.ownerPasswordHash === null;
+
+    if (!isSyntheticMirrorOwner) {
+      return NextResponse.json(
+        { error: "This endpoint only manages followed external Are.na mirrors." },
+        { status: 403 }
       );
     }
 

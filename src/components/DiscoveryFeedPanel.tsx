@@ -783,7 +783,7 @@ export function DiscoveryFeedPanel({
                 type="checkbox"
                 checked={includeMyBlocks}
                 onChange={(e) => handleToggleIncludeMyBlocks(e.target.checked)}
-                className="h-3.5 w-3.5 cursor-pointer accent-black"
+                className="h-3.5 w-3.5 cursor-pointer accent-[var(--arena-fg)]"
               />
               <span>Include my blocks</span>
             </label>
@@ -821,7 +821,7 @@ export function DiscoveryFeedPanel({
                 type="checkbox"
                 checked={includeMyBlocks}
                 onChange={(e) => handleToggleIncludeMyBlocks(e.target.checked)}
-                className="h-3.5 w-3.5 cursor-pointer accent-black"
+                className="h-3.5 w-3.5 cursor-pointer accent-[var(--arena-fg)]"
               />
               <span>Include my blocks</span>
             </label>
@@ -849,7 +849,7 @@ export function DiscoveryFeedPanel({
           {Array.from({ length: 8 }).map((_, idx) => (
             <div
               key={idx}
-              className="aspect-square animate-pulse bg-arena-surface"
+              className="aspect-square bg-arena-surface"
             />
           ))}
         </div>

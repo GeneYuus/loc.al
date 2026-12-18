@@ -1077,7 +1077,7 @@ export function SetupWorkspace() {
                     type="checkbox"
                     checked={autoPrune}
                     onChange={(e) => setAutoPrune(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 accent-black"
+                    className="mt-0.5 h-4 w-4 accent-[var(--arena-fg)]"
                   />
                 </label>
 

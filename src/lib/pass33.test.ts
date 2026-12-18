@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { getLiquidGlassTicker } from "@/lib/liquid-glass-engine";
+import { supportsPointerSpecular } from "@/lib/specular-fx";
 
 const ROOT = process.cwd();
 
@@ -29,38 +29,33 @@ function extractCssBlock(css: string, selectorHeader: string): string {
 }
 
 describe("Pass 33: Pure-CSS Passive Optical FX & Frontend Frame-Pacing", () => {
-  it("LiquidGlassSurface attaches zero pointermove listeners, never reads layout, and never uses ticker/reactive sheen", () => {
+  it("LiquidGlassSurface delegates opt-in pointer sheen cleanly to useSpecularSheen with zero legacy ticker", () => {
     const surface = readSource("src/components/LiquidGlassSurface.tsx");
 
-    assert.doesNotMatch(surface, /pointermove|onPointerMove/);
-    assert.doesNotMatch(surface, /getBoundingClientRect/);
     assert.doesNotMatch(surface, /arena-glass-sheen-reactive/);
     assert.doesNotMatch(surface, /getLiquidGlassTicker/);
     assert.doesNotMatch(surface, /useId\b/);
-    // Retains optional deprecated prop for full call-site compatibility
-    assert.match(surface, /interactiveSheen\?:\s*boolean/);
+    assert.match(surface, /specularSheen\?:\s*boolean/);
+    assert.match(surface, /useSpecularSheen\(/);
   });
 
-  it("liquid-glass-engine retires global window scroll/wheel/touchmove listeners and returns zero-overhead noopController", () => {
-    const engine = readSource("src/lib/liquid-glass-engine.ts");
+  it("specular-fx retires global window scroll/wheel/touchmove listeners and fails closed without fine pointer", () => {
+    const specular = readSource("src/lib/specular-fx.ts");
 
-    assert.doesNotMatch(engine, /window\.addEventListener\s*\(\s*"(?:scroll|wheel|touchmove)"/);
-    assert.doesNotMatch(engine, /--glass-spot-x|--glass-spot-y/);
-
-    const controller = getLiquidGlassTicker();
-    assert.equal(controller.isNoop, true);
-    assert.equal(controller.isHibernating(), true);
+    assert.doesNotMatch(specular, /window\.addEventListener\s*\(\s*"(?:scroll|wheel|touchmove)"/);
+    assert.doesNotMatch(specular, /--glass-spot-x|--glass-spot-y/);
+    assert.equal(supportsPointerSpecular(null), false);
   });
 
-  it("globals.css implements calibrated 4-theme passive optical tokens, compositor isolation, and auto 280px intrinsic cell sizing", () => {
+  it("globals.css implements calibrated 4-theme monochrome Specular FX tokens, compositor isolation, and auto 280px intrinsic cell sizing", () => {
     const css = readSource("src/app/globals.css");
 
-    // Zero reactive spotlight rules or tokens
+    // Zero legacy reactive spotlight rules or tokens
     assert.doesNotMatch(css, /--glass-spot-x|--glass-spot-y/);
     assert.doesNotMatch(css, /--arena-glass-spot(?:-edge)?:/);
     assert.doesNotMatch(css, /\.arena-glass-sheen-reactive/);
 
-    // Verify all 4 themes declare directional rim/bevel/sheen tokens and single-pass filters (zero brightness())
+    // Verify all 4 themes declare directional Fresnel rim tokens and monochrome single-pass filters (zero brightness())
     for (const selector of [
       '[data-theme="light"]',
       '[data-theme="dark"]',
@@ -68,17 +63,15 @@ describe("Pass 33: Pure-CSS Passive Optical FX & Frontend Frame-Pacing", () => {
       '[data-theme="dusk"]',
     ]) {
       const block = extractCssBlock(css, selector);
-      assert.match(block, /--arena-glass-rim-top:/);
-      assert.match(block, /--arena-glass-bevel-top:/);
-      assert.match(block, /--arena-glass-rim-bottom:/);
-      assert.match(block, /--arena-glass-sheen:\s*linear-gradient\(\s*165deg,/);
-      assert.match(block, /--arena-glass-bar-filter:\s*blur\(20px\)\s+saturate\((?:160|155|150)%\);/);
-      assert.match(block, /--arena-glass-popover-filter:\s*blur\(22px\)\s+saturate\((?:165|160|155)%\);/);
-      assert.match(block, /--arena-glass-modal-filter:\s*blur\(24px\)\s+saturate\((?:170|165|160)%\);/);
-      assert.doesNotMatch(block, /--arena-glass-[a-z-]+-filter:[^\n]*brightness\(/);
+      assert.match(block, /--spec-rim-top:/);
+      assert.match(block, /--spec-rim-side:/);
+      assert.match(block, /--spec-rim-bottom:/);
+      assert.match(block, /--spec-popover-filter:\s*blur\(14px\)\s+saturate\((?:110|112)%\);/);
+      assert.match(block, /--spec-modal-filter:\s*blur\(18px\)\s+saturate\((?:112|115)%\);/);
+      assert.doesNotMatch(block, /--spec-[a-z-]+-filter:[^\n]*brightness\(/);
     }
 
-    // Compositor isolation on elevated glass modals/popovers + overflow-safe bar containment
+    // Compositor isolation on elevated glass modals/popovers + overflow-safe pill containment
     for (const classSelector of [
       ".arena-liquid-glass {",
       ".arena-liquid-glass-subtle {",
@@ -87,14 +80,13 @@ describe("Pass 33: Pure-CSS Passive Optical FX & Frontend Frame-Pacing", () => {
       assert.match(block, /isolation:\s*isolate;/);
       assert.match(block, /contain:\s*paint style;/);
     }
-    const barBlock = extractCssBlock(css, ".arena-liquid-glass-bar {");
-    assert.match(barBlock, /isolation:\s*isolate;/);
-    assert.match(barBlock, /contain:\s*style;/);
-    assert.doesNotMatch(barBlock, /contain:\s*[^;]*paint/);
+    const pillBlock = extractCssBlock(css, ".arena-spec-pill {");
+    assert.match(pillBlock, /contain:\s*style;/);
+    assert.doesNotMatch(pillBlock, /contain:\s*[^;]*paint/);
 
-    // Archival grid cell intrinsic size fix
+    // Archival grid cell intrinsic size tied to density token
     const blockCell = extractCssBlock(css, ".arena-block-cell {");
-    assert.match(blockCell, /contain-intrinsic-size:\s*auto 280px;/);
+    assert.match(blockCell, /contain-intrinsic-size:\s*auto\s+var\(--arena-grid-min-col,\s*260px\);/);
     assert.doesNotMatch(blockCell, /315px 350px/);
   });
 

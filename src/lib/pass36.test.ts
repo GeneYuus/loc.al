@@ -147,16 +147,15 @@ describe("Pass 36 — Exact Are.na Identity Mirroring & Zero-Snap Popovers/Profi
     const subtleBlock = extractCssBlock(css, ".arena-liquid-glass-subtle {");
     assert.match(subtleBlock, /isolation:\s*isolate;/);
     assert.match(subtleBlock, /contain:\s*paint style;/);
-    assert.match(subtleBlock, /will-change:\s*transform,\s*opacity;/);
-    assert.match(subtleBlock, /backface-visibility:\s*hidden;/);
-    assert.match(subtleBlock, /transform:\s*translateZ\(0\);/);
+    assert.match(subtleBlock, /will-change:\s*opacity;/);
+    assert.doesNotMatch(subtleBlock, /translateZ\(0\)/);
   });
 
   it("anchors TopBar popovers, resets menus on pathname change, deduplicates mirrored Are.na handle, prefetches Profile Index, and renders a geometry-matched ProfileWorkspace skeleton", () => {
     const topBar = readSource("src/components/TopBar.tsx");
     assert.match(topBar, /createRoutePrefetchHandlers/);
     assert.match(topBar, /profileRouteKey/);
-    assert.match(topBar, /origin-top-right/);
+    assert.match(topBar, /variants=\{glassPopoverVariants\}/);
     assert.match(topBar, /prevPathname\s*!==\s*pathname/);
     assert.match(topBar, /Are\.na connected \(/);
 

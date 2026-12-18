@@ -25,7 +25,6 @@ import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import {
   backdropVariants,
   glassModalVariants,
-  IOS_SPRING_SNAPPY,
 } from "@/lib/motion";
 import { safeReadJson } from "@/lib/route-cache";
 import type { SyncStatusResponse, UserPreferencesSummary } from "@/lib/types";
@@ -143,12 +142,17 @@ export function VaultOverlayProvider({
   const summaryFetchedAtRef = useRef<number>(0);
   const summaryInflightRef = useRef<Promise<void> | null>(null);
   const openRef = useRef<boolean>(false);
+  const preferencesRef = useRef<UserPreferencesSummary>(preferences);
 
   const VAULT_SUMMARY_CACHE_TTL_MS = 30_000;
 
   useEffect(() => {
     openRef.current = open;
   }, [open]);
+
+  useEffect(() => {
+    preferencesRef.current = preferences;
+  }, [preferences]);
 
   // Sync unauthenticated guest browser preference on client mount
   useEffect(() => {
@@ -170,11 +174,12 @@ export function VaultOverlayProvider({
         return;
       }
 
+      const previousValue = preferencesRef.current.showLandingSplash ?? true;
       setSavingSplashPref(true);
-      // Optimistically update context so the switch responds immediately
+      // Optimistically update context against the latest live preferences ref
       applyAuthSnapshot({
         preferences: {
-          ...preferences,
+          ...preferencesRef.current,
           showLandingSplash: next,
         },
       });
@@ -191,26 +196,26 @@ export function VaultOverlayProvider({
         if (res.ok && data?.preferences) {
           applyAuthSnapshot({ preferences: data.preferences });
         } else {
-          // Revert optimistic update on failure
+          // Revert only showLandingSplash against live preferences so concurrent edits survive
           applyAuthSnapshot({
             preferences: {
-              ...preferences,
-              showLandingSplash: !next,
+              ...preferencesRef.current,
+              showLandingSplash: previousValue,
             },
           });
         }
       } catch {
         applyAuthSnapshot({
           preferences: {
-            ...preferences,
-            showLandingSplash: !next,
+            ...preferencesRef.current,
+            showLandingSplash: previousValue,
           },
         });
       } finally {
         setSavingSplashPref(false);
       }
     },
-    [authenticated, preferences, applyAuthSnapshot]
+    [authenticated, applyAuthSnapshot]
   );
 
   const refreshVaultSummary = useCallback(async (force = false) => {
@@ -429,11 +434,12 @@ export function VaultOverlayProvider({
             <LiquidGlassSurface
               ref={splashRef}
               variant="modal"
+              specularSheen
               variants={glassModalVariants}
               initial="hidden"
               animate="visible"
               exit="exit"
-              className="arena-liquid-glass relative w-full max-w-[540px] overflow-hidden rounded-2xl p-6 sm:p-8"
+              className="relative w-full max-w-[540px] overflow-hidden rounded-2xl p-6 sm:p-8"
             >
               {/* Header row */}
               <div className="flex items-center justify-between gap-4">
@@ -482,7 +488,7 @@ export function VaultOverlayProvider({
                     </div>
                   </div>
                   <ArrowRight
-                    className="h-4 w-4 shrink-0 text-arena-fg-subtle transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-arena-fg"
+                    className="h-4 w-4 shrink-0 text-arena-fg-subtle transition-colors group-hover:text-arena-fg"
                     aria-hidden="true"
                   />
                 </button>
@@ -497,7 +503,8 @@ export function VaultOverlayProvider({
                     <RefreshCw
                       className={cn(
                         "mt-0.5 h-4 w-4 shrink-0 text-arena-fg-secondary",
-                        (syncSummary.isRunning || refreshing) && "animate-spin"
+                        (syncSummary.isRunning || refreshing) &&
+                          "animate-spin motion-reduce:animate-none"
                       )}
                       aria-hidden="true"
                     />
@@ -511,7 +518,7 @@ export function VaultOverlayProvider({
                     </div>
                   </div>
                   <ArrowRight
-                    className="h-4 w-4 shrink-0 text-arena-fg-subtle transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-arena-fg"
+                    className="h-4 w-4 shrink-0 text-arena-fg-subtle transition-colors group-hover:text-arena-fg"
                     aria-hidden="true"
                   />
                 </button>
@@ -544,7 +551,7 @@ export function VaultOverlayProvider({
                     </div>
                   </div>
                   <ArrowRight
-                    className="h-4 w-4 shrink-0 text-arena-fg-subtle transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-arena-fg"
+                    className="h-4 w-4 shrink-0 text-arena-fg-subtle transition-colors group-hover:text-arena-fg"
                     aria-hidden="true"
                   />
                 </button>
@@ -564,14 +571,11 @@ export function VaultOverlayProvider({
                     className={cn(
                       "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors",
                       showLandingSplash
-                        ? "border-arena-fg bg-arena-fg"
-                        : "border-arena-border-strong bg-arena-surface"
+                        ? "justify-end border-arena-fg bg-arena-fg"
+                        : "justify-start border-arena-border-strong bg-arena-surface"
                     )}
                   >
-                    <motion.span
-                      initial={false}
-                      animate={{ x: showLandingSplash ? 16 : 0 }}
-                      transition={IOS_SPRING_SNAPPY}
+                    <span
                       className={cn(
                         "block h-3.5 w-3.5 rounded-full shadow-sm",
                         showLandingSplash

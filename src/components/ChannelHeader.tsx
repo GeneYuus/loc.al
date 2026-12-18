@@ -87,6 +87,7 @@ export function ChannelHeader({
   const [error, setError] = useState<string | null>(null);
   const [connectOpen, setConnectOpen] = useState(false);
   const titleInputRef = useRef<HTMLInputElement>(null);
+  const connectTriggerRef = useRef<HTMLButtonElement>(null);
   const { authenticated } = useAuth();
 
   const isOwnChannel = channel.isOwnChannel !== false;
@@ -394,7 +395,7 @@ export function ChannelHeader({
               type="checkbox"
               checked={protectFromPrune}
               onChange={(e) => setProtectFromPrune(e.target.checked)}
-              className="mt-0.5 h-4 w-4 accent-black"
+              className="mt-0.5 h-4 w-4 accent-[var(--arena-fg)]"
             />
           </label>
         </div>
@@ -500,6 +501,7 @@ export function ChannelHeader({
           {/* Connect Channel -> (Channel-inside-Channel Nesting) */}
           <div className="relative">
             <button
+              ref={connectTriggerRef}
               type="button"
               data-connect-trigger="true"
               onClick={() => setConnectOpen((prev) => !prev)}
@@ -510,16 +512,14 @@ export function ChannelHeader({
               <ArrowRight className="h-3 w-3" aria-hidden="true" />
             </button>
 
-            {connectOpen && (
-              <div className="absolute top-10 right-0 z-[25]">
-                <ConnectPopover
-                  linkedChannelId={channel.id}
-                  blockTitle={channel.title}
-                  open={connectOpen}
-                  onClose={() => setConnectOpen(false)}
-                />
-              </div>
-            )}
+            <ConnectPopover
+              linkedChannelId={channel.id}
+              blockTitle={channel.title}
+              open={connectOpen}
+              triggerRef={connectTriggerRef}
+              align="end"
+              onClose={() => setConnectOpen(false)}
+            />
           </div>
 
           {/* Single Quiet Edit / Manage Trigger */}

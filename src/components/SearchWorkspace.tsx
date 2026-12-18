@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { MessageSquare, RefreshCw, Search, X } from "lucide-react";
+import { ArenaFilterRail } from "@/components/ArenaFilterRail";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { BlockCard } from "@/components/BlockCard";
 import {
@@ -57,6 +58,12 @@ const VISIBILITY_TEXT: Record<ChannelVisibility, string> = {
   open: "text-arena-open-fg",
   closed: "text-arena-closed-fg",
   private: "text-arena-private-fg",
+};
+
+const VISIBILITY_BORDER: Record<ChannelVisibility, string> = {
+  open: "border-arena-open-border",
+  closed: "border-arena-closed-border",
+  private: "border-arena-private-border",
 };
 
 function normalizeType(raw: string | null): SearchTypeFilter {
@@ -134,6 +141,13 @@ export function SearchWorkspace() {
       router.push(buildSearchHref(next), { scroll: false });
     },
     [buildSearchHref, router]
+  );
+
+  const handleNavigateChannel = useCallback(
+    (href: string) => {
+      router.push(href);
+    },
+    [router]
   );
 
   useEffect(() => {
@@ -238,7 +252,7 @@ export function SearchWorkspace() {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <main className="arena-page-shell max-[520px]:pb-[86px]">
+      <main className="arena-page-shell">
         {/* Search Header & Query Form */}
         <section className="border-b border-arena-border pb-8">
           <div className="flex flex-wrap items-baseline justify-between gap-4">
@@ -302,62 +316,28 @@ export function SearchWorkspace() {
           </form>
 
           {/* Filter Controls */}
-          <div className="mt-5 flex flex-wrap items-center justify-between gap-4">
-            <div
-              role="group"
-              aria-label="Filter by block type"
-              className="flex flex-wrap items-center gap-1.5"
-            >
-              <span className="mr-1 text-[11px] font-medium uppercase tracking-wider text-arena-fg-subtle">
-                Type
-              </span>
-              {TYPE_OPTIONS.map((option) => {
-                const active = urlType === option;
-                return (
-                  <button
-                    key={option}
-                    type="button"
-                    onClick={() => updateUrl({ type: option })}
-                    className={cn(
-                      "cursor-pointer rounded-[3px] border px-2.5 py-1 text-xs font-medium transition-colors",
-                      active
-                        ? "border-arena-fg bg-arena-fg text-arena-bg"
-                        : "border-arena-border bg-arena-bg text-arena-fg-muted hover:border-arena-border-strong hover:text-arena-fg"
-                    )}
-                  >
-                    {option}
-                  </button>
-                );
-              })}
-            </div>
+          <div className="mt-6 grid grid-cols-1 gap-5 min-[521px]:grid-cols-[minmax(140px,220px)_minmax(140px,220px)] min-[521px]:gap-6">
+            <ArenaFilterRail<SearchTypeFilter>
+              label="Type"
+              ariaLabel="Filter by block type"
+              value={urlType}
+              onChange={(nextType) => updateUrl({ type: nextType })}
+              options={TYPE_OPTIONS.map((option) => ({
+                id: option,
+                label: option,
+              }))}
+            />
 
-            <div
-              role="group"
-              aria-label="Filter by origin"
-              className="flex flex-wrap items-center gap-1.5"
-            >
-              <span className="mr-1 text-[11px] font-medium uppercase tracking-wider text-arena-fg-subtle">
-                Origin
-              </span>
-              {ORIGIN_OPTIONS.map((option) => {
-                const active = urlOrigin === option.value;
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    onClick={() => updateUrl({ origin: option.value })}
-                    className={cn(
-                      "cursor-pointer rounded-[3px] border px-2.5 py-1 text-xs font-medium transition-colors",
-                      active
-                        ? "border-arena-fg bg-arena-fg text-arena-bg"
-                        : "border-arena-border bg-arena-bg text-arena-fg-muted hover:border-arena-border-strong hover:text-arena-fg"
-                    )}
-                  >
-                    {option.label}
-                  </button>
-                );
-              })}
-            </div>
+            <ArenaFilterRail<SearchOriginFilter>
+              label="Origin"
+              ariaLabel="Filter by origin"
+              value={urlOrigin}
+              onChange={(nextOrigin) => updateUrl({ origin: nextOrigin })}
+              options={ORIGIN_OPTIONS.map((option) => ({
+                id: option.value,
+                label: option.label,
+              }))}
+            />
           </div>
         </section>
 
@@ -425,7 +405,10 @@ export function SearchWorkspace() {
                     <Link
                       key={ch.id}
                       href={`/${encodeURIComponent(ch.ownerUsername)}/${encodeURIComponent(ch.slug)}`}
-                      className="group flex flex-col justify-between rounded-[3px] border border-arena-border bg-arena-surface p-5 transition-colors hover:border-arena-border-strong"
+                      className={cn(
+                        "group flex flex-col justify-between rounded-[3px] border bg-arena-bg p-5 transition-colors hover:border-arena-border-strong",
+                        VISIBILITY_BORDER[ch.visibility]
+                      )}
                     >
                       <div>
                         <div className="flex items-center justify-between gap-2 text-[11px] text-arena-fg-muted">
@@ -490,6 +473,7 @@ export function SearchWorkspace() {
                       key={block.id}
                       block={block}
                       onOpen={handleOpenSearchBlock}
+                      onNavigateChannel={handleNavigateChannel}
                       onConnectionsChanged={triggerReload}
                     />
                   ))}

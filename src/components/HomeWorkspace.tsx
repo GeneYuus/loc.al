@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -19,6 +19,7 @@ import {
 } from "@/components/AppChrome";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
+import { BlockHoverOverlay } from "@/components/BlockHoverOverlay";
 import { BridgeConnectPopover } from "@/components/BridgeConnectPopover";
 import { ConnectPopover } from "@/components/ConnectPopover";
 import {
@@ -27,6 +28,7 @@ import {
 } from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { MarkdownProse } from "@/components/MarkdownProse";
+import { formatRelativeTime } from "@/components/settings/settings-types";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import { subscribeBlockCreatedEvent } from "@/lib/create-flow";
 import { isSafeHttpUrl, toMediaUrl } from "@/lib/media-url";
@@ -182,22 +184,27 @@ function remoteBlockToDiscoveryItem(
 
 interface FeedLocalBlockCardProps {
   block: BlockSummary;
+  groupKey: string;
   priority?: boolean;
-  onOpen: (block: BlockSummary) => void;
+  onOpen: (groupKey: string, block: BlockSummary) => void;
+  onNavigateChannel: (href: string) => void;
   onConnectionsChanged: () => void;
 }
 
-function FeedLocalBlockCard({
+const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
   block,
+  groupKey,
   priority = false,
   onOpen,
+  onNavigateChannel,
   onConnectionsChanged,
 }: FeedLocalBlockCardProps) {
-  const router = useRouter();
   const [connectOpen, setConnectOpen] = useState(false);
-  const [imgFailed, setImgFailed] = useState(false);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const connectTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const previewImageUrl = toMediaUrl(block.thumbFilePath || block.localFilePath);
+  const imgFailed = Boolean(previewImageUrl && failedUrl === previewImageUrl);
   const safeSourceUrl = isSafeHttpUrl(block.sourceUrl) ? block.sourceUrl : null;
   const host = getHostname(safeSourceUrl);
   const displayTitle =
@@ -209,25 +216,36 @@ function FeedLocalBlockCard({
     block.type === "Channel" && block.linkedChannel
       ? `@${block.linkedChannel.ownerUsername}`
       : block.authorFullName || block.authorUsername || "loc.al";
+  const relativeAddedLabel = formatRelativeTime(block.createdAt);
+  const intrinsicWidth =
+    block.width && block.height ? block.width : undefined;
+  const intrinsicHeight =
+    block.width && block.height ? block.height : undefined;
 
   const handleActivate = () => {
     if (connectOpen) return;
     if (block.type === "Channel" && block.linkedChannel) {
-      router.push(
+      onNavigateChannel(
         `/${encodeURIComponent(block.linkedChannel.ownerUsername)}/${encodeURIComponent(block.linkedChannel.slug)}`
       );
       return;
     }
-    onOpen(block);
+    onOpen(groupKey, block);
   };
 
   return (
-    <article className="group relative flex w-[315px] max-w-full min-w-0 flex-col max-[520px]:w-full">
+    <article
+      className={cn(
+        "group relative flex w-[315px] max-w-full min-w-0 flex-col max-[520px]:w-full",
+        connectOpen && "z-30"
+      )}
+    >
       <div
         role="button"
         tabIndex={0}
         onClick={handleActivate}
         onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             handleActivate();
@@ -253,11 +271,13 @@ function FeedLocalBlockCard({
               <img
                 src={previewImageUrl}
                 alt={block.altText || displayTitle}
+                width={intrinsicWidth}
+                height={intrinsicHeight}
                 loading={priority ? "eager" : "lazy"}
                 decoding="async"
                 fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
-                onError={() => setImgFailed(true)}
+                onError={() => setFailedUrl(previewImageUrl)}
                 className="max-h-full max-w-full object-contain"
               />
             ) : (
@@ -292,11 +312,13 @@ function FeedLocalBlockCard({
               <img
                 src={previewImageUrl}
                 alt={block.altText || displayTitle}
+                width={intrinsicWidth}
+                height={intrinsicHeight}
                 loading={priority ? "eager" : "lazy"}
                 decoding="async"
                 fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
-                onError={() => setImgFailed(true)}
+                onError={() => setFailedUrl(previewImageUrl)}
                 className="max-h-full max-w-full object-contain"
               />
               <span
@@ -325,11 +347,13 @@ function FeedLocalBlockCard({
               <img
                 src={previewImageUrl}
                 alt={block.altText || displayTitle}
+                width={intrinsicWidth}
+                height={intrinsicHeight}
                 loading={priority ? "eager" : "lazy"}
                 decoding="async"
                 fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
-                onError={() => setImgFailed(true)}
+                onError={() => setFailedUrl(previewImageUrl)}
                 className="max-h-full max-w-full object-contain"
               />
               <span
@@ -373,11 +397,13 @@ function FeedLocalBlockCard({
               <img
                 src={previewImageUrl}
                 alt={block.altText || displayTitle}
+                width={intrinsicWidth}
+                height={intrinsicHeight}
                 loading={priority ? "eager" : "lazy"}
                 decoding="async"
                 fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
-                onError={() => setImgFailed(true)}
+                onError={() => setFailedUrl(previewImageUrl)}
                 className="max-h-full max-w-full object-contain"
               />
             ) : (
@@ -411,64 +437,40 @@ function FeedLocalBlockCard({
           </div>
         )}
 
-        {/* Quiet hover Connect action */}
-        <div
-          className={cn(
-            "pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-1.5 p-2.5 transition-opacity duration-150",
-            connectOpen
-              ? "opacity-100"
-              : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
-          )}
-        >
-          <button
-            type="button"
-            data-connect-trigger="true"
-            onClick={(e) => {
-              e.stopPropagation();
-              setConnectOpen((prev) => !prev);
-            }}
-            className="pointer-events-auto inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg/95 px-2.5 py-1 text-xs font-medium text-arena-fg transition-colors hover:bg-arena-surface"
-          >
-            <span>Connect</span>
-            <ArrowRight className="h-3 w-3" aria-hidden="true" />
-          </button>
-
-          {safeSourceUrl && (
-            <a
-              href={safeSourceUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(e) => e.stopPropagation()}
-              title={`Open ${host || "source"}`}
-              aria-label={`Open external source ${host || ""}`}
-              className="pointer-events-auto inline-flex items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg/95 p-1.5 text-arena-fg transition-colors hover:bg-arena-surface"
-            >
-              <ExternalLink className="h-3 w-3" aria-hidden="true" />
-            </a>
-          )}
-        </div>
+        {/* Minimal Are.na Hover Overlay */}
+        <BlockHoverOverlay
+          active={connectOpen}
+          connectTriggerRef={connectTriggerRef}
+          onConnectToggle={(e) => {
+            e.stopPropagation();
+            connectTriggerRef.current = e.currentTarget;
+            setConnectOpen((prev) => !prev);
+          }}
+          authorLabel={authorLabel}
+          timestampLabel={relativeAddedLabel}
+          externalHref={safeSourceUrl}
+          externalTitle={`Open ${host || "source"}`}
+          externalAriaLabel={`Open external source ${host || ""}`}
+        />
       </div>
 
-      {connectOpen && (
-        <div className="absolute top-11 left-2.5 z-[25]">
-          <ConnectPopover
-            blockId={
-              block.type === "Channel" && block.linkedChannel
-                ? undefined
-                : block.id
-            }
-            linkedChannelId={
-              block.type === "Channel" && block.linkedChannel
-                ? block.linkedChannel.id
-                : undefined
-            }
-            blockTitle={displayTitle}
-            open={connectOpen}
-            onClose={() => setConnectOpen(false)}
-            onConnectionsChanged={onConnectionsChanged}
-          />
-        </div>
-      )}
+      <ConnectPopover
+        blockId={
+          block.type === "Channel" && block.linkedChannel
+            ? undefined
+            : block.id
+        }
+        linkedChannelId={
+          block.type === "Channel" && block.linkedChannel
+            ? block.linkedChannel.id
+            : undefined
+        }
+        blockTitle={displayTitle}
+        open={connectOpen}
+        triggerRef={connectTriggerRef}
+        onClose={() => setConnectOpen(false)}
+        onConnectionsChanged={onConnectionsChanged}
+      />
 
       {/* Centered 35px caption footer */}
       <div className="mt-[10px] min-h-[35px] px-[10px] text-center">
@@ -485,21 +487,28 @@ function FeedLocalBlockCard({
       </div>
     </article>
   );
-}
+});
+FeedLocalBlockCard.displayName = "FeedLocalBlockCard";
 
 interface FeedArenaBlockCardProps {
   block: BridgeRemoteBlockPreview;
+  groupKey: string;
+  blockIndex: number;
+  connectKey: string;
   priority?: boolean;
   fallbackAuthor: string;
   isConnectOpen: boolean;
-  onToggleConnect: () => void;
+  onToggleConnect: (connectKey: string) => void;
   onCloseConnect: () => void;
-  onOpenLightbox: () => void;
+  onOpenLightbox: (groupKey: string, blockIndex: number) => void;
   onJobQueued: (job: BridgeJobStatus) => void;
 }
 
-function FeedArenaBlockCard({
+const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
   block,
+  groupKey,
+  blockIndex,
+  connectKey,
   priority = false,
   fallbackAuthor,
   isConnectOpen,
@@ -508,29 +517,40 @@ function FeedArenaBlockCard({
   onOpenLightbox,
   onJobQueued,
 }: FeedArenaBlockCardProps) {
-  const [imgFailed, setImgFailed] = useState(false);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const connectTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const previewUrl =
     (isSafeHttpUrl(block.thumbnailUrl) ? block.thumbnailUrl : null) ??
     (isSafeHttpUrl(block.previewImageUrl) ? block.previewImageUrl : null);
+  const imgFailed = Boolean(previewUrl && failedUrl === previewUrl);
   const safeSourceUrl = isSafeHttpUrl(block.sourceUrl) ? block.sourceUrl : null;
   const host = getHostname(safeSourceUrl);
   const displayTitle = block.title || host || `Untitled ${block.type}`;
   const authorLabel = block.authorName || block.authorSlug || fallbackAuthor;
+  const relativeAddedLabel = block.updatedAt
+    ? formatRelativeTime(block.updatedAt)
+    : null;
 
   return (
-    <article className="group relative flex w-[315px] max-w-full min-w-0 flex-col max-[520px]:w-full">
+    <article
+      className={cn(
+        "group relative flex w-[315px] max-w-full min-w-0 flex-col max-[520px]:w-full",
+        isConnectOpen && "z-30"
+      )}
+    >
       <div
         role="button"
         tabIndex={0}
         onClick={() => {
           if (isConnectOpen) return;
-          onOpenLightbox();
+          onOpenLightbox(groupKey, blockIndex);
         }}
         onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
-            if (!isConnectOpen) onOpenLightbox();
+            if (!isConnectOpen) onOpenLightbox(groupKey, blockIndex);
           }
         }}
         className={cn(
@@ -553,7 +573,7 @@ function FeedArenaBlockCard({
                 decoding="async"
                 fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
-                onError={() => setImgFailed(true)}
+                onError={() => setFailedUrl(previewUrl)}
                 className="max-h-full max-w-full object-contain"
               />
             ) : (
@@ -592,7 +612,7 @@ function FeedArenaBlockCard({
                 decoding="async"
                 fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
-                onError={() => setImgFailed(true)}
+                onError={() => setFailedUrl(previewUrl)}
                 className="max-h-full max-w-full object-contain"
               />
               <span
@@ -625,7 +645,7 @@ function FeedArenaBlockCard({
                 decoding="async"
                 fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
-                onError={() => setImgFailed(true)}
+                onError={() => setFailedUrl(previewUrl)}
                 className="max-h-full max-w-full object-contain"
               />
               <span
@@ -674,7 +694,7 @@ function FeedArenaBlockCard({
                 decoding="async"
                 fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
-                onError={() => setImgFailed(true)}
+                onError={() => setFailedUrl(previewUrl)}
                 className="max-h-full max-w-full object-contain"
               />
             ) : (
@@ -691,61 +711,37 @@ function FeedArenaBlockCard({
           </div>
         )}
 
-        {/* Quiet hover Connect action */}
-        <div
-          className={cn(
-            "pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-1.5 p-2.5 transition-opacity duration-150",
-            isConnectOpen
-              ? "opacity-100"
-              : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
-          )}
-        >
-          <button
-            type="button"
-            data-connect-trigger="true"
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleConnect();
-            }}
-            className="pointer-events-auto inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg/95 px-2.5 py-1 text-xs font-medium text-arena-fg transition-colors hover:bg-arena-surface"
-          >
-            <span>Connect</span>
-            <ArrowRight className="h-3 w-3" aria-hidden="true" />
-          </button>
-
-          {safeSourceUrl && (
-            <a
-              href={safeSourceUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(e) => e.stopPropagation()}
-              title={`Open ${host || "source"}`}
-              aria-label={`Open external source ${host || ""}`}
-              className="pointer-events-auto inline-flex items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg/95 p-1.5 text-arena-fg transition-colors hover:bg-arena-surface"
-            >
-              <ExternalLink className="h-3 w-3" aria-hidden="true" />
-            </a>
-          )}
-        </div>
+        {/* Minimal Are.na Hover Overlay */}
+        <BlockHoverOverlay
+          active={isConnectOpen}
+          connectTriggerRef={connectTriggerRef}
+          onConnectToggle={(e) => {
+            e.stopPropagation();
+            connectTriggerRef.current = e.currentTarget;
+            onToggleConnect(connectKey);
+          }}
+          authorLabel={authorLabel}
+          timestampLabel={relativeAddedLabel}
+          externalHref={safeSourceUrl}
+          externalTitle={`Open ${host || "source"}`}
+          externalAriaLabel={`Open external source ${host || ""}`}
+        />
       </div>
 
-      {isConnectOpen && (
-        <div className="absolute top-11 left-2.5 z-[25]">
-          <BridgeConnectPopover
-            arenaBlockId={block.arenaBlockId}
-            blockTitle={block.title}
-            open={isConnectOpen}
-            onClose={onCloseConnect}
-            onJobQueued={onJobQueued}
-          />
-        </div>
-      )}
+      <BridgeConnectPopover
+        arenaBlockId={block.arenaBlockId}
+        blockTitle={block.title}
+        open={isConnectOpen}
+        triggerRef={connectTriggerRef}
+        onClose={onCloseConnect}
+        onJobQueued={onJobQueued}
+      />
 
       {/* Centered 35px caption footer */}
       <div className="mt-[10px] min-h-[35px] px-[10px] text-center">
         <button
           type="button"
-          onClick={onOpenLightbox}
+          onClick={() => onOpenLightbox(groupKey, blockIndex)}
           className="block w-full cursor-pointer truncate text-xs font-medium text-arena-fg hover:underline"
         >
           {displayTitle}
@@ -756,7 +752,8 @@ function FeedArenaBlockCard({
       </div>
     </article>
   );
-}
+});
+FeedArenaBlockCard.displayName = "FeedArenaBlockCard";
 
 export function HomeWorkspace() {
   const router = useRouter();
@@ -1230,12 +1227,91 @@ export function HomeWorkspace() {
 
   useChromeChannelCreated(handleChannelCreated);
 
-  const handleJobQueued = (job: BridgeJobStatus) => {
+  const connectBannerTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (connectBannerTimerRef.current !== null) {
+        window.clearTimeout(connectBannerTimerRef.current);
+        connectBannerTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleJobQueued = useCallback((job: BridgeJobStatus) => {
     setConnectBanner(
       `Queued “${job.name}” to mirror locally and connect to your channel.`
     );
-    window.setTimeout(() => setConnectBanner(null), 6000);
-  };
+    if (connectBannerTimerRef.current !== null) {
+      window.clearTimeout(connectBannerTimerRef.current);
+    }
+    connectBannerTimerRef.current = window.setTimeout(() => {
+      connectBannerTimerRef.current = null;
+      setConnectBanner(null);
+    }, 6000);
+  }, []);
+
+  const feedEntryDerived = useMemo(() => {
+    const localBlockIdsByKey = new Map<string, string[]>();
+    const arenaLightboxItemsByKey = new Map<string, DiscoveryFeedItem[]>();
+    for (const entry of visibleFeedEntries) {
+      if (entry.source === "local") {
+        localBlockIdsByKey.set(
+          entry.key,
+          entry.localGroup.blocks.map((b) => b.id)
+        );
+      } else {
+        const group = entry.arenaGroup;
+        arenaLightboxItemsByKey.set(
+          entry.key,
+          group.blocks.map((b) => remoteBlockToDiscoveryItem(b, group))
+        );
+      }
+    }
+    return { localBlockIdsByKey, arenaLightboxItemsByKey };
+  }, [visibleFeedEntries]);
+
+  const feedEntryDerivedRef = useRef(feedEntryDerived);
+  useEffect(() => {
+    feedEntryDerivedRef.current = feedEntryDerived;
+  }, [feedEntryDerived]);
+
+  const handleOpenLocalFeedBlock = useCallback(
+    (groupKey: string, block: BlockSummary) => {
+      const siblingIds =
+        feedEntryDerivedRef.current.localBlockIdsByKey.get(groupKey) ?? [
+          block.id,
+        ];
+      openBlockModal(block.id, siblingIds, loadWorkspace, block);
+    },
+    [loadWorkspace, openBlockModal]
+  );
+
+  const handleNavigateFeedChannel = useCallback(
+    (href: string) => {
+      router.push(href);
+    },
+    [router]
+  );
+
+  const handleToggleArenaConnect = useCallback((connectKey: string) => {
+    setOpenConnectBlockKey((prev) => (prev === connectKey ? null : connectKey));
+  }, []);
+
+  const handleCloseArenaConnect = useCallback(() => {
+    setOpenConnectBlockKey(null);
+  }, []);
+
+  const handleOpenArenaFeedBlock = useCallback(
+    (groupKey: string, blockIndex: number) => {
+      const items =
+        feedEntryDerivedRef.current.arenaLightboxItemsByKey.get(groupKey);
+      if (items && items.length > 0) {
+        openArenaFeedLightbox(items, blockIndex);
+      }
+    },
+    [openArenaFeedLightbox]
+  );
 
   const profileUsername = authUser?.username ?? owner?.username ?? "local";
   const activeArenaLightboxItem =
@@ -1247,7 +1323,7 @@ export function HomeWorkspace() {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <main className="arena-page-shell max-[520px]:pb-[86px]">
+      <main className="arena-page-shell">
         {/* Exact Are.na Breadcrumb-Switcher Page Header */}
         <section className="pb-3">
           <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
@@ -1317,7 +1393,7 @@ export function HomeWorkspace() {
                     "sort=updated&visibility=all&origin=all"
                   )
                 )}
-                className="pb-0.5 text-arena-fg-subtle transition-colors hover:text-arena-fg"
+                className="text-arena-fg-subtle transition-colors hover:text-arena-fg"
               >
                 Profile
               </Link>
@@ -1497,11 +1573,10 @@ export function HomeWorkspace() {
                 </div>
               </div>
             ) : (
-              <div className="divide-y divide-arena-surface">
+              <div className="divide-y divide-arena-border">
                 {visibleFeedEntries.map((entry, entryIdx) => {
                   if (entry.source === "local") {
                     const group = entry.localGroup;
-                    const groupBlockIds = group.blocks.map((b) => b.id);
 
                     return (
                       <section
@@ -1569,15 +1644,10 @@ export function HomeWorkspace() {
                                 <FeedLocalBlockCard
                                   key={`${group.id}-${block.id}`}
                                   block={block}
+                                  groupKey={entry.key}
                                   priority={entryIdx === 0 && blockIdx < 4}
-                                  onOpen={(b) =>
-                                    openBlockModal(
-                                      b.id,
-                                      groupBlockIds,
-                                      loadWorkspace,
-                                      b
-                                    )
-                                  }
+                                  onOpen={handleOpenLocalFeedBlock}
+                                  onNavigateChannel={handleNavigateFeedChannel}
                                   onConnectionsChanged={loadWorkspace}
                                 />
                               ))}
@@ -1619,9 +1689,6 @@ export function HomeWorkspace() {
                     (group.blocks.length > 0 ||
                       group.actionLabel === "connected" ||
                       group.actionLabel === "added");
-                  const groupLightboxItems = group.blocks.map((b) =>
-                    remoteBlockToDiscoveryItem(b, group)
-                  );
 
                   return (
                     <section
@@ -1710,23 +1777,15 @@ export function HomeWorkspace() {
                                 <FeedArenaBlockCard
                                   key={connectKey}
                                   block={block}
+                                  groupKey={entry.key}
+                                  blockIndex={blockIndex}
+                                  connectKey={connectKey}
                                   priority={entryIdx === 0 && blockIndex < 4}
                                   fallbackAuthor={group.actor.name}
                                   isConnectOpen={openConnectBlockKey === connectKey}
-                                  onToggleConnect={() =>
-                                    setOpenConnectBlockKey((prev) =>
-                                      prev === connectKey ? null : connectKey
-                                    )
-                                  }
-                                  onCloseConnect={() =>
-                                    setOpenConnectBlockKey(null)
-                                  }
-                                  onOpenLightbox={() =>
-                                    openArenaFeedLightbox(
-                                      groupLightboxItems,
-                                      blockIndex
-                                    )
-                                  }
+                                  onToggleConnect={handleToggleArenaConnect}
+                                  onCloseConnect={handleCloseArenaConnect}
+                                  onOpenLightbox={handleOpenArenaFeedBlock}
                                   onJobQueued={handleJobQueued}
                                 />
                               );

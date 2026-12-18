@@ -188,8 +188,8 @@ export function GroupsWorkspace() {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <main className="arena-page-shell max-[520px]:pb-[86px]">
-        <header className="flex flex-col justify-between gap-4 border-b border-arena-surface pb-6 md:flex-row md:items-end">
+      <main className="arena-page-shell">
+        <header className="flex flex-col justify-between gap-4 border-b border-arena-border pb-6 md:flex-row md:items-end">
           <div className="min-w-0 space-y-1">
             <div className="flex items-center gap-2 text-xs text-arena-fg-muted">
               <ArenaIcon name="Team" size={13} />
@@ -243,7 +243,10 @@ export function GroupsWorkspace() {
                 className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
               >
                 <RefreshCw
-                  className={cn("h-3.5 w-3.5", loading && "animate-spin")}
+                  className={cn(
+                    "h-3.5 w-3.5",
+                    loading && "animate-spin motion-reduce:animate-none"
+                  )}
                   aria-hidden="true"
                 />
                 <span>Refresh</span>

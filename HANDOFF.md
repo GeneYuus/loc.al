@@ -953,8 +953,127 @@
 - **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
 - **Unresolved Items**: None.
 
+---
 
+## 30. Pass 45 Update — Stationary Opacity-Only Motion, Glass Restraint & Specular FX Library
 
+### Commit Message
+`feat(ui): stationary opacity motion, glass restraint and specular fx library`
+
+### Files Created / Modified / Deleted
+- **Created**:
+  - `src/lib/specular-fx.ts`: Pure React-free optical Specular FX core exporting `supportsPointerSpecular()`, `computeSpecularCoords()` (clamped `[0, 100]%` with 2-decimal rounding and zero-size/NaN safety), `clearSpecularStyles()`, and `attachSpecularSheen()` (rAF-throttled passive `pointerenter`/`pointermove`/`pointerleave`/`pointercancel` controller caching `getBoundingClientRect()` on enter and writing `--spec-x`, `--spec-y`, `--spec-active` directly with 0 React re-renders and 0 idle loops).
+  - `src/hooks/use-specular-sheen.ts`: Thin `"use client"` hook wrapper (`useSpecularSheen(ref, enabled)`) keeping `src/lib/specular-fx.ts` safely importable under `--conditions=react-server`.
+  - `src/lib/pass45.test.ts`: 5 `node:test` suites verifying runtime opacity-only purity across all exported `*Variants` in `src/lib/motion.ts` (zero `x`/`y`/`scale`/`rotate`/spring keys, `duration <= 0.16s`), repo-wide static cleanliness across `src/components/**` (zero springs, zero spatial hovers, zero `mode="wait"`, zero `animate-pulse`/`animate-bounce`, zero `transition-all`/`transition-[width]`, zero ad-hoc `backdrop-blur-*`, reduced-motion pairing on every `animate-spin`), two-tier matte vs. frosted glass restraint and opt-in `specularSheen` placement, `specular-fx.ts` unit tests, and 4-theme Specular FX CSS / Fresnel rim / reduced-motion & reduced-transparency fallbacks.
+- **Modified**:
+  - `src/lib/motion.ts` & `src/components/MotionShell.tsx`: Replaced all spring physics (`IOS_SPRING_*`, `drawerLeftVariants`, `lightboxSlideVariants`) with stationary opacity-only micro-fades (`FADE_EASE = [0.2, 0, 0, 1]`, `FADE_INSTANT = 0.08s`, `FADE_FAST = 0.11s`, `FADE_SURFACE = 0.14s`, `FADE_EXIT = 0.10s`, `lightboxCrossfadeVariants`, `settingsPanelVariants`, and stationary modal/popover/toast/backdrop variants); wired `<MotionConfig reducedMotion="user" transition={FADE_FAST}>`.
+  - `src/app/globals.css`: Replaced heavy multi-bevel glass tokens (`--arena-blur-1`, `--arena-glass-veil`, `--arena-glass-bevel-top`, `--arena-glass-bar-*`, `--arena-glass-sheen`, `.arena-liquid-glass-veil`, `.arena-liquid-glass-bar`, `.arena-liquid-glass-menu`) across all 4 themes (`light`, `dark`, `dawn`, `dusk`) with restrained monochrome `--spec-*` tokens (`blur(14px)`/`blur(18px)`, `saturate(110–115%)`, tight editorial contact shadows); added `@layer components` `.arena-spec-surface` (`will-change: opacity` only), `.arena-spec-surface::before` 1px directional monochrome Fresnel rim (`mask-composite: exclude` / `-webkit-mask-composite: xor`), opt-in `[data-spec-reactive="true"]::after` radial pointer sheen, `.arena-spec-popover`/`.arena-spec-modal`/`.arena-spec-pill`; expanded `@media (prefers-reduced-motion: reduce)` (`0.01ms` CSS cap, `will-change: auto`, sheen disabled) and `@media (prefers-reduced-transparency: reduce)` (matte `var(--arena-bg)` fallback with `::before`/`::after` hidden).
+  - `src/components/LiquidGlassSurface.tsx`: Narrowed `variant` to `"popover" | "modal" | "pill"` (retired `"bar"` & `as="header"`), mapped classes to `.arena-spec-surface` + `.arena-spec-popover`|`.arena-spec-modal`|`.arena-spec-pill`, and wired opt-in `specularSheen?: boolean` via `useSpecularSheen`.
+  - `src/components/TopBar.tsx`, `src/components/BlockLightbox.tsx`, `src/components/ConnectPopover.tsx`, `src/components/DesignSystemSpecimen.tsx`, `src/components/PresentationMode.tsx`: Converted Desktop TopBar `<header>`, `BlockLightbox` outer shell/rail, inline Lightbox `ConnectPopover` (`surface="matte"`), and `DesignSystemSpecimen` header to Tier 0 pure Are.na matte (`bg-arena-bg`); switched Lightbox block stepping to non-blocking 80ms `lightboxCrossfadeVariants` (zero `mode="wait"`, zero `slideDirection`); upgraded `PresentationMode` caption overlay to Tier 1 `arena-spec-surface arena-spec-popover`; replaced mobile `+` `rotate-45` with stationary `<X />`/`<Plus />` swap; enabled `specularSheen` on floating mobile dock pill and ephemeral modals (`NewChannelModal`, `AddBlockModal`, `GuestAuthPromptModal`, `EditToggleModal`, `ArenaConnectModal`, `VaultOverlayProvider`, `AutoPruneQuotaSection`) while keeping popovers and toasts static-rim only.
+  - `src/components/LightboxNavProvider.tsx`, `src/components/SettingsWorkspace.tsx`, `src/components/BlockCardActionMenu.tsx`, `src/components/BridgeConnectPopover.tsx`, `src/components/SyncToastProvider.tsx`, `src/components/UploadProgressToast.tsx`, `src/components/DiscoveryCacheSettingsPanel.tsx`, `src/components/settings/AutoPruneQuotaSection.tsx`, `src/components/settings/AppearanceSplashSection.tsx`, `src/components/DiscoveryFeedPanel.tsx`, `src/components/ProfileWorkspace.tsx`, `src/components/QuietInfoPopover.tsx`, and spinner surfaces (`ArenaConnectModal.tsx`, `settings/ArenaConnectionSection.tsx`, `FollowingWorkspace.tsx`, `GroupsWorkspace.tsx`, `ArenaHubWorkspace.tsx`, `NotificationsWorkspace.tsx`, `OfflineVaultWorkspace.tsx`): Wrapped `BlockLightbox`, `BlockCardActionMenu`, and `BridgeConnectPopover` in `<AnimatePresence>`; removed `mode="wait"` from `SettingsWorkspace`; converted switches to stationary toggles and progress meters to GPU `scaleX()`; removed `animate-pulse` skeletons and `group-hover:translate-x-0.5`; paired every `animate-spin` with `motion-reduce:animate-none`.
+  - `package.json`: Removed unused `tw-animate-css` devDependency.
+  - Legacy test alignment: Updated `src/lib/pass24.test.ts`, `src/lib/pass27.test.ts`, `src/lib/pass32.test.ts`, `src/lib/pass33.test.ts`, `src/lib/pass35.test.ts`, `src/lib/pass36.test.ts`, `src/lib/pass39.test.ts`, `src/lib/pass40.test.ts`, `src/lib/pass42.test.ts`, and `src/lib/pass43.test.ts` to reflect stationary opacity-only motion and Specular FX primitives without removing any prior test suites.
+- **Deleted**:
+  - `src/lib/liquid-glass-engine.ts`: Superseded by `src/lib/specular-fx.ts`.
+  - `public/assets/aistudio/Pass_45_Stationary_Fade_Motion_And_Specular_Fx_Library_d85cd527.md`: Cleaned up prompt attachment to preserve Pass 29's zero-leaked-prompt invariant.
+
+### Exact Verification Outputs (Pass 45)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **285 pass, 0 fail** across 42 files in `9.34s` (all prior tests + 5 new tests in `src/lib/pass45.test.ts`, including `docker-ci.test.ts` ESM/CJS Node 22 smoke gate).
+- **ESLint (`lint_applet` / `npm run lint` / `eslint .`)**: Exit code `0` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `NODE_ENV=production npm run build`)**: Exit code `0` (`Compiled successfully`, `24/24` static pages generated).
+- **Unresolved Items**: None.
+
+---
+
+## 31. Pass 46 Update — Are.na Visual Parity, Unified Toast Stack, Popover Portals & Mobile Polish
+
+### Commit Message
+`fix(ui): unified toast stack, clamped popover portals and arena parity polish`
+
+### Files Created / Modified / Deleted
+- **Created**:
+  - `src/lib/upload-toast.ts`: Client-side global upload progress toast pub/sub store (`getUploadToastState`, `publishUploadToast`, `dismissUploadToast`, `scheduleUploadToastDismiss`, `cancelUploadToastDismiss`, `subscribeUploadToast`) so both channel drag-drop/card uploads and `AddBlockModal` multi-file uploads share a single unified global status pill.
+  - `src/lib/popover-position.ts`: Pure React-free `computeClampedPopoverPosition()` helper calculating viewport-clamped `top`, `left`, `placement`, and `maxWidth` with automatic upward flipping near bottom edges and mobile viewport clamping.
+  - `src/hooks/use-clamped-popover-position.ts`: Thin `"use client"` positioning hook syncing portaled popovers via `useLayoutEffect`, `ResizeObserver`, window `resize`, and capture-phase `scroll`.
+  - `src/components/BlockHoverOverlay.tsx`: Shared minimal borderless Are.na hover scrim (`GripVertical` top-left only when draggable, top-right `MoreHorizontal` or `ExternalLink`, bottom-center borderless `Connect →` + `Added by` + relative time) with `pointer-events-none`/`pointer-events-auto` gating while hidden and `e.stopPropagation()` keyboard guard.
+  - `src/lib/pass46.test.ts`: 4 `node:test` suites verifying `computeClampedPopoverPosition` edge clamping/flipping/mobile width clamping, `upload-toast.ts` pub/sub + unified toast stack ordering & theme tokens in `AppChrome`/`SyncToastProvider`, portaled popover/keyboard/touch/fallback/z-index/safe-area/checkbox invariants, and Are.na visual parity across `HomeWorkspace`, `ArenaHubWorkspace`, `AddBlockCard`, `FollowingWorkspace`, `SearchWorkspace`, `ConnectPopover`, `BridgeConnectPopover`, `AddBlockModal`, `NewChannelModal`, and `BlockLightbox`.
+- **Modified**:
+  - `src/components/AppChrome.tsx`, `src/components/UploadProgressToast.tsx`, `src/components/SyncToastProvider.tsx`: Mounted a single shared non-colliding `data-toast-stack="true"` container (`z-[77]`, desktop bottom-right / mobile top-center below `safe-area-inset-top`) ordering `<UploadProgressToast embedded />` above `<SyncToastProvider embedded />`; migrated `UploadProgressToast` to `useSyncExternalStore`; replaced undefined `var(--arena-muted)` and hardcoded `emerald-*` classes in `SyncToastProvider` with Arena semantic tokens while keeping `rounded-full`.
+  - `src/components/BlockCardActionMenu.tsx`, `src/components/ConnectPopover.tsx`, `src/components/BridgeConnectPopover.tsx`, `src/components/ChannelHeader.tsx`, `src/components/ChannelTableView.tsx`, `src/components/GroupDetailWorkspace.tsx`: Portaled floating popovers/menus to `document.body` (`fixed z-[55]`) with viewport-clamped coordinates and card-scoped `pointerdown` outside-click via `triggerRef` (preserving inline `surface="matte"` in `BlockLightbox`); aligned `BridgeConnectPopover` to `w-72` with left-aligned `h-3.5 w-3.5` checkboxes and `bg-transparent` glass rows.
+  - `src/components/BlockCard.tsx`, `src/components/HomeWorkspace.tsx`, `src/components/ArenaHubWorkspace.tsx`, `src/components/ChannelWorkspace.tsx`, `src/components/AddBlockModal.tsx`, `src/components/AddBlockCard.tsx`: Adopted shared `BlockHoverOverlay`, guarded card `onKeyDown` with `e.target !== e.currentTarget`, replaced boolean `imgFailed` with URL-keyed `failedUrl`, added `z-30` active card stacking, added quiet `···` touch overflow trigger beside captions under `@media (hover: none)` with `Connect…` inside `BlockCardActionMenu`, routed `ChannelWorkspace` and `AddBlockModal` uploads through `@/lib/upload-toast`, changed `AddBlockModal` footer to `bg-transparent`, added `border-arena-border` and centered caption on `AddBlockCard`, and removed `divide-arena-surface` / orphaned `pb-0.5` in `HomeWorkspace`.
+  - `src/components/FollowingWorkspace.tsx`, `src/components/SearchWorkspace.tsx`, `src/components/NewChannelModal.tsx`, `src/components/BlockLightbox.tsx`: Adopted `ArenaFilterRail` in `FollowingWorkspace` and `SearchWorkspace`; updated `SearchWorkspace` channel cards to matte `bg-arena-bg` with `VISIBILITY_BORDER`; upgraded `NewChannelModal` to a mobile bottom-sheet (`max-[520px]:items-end`, `max-[520px]:rounded-t-2xl`, `.arena-sheet-handle`) with `min-h-[44px]` touch targets; exposed comment delete buttons on touch devices (`max-[520px]:opacity-70`) in `BlockLightbox`.
+  - `src/app/globals.css`, `src/components/SettingsWorkspace.tsx`, `src/components/ProfileWorkspace.tsx`, `src/components/NotificationsWorkspace.tsx`, `src/components/GroupsWorkspace.tsx`, `src/components/OfflineVaultWorkspace.tsx`, `src/components/SetupWorkspace.tsx`, `src/components/DiscoveryFeedPanel.tsx`: Bumped mobile `.arena-page-shell` / `.arena-settings-shell` bottom clearance to `max(92px, calc(84px + env(safe-area-inset-bottom)))` and removed all static `max-[520px]:pb-[86px]` overrides; replaced all `accent-black` checkboxes with `accent-[var(--arena-fg)]`; upgraded near-invisible `--arena-gray-1` / `border-arena-surface` dividers to `var(--arena-border)` / `border-arena-border`.
+  - Legacy test alignment: Updated `src/lib/pass32.test.ts`, `src/lib/pass37.test.ts`, `src/lib/pass42.test.ts`, and `src/lib/pass43.test.ts` to reflect portaled popovers, `BlockHoverOverlay`, `.arena-page-shell` safe-area clearance, and the unified `z-[77]` toast stack without removing any prior test suites.
+- **Deleted**:
+  - `public/assets/aistudio/Pass_46_Arena_Parity_Toast_Stack_And_Popover_Portals_b455537b.md`: Cleaned up prompt attachment to preserve Pass 29's zero-leaked-prompt invariant.
+
+### Exact Verification Outputs (Pass 46)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **289 pass, 0 fail** across 43 files in `9.47s` (all 285 prior tests + 4 new tests in `src/lib/pass46.test.ts`).
+- **ESLint (`lint_applet` / `npm run lint` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
+- **Unresolved Items**: None.
+
+---
+
+## 32. Pass 47 Update — Security Hardening, Runtime State Races & Upload/Event Bus Integrity
+
+### Commit Message
+`fix(security,state): close media privacy gaps, fix concurrent uploads and multiplex vault events`
+
+### Files Created / Modified / Deleted
+- **Created**:
+  - `src/lib/pass47.test.ts`: 4 `node:test` suites verifying typed `QueueItemResult<R>` settlement in `runBoundedQueue` (no `as R` casts), ref-counted singleton `BroadcastChannel` multiplexing in `vault-events.ts` (5 simultaneous subscribers share 1 channel, single cache invalidation per cross-tab message, full close on final unsubscribe), fail-closed zero-reference policy in `media-access.ts` (allowing only explicit `isUserAvatar: true`), and static source invariants across all hardened API routes and client providers.
+- **Modified**:
+  - `src/app/api/connections/route.ts`: Restricted `POST /api/connections` `targetBlock` lookup with `and(eq(blocks.id, blockId), visibleBlockSql(owner.id))` so callers cannot connect another user's private block UUID into an open channel.
+  - `src/app/api/blocks/[id]/route.ts`: Selected `localFilePath` and `thumbFilePath` before deleting a block row; after deletion, invalidated both paths in `invalidateMediaAuthCache()` and ran inline DB-rechecked disk cleanup via `reclaimMediaPathsWithDbRecheck()`.
+  - `src/lib/media-access.ts` & `src/app/api/media/[...key]/route.ts`: Updated `evaluateMediaAccessPolicy()` to accept `{ isUserAvatar?: boolean }` and fail closed (`{ allowed: false, isPrivateOnly: true }`) when `references.length === 0`; updated `resolveProductionMediaAccess()` to check indexed `users.avatarPath` on zero block references and return HTTP `404` otherwise.
+  - `src/app/api/sync/followed/[id]/route.ts`: Joined `users` on `channels.ownerId` in both `PATCH` and `DELETE`, enforcing caller `isLocalOwner || role === "admin"` and target synthetic mirror ownership (`isLocalOwner === false && passwordHash === null`).
+  - `src/app/api/blocks/route.ts`: Returned `total` alongside `blocks` in `GET /api/blocks` (`count(*)::int` using identical visibility/filter `whereClause` in Postgres mode; `q ? filtered.length : demo.total` in demo mode).
+  - `src/lib/upload-queue.ts`, `src/components/AddBlockCard.tsx`: Exported `QueueItemResult<R>` discriminated union (`{ ok: true; value: R } | { ok: false; error: unknown }`) from `runBoundedQueue()` and updated all callers to inspect settled results safely.
+  - `src/components/ChannelWorkspace.tsx`: Replaced per-drop closure counters with `activeUploadRef` accumulating overlapping drops, cancelling pending dismiss timers via `cancelUploadToastDismiss()`, and emitting a single batched `emitVaultMutation({ kind: "block-created", ... })` and `emitArenaSyncToast()` when `inFlight` returns to `0`.
+  - `src/components/AddBlockModal.tsx`: Added `lastAutoSelectSessionRef` keyed by `${open}:${pathname}:${defaultChannelId}` with render-time `vaultRevision` reset on close; recorded `succeededFileIds` and `createdEvents` immediately after `POST /api/blocks` succeeds; wrapped `connectExtraChannels()` with per-channel `res.ok` checks and isolated partial-connection warnings while clearing uploaded files from `queuedFiles`.
+  - `src/lib/vault-events.ts`: Multiplexed all `subscribeVaultMutation()` listeners onto a single module-level ref-counted `BroadcastChannel` + `Set` running `applyVaultMutationCacheInvalidation()` once per incoming cross-tab message and closing cleanly when subscriber count drops to `0`.
+  - `src/components/LightboxNavProvider.tsx`: Added `clearLightboxHistoryEntry()` to strip `#block=` and lightbox `history.state` on matching `block-deleted` events; added `state.kind === "discovery"` handling in `popstate` (restoring matching in-memory discovery items or closing cleanly and stripping stale hashes).
+  - `src/components/VaultOverlayProvider.tsx`: Tracked live `preferences` via `preferencesRef` so failed `PATCH` rollbacks in `setShowLandingSplash()` revert only `showLandingSplash` without overwriting concurrent preference edits.
+  - `src/lib/pass43.test.ts`: Aligned `runBoundedQueue` assertions to `{ ok: true, value }` / `{ ok: false, error }` without removing any prior test coverage.
+- **Deleted**:
+  - `public/assets/aistudio/Pass_47_Security_State_Races_And_Upload_Integrity_c8f76dbc.md`: Cleaned up prompt attachment to preserve Pass 29's zero-leaked-prompt invariant.
+
+### Exact Verification Outputs (Pass 47)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **293 pass, 0 fail** across 44 files in `11.15s` (all 289 prior tests + 4 new tests in `src/lib/pass47.test.ts`).
+- **ESLint (`lint_applet` / `npm run lint` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
+- **Unresolved Items**: None.
+
+---
+
+## 33. Pass 48 Update — 60/120fps Render Isolation, Streaming Sync I/O & Worker Queue Resilience
+
+### Commit Message
+`perf(core): render isolation, streaming sync io and split worker queues`
+
+### Files Created / Modified / Deleted
+- **Created**:
+  - `src/lib/pass48.test.ts`: 5 `node:test` suites verifying streaming multi-chunk SHA-256 verification (>256 KB) and missing/0-byte rejection in `storage.ts`, per-attempt lock release before retry backoff sleep in `arena-deadlock-retry.ts`, bare + leading-slash path variant expansion in `media-reclaim.ts`, 15-second SHA-256-hashed session LRU caching and invalidation in `media-access.ts`, and static source invariants across render isolation, streaming sync I/O, split worker queues, composite DB indexes, and abort-safe media streaming.
+- **Modified**:
+  - `src/components/ChannelWorkspace.tsx`, `src/components/BlockCard.tsx`, `src/components/MarkdownProse.tsx`, `src/components/HomeWorkspace.tsx`, `src/components/ProfileWorkspace.tsx`, `src/components/SearchWorkspace.tsx`: Switched `ChannelWorkspace` to server-paginated fetches (`?page=1&per=48` + `loadNextServerPage`), lexicographic ISO sorting, and ref-backed stable callbacks; wrapped `MarkdownProse`, `FeedLocalBlockCard`, and `FeedArenaBlockCard` in `React.memo`; removed per-card `useRouter()` from `BlockCard` and `FeedLocalBlockCard` (routing via stable `onNavigateChannel`); added intrinsic `width`/`height` attributes to card `<img>` tags; extracted lazy-mounted `ProfileEditModal` and collapsed duplicate nav reset checks in `ProfileWorkspace` with eager loading on the first 3 channel preview rows.
+  - `src/components/AppChrome.tsx`, `src/components/TopBar.tsx`, `src/components/BlockLightbox.tsx`, `src/app/globals.css`: Split search query state into isolated `AppChromeSearchContext` (`useAppChromeSearch()`) and extracted memoized `TopBarSearchBox` with `AbortController` instant-search cancellation; extracted `BlockLightboxCommentComposer` and lazy-mounted `BlockLightboxEditModal` with `decoding="async"` + `fetchPriority="high"` stage images and timer cleanup on unmount; tied `.arena-block-cell` `contain-intrinsic-size` to `var(--arena-grid-min-col, 260px)`.
+  - `src/lib/storage.ts`, `src/lib/sync-engine.ts`, `src/app/api/connections/route.ts`: Capped Sharp pool via `sharp.concurrency(2)` and UTF-8 sniffing to 8 KB; rewrote `verifyMediaFileSha256` to stream via 64 KB `createReadStream` chunks and exported lightweight `mediaFileExistsAndNonEmpty` (`fs.stat`); eliminated re-hashing of unchanged synced blocks and double-reading disk buffers during mirror/push; added per-run `authorCache`, per-page `inArray` block/connection prefetching, single set-based `NOT EXISTS` orphan reconciliation, 24h TTL gating on legacy ownership/timestamp repairs, batch `pending_push` comment prefetching, `selectDistinct` unchanged-channel skipping, and per-channel `withArenaConnectionRetry` locking across uploads, creates, and disconnects.
+  - `src/lib/arena-deadlock-retry.ts`, `src/lib/queue.ts`, `src/worker/index.ts`: Added cross-process Redis `SET NX PX` channel locks with atomic Lua compare-and-delete release, automatic in-process FIFO fallback, `closeArenaLockRedis()` cleanup, and per-attempt lock acquisition so retry backoff sleeps never stall sibling writes; split BullMQ into `arena-interactive` (concurrency 4) and `arena-sync` (concurrency 2) queues/workers (preserving `createArenaBridgeWorker` export); extended job deduplication across `debounced-push-*` and `"prioritized"`/`"waiting-children"` states; removed redundant pre-push auto-prune and premature sweep timestamps; added a 15-second bounded graceful shutdown guard.
+  - `src/db/schema.ts`, `src/db/migrate.ts`, `src/lib/media-reclaim.ts`, `src/lib/media-access.ts`, `src/app/api/channels/[slug]/route.ts`, `src/app/api/media/[...key]/route.ts`: Added composite index `connections_channel_pin_pos_idx` (`channel_id, is_pinned DESC, position ASC, connected_at DESC`); capped `GET /api/channels/[slug]` chunked DB concurrency to 3; wired `DELETE /api/channels/[slug]` to cancel queued channel sync jobs and trigger `enqueueReclaimMedia` (with `setImmediate` DB-rechecked fallback); expanded bare and leading-slash path variants in `findReferencedMediaPathsInDb`; split `OR` path lookup in `GET /api/media/[...key]` into parallel indexed queries, added 15s SHA-256-hashed session LRU caching, and destroyed `createReadStream` handles on `request.signal` abort.
+  - Legacy test alignment: Updated `.arena-block-cell` `contain-intrinsic-size` regex in `src/lib/pass25.test.ts`, `src/lib/pass33.test.ts`, and `src/lib/pass38.test.ts` to match `var(--arena-grid-min-col, 260px)` without removing any prior test coverage.
+- **Deleted**:
+  - `public/assets/aistudio/Pass_48_Render_Performance_Sync_Io_And_Worker_Isolation_042fc862.md`: Cleaned up prompt attachment to preserve Pass 29's zero-leaked-prompt invariant.
+
+### Exact Verification Outputs (Pass 48)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **298 pass, 0 fail** across 45 files in `10.25s` (all 293 prior tests + 5 new tests in `src/lib/pass48.test.ts`).
+- **ESLint (`lint_applet` / `npm run lint` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
+- **Unresolved Items**: None.
 
 
 

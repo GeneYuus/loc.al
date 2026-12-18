@@ -128,7 +128,7 @@ export function NewChannelModal({
           initial="hidden"
           animate="visible"
           exit="exit"
-          className="arena-modal-backdrop fixed inset-0 z-[60] flex items-center justify-center p-4"
+          className="arena-modal-backdrop fixed inset-0 z-[60] flex items-center justify-center p-4 max-[520px]:items-end max-[520px]:p-0"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) onClose();
           }}
@@ -136,12 +136,16 @@ export function NewChannelModal({
           <LiquidGlassSurface
             ref={dialogRef}
             variant="modal"
+            specularSheen
             variants={glassModalVariants}
             initial="hidden"
             animate="visible"
             exit="exit"
-            className="arena-liquid-glass max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl p-6"
+            className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl p-6 max-[520px]:rounded-t-2xl max-[520px]:rounded-b-none max-[520px]:border-x-0 max-[520px]:border-b-0 max-[520px]:px-5 max-[520px]:pt-3 max-[520px]:pb-[calc(1.25rem+env(safe-area-inset-bottom))]"
           >
+        <div className="mb-2 flex justify-center min-[521px]:hidden" aria-hidden="true">
+          <span className="arena-sheet-handle" />
+        </div>
         <div className="flex items-center justify-between gap-4 border-b border-arena-border pb-4">
           <h2
             id="new-channel-title"
@@ -153,7 +157,7 @@ export function NewChannelModal({
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="cursor-pointer rounded-[3px] p-1 text-arena-fg-muted transition-colors hover:bg-arena-surface hover:text-arena-fg"
+            className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-[3px] text-arena-fg-muted transition-colors hover:bg-arena-surface hover:text-arena-fg"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -182,7 +186,7 @@ export function NewChannelModal({
             <span className="block text-xs font-medium text-arena-fg-secondary">
               Visibility
             </span>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 gap-2 min-[521px]:grid-cols-3">
               {VISIBILITY_OPTIONS.map((opt) => {
                 const active = visibility === opt.value;
                 return (
@@ -240,14 +244,14 @@ export function NewChannelModal({
             <button
               type="button"
               onClick={onClose}
-              className="cursor-pointer whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
+              className="inline-flex min-h-[44px] cursor-pointer items-center justify-center whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="cursor-pointer whitespace-nowrap rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex min-h-[44px] cursor-pointer items-center justify-center whitespace-nowrap rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {submitting ? "Creating..." : "Create Channel"}
             </button>

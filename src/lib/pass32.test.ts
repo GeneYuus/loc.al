@@ -16,7 +16,7 @@ describe("Pass 32 — Duplicate-Button Purge & Smooth Expanding EditToggleModal"
 
     assert.match(src, /createPortal\(/);
     assert.match(src, /AnimatePresence/);
-    assert.match(src, /interactiveSheen=\{false\}/);
+    assert.match(src, /specularSheen/);
     assert.match(src, /useModalAccessibility\(/);
     assert.match(src, /max-width:\s*520px/);
     assert.match(src, /sheetBottomVariants/);
@@ -27,7 +27,7 @@ describe("Pass 32 — Duplicate-Button Purge & Smooth Expanding EditToggleModal"
     assert.match(src, /pb-\[max\(0\.875rem,env\(safe-area-inset-bottom\)\)\]/);
     assert.match(src, /max-\[520px\]:min-h-\[44px\]/);
 
-    assert.match(css, /\.arena-edit-modal-sheet\s*\{[^}]*will-change:\s*transform,\s*opacity/);
+    assert.match(css, /\.arena-edit-modal-sheet\s*\{[^}]*will-change:\s*opacity/);
     assert.match(css, /\.arena-edit-modal-sheet\s*\{[^}]*contain:\s*layout style paint/);
     assert.match(css, /\.arena-sheet-handle\s*\{/);
   });
@@ -128,22 +128,26 @@ describe("Pass 32 — Duplicate-Button Purge & Smooth Expanding EditToggleModal"
     assert.doesNotMatch(offline, />\s*Inspect\s*</);
   });
 
-  it("fixes BlockCard nested Link, fine-pointer hover gating, ConnectPopover z-[25], and mobile dock padding", () => {
+  it("fixes BlockCard nested Link, portaled ConnectPopover with triggerRef, and safe-area mobile dock padding", () => {
     const card = readSrc("src/components/BlockCard.tsx");
     const home = readSrc("src/components/HomeWorkspace.tsx");
     const header = readSrc("src/components/ChannelHeader.tsx");
+    const connectPop = readSrc("src/components/ConnectPopover.tsx");
     const channelWs = readSrc("src/components/ChannelWorkspace.tsx");
     const profileWs = readSrc("src/components/ProfileWorkspace.tsx");
+    const css = readSrc("src/app/globals.css");
 
     assert.doesNotMatch(card, /<Link\b/);
-    assert.match(card, /\[@media\(hover:hover\)_and_\(pointer:fine\)\]:inline-flex/);
-    assert.match(card, /top-11 left-2\.5 z-\[25\]/);
+    assert.match(card, /BlockHoverOverlay/);
+    assert.match(card, /triggerRef=/);
     assert.doesNotMatch(card, /top-11 left-2\.5 z-50/);
-    assert.match(home, /top-11 left-2\.5 z-\[25\]/);
+    assert.match(home, /triggerRef=/);
     assert.doesNotMatch(home, /top-11 left-2\.5 z-50/);
-    assert.match(header, /top-10 right-0 z-\[25\]/);
+    assert.match(header, /triggerRef=/);
     assert.doesNotMatch(header, /top-10 right-0 z-50/);
-    assert.match(channelWs, /max-\[520px\]:pb-\[86px\]/);
-    assert.match(profileWs, /max-\[520px\]:pb-\[86px\]/);
+    assert.match(connectPop, /fixed z-\[55\]/);
+    assert.match(channelWs, /arena-page-shell/);
+    assert.match(profileWs, /arena-page-shell/);
+    assert.match(css, /padding-bottom:\s*max\(92px,\s*calc\(84px \+ env\(safe-area-inset-bottom\)\)\)/);
   });
 });

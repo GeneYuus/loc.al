@@ -2,8 +2,9 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Clock } from "lucide-react";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import { useAuth } from "@/components/AuthProvider";
+import { glassToastVariants } from "@/lib/motion";
 import { subscribeArenaSyncToast } from "@/lib/sync-toast";
 import type { ArenaSyncFeedback } from "@/lib/types";
 
@@ -30,9 +31,13 @@ function formatToastLabel(feedback: ArenaSyncFeedback): string {
   }
 }
 
-export function SyncToastProvider() {
+export interface SyncToastProviderProps {
+  /** When true, renders without its own fixed container inside AppChrome's unified toast stack. */
+  embedded?: boolean;
+}
+
+export function SyncToastProvider({ embedded = false }: SyncToastProviderProps = {}) {
   const { authenticated, arenaConnection } = useAuth();
-  const prefersReducedMotion = useReducedMotion();
   const [toasts, setToasts] = useState<ToastEntry[]>([]);
   const nextIdRef = useRef(1);
   const timersRef = useRef<Map<number, number>>(new Map());
@@ -106,7 +111,11 @@ export function SyncToastProvider() {
       role="status"
       aria-live="polite"
       aria-atomic="false"
-      className="pointer-events-none fixed z-[76] flex flex-col gap-1.5 min-[521px]:bottom-5 min-[521px]:right-5 min-[521px]:items-end max-[520px]:top-[calc(env(safe-area-inset-top)+12px)] max-[520px]:left-1/2 max-[520px]:-translate-x-1/2 max-[520px]:items-center"
+      className={
+        embedded
+          ? "flex flex-col gap-1.5 min-[521px]:items-end max-[520px]:items-center"
+          : "pointer-events-none fixed z-[77] flex flex-col gap-1.5 min-[521px]:bottom-5 min-[521px]:right-5 min-[521px]:items-end max-[520px]:inset-x-4 max-[520px]:top-[calc(env(safe-area-inset-top)+12px)] max-[520px]:items-center"
+      }
     >
       <AnimatePresence initial={false}>
         {toasts.map(({ id, feedback }) => {
@@ -117,32 +126,20 @@ export function SyncToastProvider() {
           return (
             <motion.div
               key={id}
-              initial={
-                prefersReducedMotion
-                  ? { opacity: 0 }
-                  : { opacity: 0, y: 6 }
-              }
-              animate={
-                prefersReducedMotion
-                  ? { opacity: 1 }
-                  : { opacity: 1, y: 0 }
-              }
-              exit={
-                prefersReducedMotion
-                  ? { opacity: 0 }
-                  : { opacity: 0, y: 4 }
-              }
-              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+              variants={glassToastVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
               title={tooltip}
               onClick={isError ? () => dismissToast(id) : undefined}
-              className={`arena-liquid-glass-pill inline-flex h-[30px] max-w-[260px] items-center gap-2 px-3 text-[11px] font-medium leading-none tracking-[-0.005em] text-[var(--arena-fg)] select-none ${
+              className={`arena-spec-surface arena-spec-pill inline-flex h-[30px] max-w-[260px] items-center gap-2 rounded-full px-3 text-[11px] font-medium leading-none tracking-[-0.005em] text-[var(--arena-fg)] select-none ${
                 isError ? "pointer-events-auto cursor-pointer" : "pointer-events-none"
               }`}
             >
               {feedback.status === "synced" && (
                 <span
                   aria-hidden="true"
-                  className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                  className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full bg-arena-open-bg text-arena-open-fg"
                 >
                   <Check className="h-2.5 w-2.5 stroke-[2.6]" />
                 </span>
@@ -150,13 +147,13 @@ export function SyncToastProvider() {
               {feedback.status === "queued" && (
                 <Clock
                   aria-hidden="true"
-                  className="h-3 w-3 shrink-0 text-[var(--arena-muted)]"
+                  className="h-3 w-3 shrink-0 text-arena-fg-muted"
                 />
               )}
               {feedback.status === "local_only" && (
                 <span
                   aria-hidden="true"
-                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--arena-muted)]/70"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-arena-fg-muted/70"
                 />
               )}
               {feedback.status === "error" && (

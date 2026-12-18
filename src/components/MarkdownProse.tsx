@@ -24,7 +24,7 @@ export interface MarkdownProseProps {
   compact?: boolean;
 }
 
-export function MarkdownProse({
+function MarkdownProseInner({
   content,
   className,
   compact = false,
@@ -53,3 +53,6 @@ export function MarkdownProse({
     </div>
   );
 }
+
+export const MarkdownProse = React.memo(MarkdownProseInner);
+MarkdownProse.displayName = "MarkdownProse";

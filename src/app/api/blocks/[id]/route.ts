@@ -33,6 +33,8 @@ import {
   getDemoBlockDetail,
   updateDemoBlock,
 } from "@/lib/demo-store";
+import { invalidateMediaAuthCache } from "@/lib/media-access";
+import { reclaimMediaPathsWithDbRecheck } from "@/lib/media-reclaim";
 import { parseArenaBlockPermalinkId } from "@/lib/pagination";
 import { scheduleDebouncedUserPush } from "@/lib/queue";
 import {
@@ -668,7 +670,12 @@ export async function DELETE(
     }
 
     const [existing] = await db
-      .select({ id: blocks.id, authorId: blocks.authorId })
+      .select({
+        id: blocks.id,
+        authorId: blocks.authorId,
+        localFilePath: blocks.localFilePath,
+        thumbFilePath: blocks.thumbFilePath,
+      })
       .from(blocks)
       .where(eq(blocks.id, id))
       .limit(1);
@@ -691,6 +698,23 @@ export async function DELETE(
 
     if (!deleted) {
       return NextResponse.json({ error: "Block not found." }, { status: 404 });
+    }
+
+    const mediaPaths = [existing.localFilePath, existing.thumbFilePath].filter(
+      (p): p is string => Boolean(p && p.trim())
+    );
+    for (const mediaPath of mediaPaths) {
+      invalidateMediaAuthCache(mediaPath);
+    }
+    if (mediaPaths.length > 0) {
+      try {
+        await reclaimMediaPathsWithDbRecheck(mediaPaths);
+      } catch (reclaimErr) {
+        console.warn(
+          `[blocks-delete] Inline media cleanup warning for block ${deleted.id}:`,
+          reclaimErr instanceof Error ? reclaimErr.message : String(reclaimErr)
+        );
+      }
     }
 
     return NextResponse.json({ deleted: true, id: deleted.id });

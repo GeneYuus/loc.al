@@ -26,6 +26,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { useAppChromeSearch } from "@/components/AppChrome";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
@@ -103,7 +104,328 @@ export interface TopBarProps {
   onChannelCreated?: (channel: ChannelSummary) => void;
 }
 
-export function TopBar({
+interface TopBarSearchHandle {
+  focus: () => boolean;
+  close: () => void;
+}
+
+const TopBarSearchBox = React.memo(function TopBarSearchBox({
+  pathname,
+  searchQuery: propSearchQuery,
+  onSearchChange: propOnSearchChange,
+  searchHandleRef,
+}: {
+  pathname: string;
+  searchQuery?: string;
+  onSearchChange?: (query: string) => void;
+  searchHandleRef: React.RefObject<TopBarSearchHandle | null>;
+}) {
+  const router = useRouter();
+  const { openBlockModal } = useLightboxNav();
+  const chromeSearch = useAppChromeSearch();
+
+  const effectiveOnSearchChange =
+    propOnSearchChange ?? chromeSearch.onSearchChange;
+  const effectiveSearchQuery =
+    propOnSearchChange !== undefined
+      ? propSearchQuery
+      : chromeSearch.searchQuery;
+
+  const [localQuery, setLocalQuery] = useState(effectiveSearchQuery ?? "");
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [previewChannels, setPreviewChannels] = useState<ChannelSummary[]>([]);
+  const [previewBlocks, setPreviewBlocks] = useState<BlockSummary[]>([]);
+  const [previewLoadedQuery, setPreviewLoadedQuery] = useState("");
+  const [searchVaultRevision, setSearchVaultRevision] = useState(0);
+  const searchBoxRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const isControlled = effectiveOnSearchChange !== undefined;
+  const activeQuery = isControlled ? (effectiveSearchQuery ?? "") : localQuery;
+  const trimmedQuery = activeQuery.trim();
+  const showSearchDropdown = searchFocused && trimmedQuery.length > 0;
+  const previewLoading =
+    showSearchDropdown && previewLoadedQuery !== trimmedQuery;
+
+  // Close instant search dropdown cleanly on route change
+  const [prevPathname, setPrevPathname] = useState(pathname);
+  if (prevPathname !== pathname) {
+    setPrevPathname(pathname);
+    if (searchFocused) setSearchFocused(false);
+  }
+
+  // Expose focus/close helpers to TopBar shortcuts without lifting search state
+  useEffect(() => {
+    searchHandleRef.current = {
+      focus: () => {
+        if (
+          searchInputRef.current &&
+          searchInputRef.current.offsetParent !== null
+        ) {
+          searchInputRef.current.focus();
+          setSearchFocused(true);
+          return true;
+        }
+        return false;
+      },
+      close: () => {
+        setSearchFocused(false);
+      },
+    };
+    return () => {
+      searchHandleRef.current = null;
+    };
+  }, [searchHandleRef]);
+
+  // Immediately invalidate quick search preview whenever the local vault mutates
+  useEffect(() => {
+    return subscribeVaultMutation(() => {
+      setPreviewLoadedQuery("");
+      setSearchVaultRevision((n) => n + 1);
+    });
+  }, []);
+
+  // Debounced instant search preview with AbortController cancellation
+  useEffect(() => {
+    if (!searchFocused || !trimmedQuery) return;
+    let cancelled = false;
+    const controller = new AbortController();
+
+    const timer = window.setTimeout(() => {
+      fetch(`/api/search?q=${encodeURIComponent(trimmedQuery)}&limit=6`, {
+        cache: "no-store",
+        signal: controller.signal,
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then(
+          (
+            data: {
+              channels?: ChannelSummary[];
+              blocks?: BlockSummary[];
+            } | null
+          ) => {
+            if (cancelled) return;
+            setPreviewChannels((data?.channels ?? []).slice(0, 4));
+            setPreviewBlocks((data?.blocks ?? []).slice(0, 4));
+            setPreviewLoadedQuery(trimmedQuery);
+          }
+        )
+        .catch((err) => {
+          if (cancelled || (err instanceof Error && err.name === "AbortError")) {
+            return;
+          }
+          setPreviewChannels([]);
+          setPreviewBlocks([]);
+          setPreviewLoadedQuery(trimmedQuery);
+        });
+    }, 180);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [searchFocused, trimmedQuery, searchVaultRevision]);
+
+  // Dismiss search dropdown on outside click or Escape (only attached when focused)
+  useEffect(() => {
+    if (!searchFocused) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (searchBoxRef.current && !searchBoxRef.current.contains(target)) {
+        setSearchFocused(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setSearchFocused(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [searchFocused]);
+
+  const handleQueryInput = (nextValue: string) => {
+    if (isControlled && effectiveOnSearchChange) {
+      effectiveOnSearchChange(nextValue);
+    } else {
+      setLocalQuery(nextValue);
+    }
+  };
+
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setSearchFocused(false);
+    router.push(
+      trimmedQuery ? `/search?q=${encodeURIComponent(trimmedQuery)}` : "/search"
+    );
+  };
+
+  return (
+    <div ref={searchBoxRef} className="relative min-w-0 flex-1 max-w-md">
+      <form onSubmit={handleSearchSubmit} role="search" className="relative">
+        <input
+          ref={searchInputRef}
+          type="search"
+          value={activeQuery}
+          onFocus={() => setSearchFocused(true)}
+          onChange={(e) => handleQueryInput(e.target.value)}
+          placeholder="Search loc.al"
+          aria-label="Search loc.al channels and blocks"
+          className="w-full border-0 bg-transparent py-1 pr-7 pl-0 text-sm text-arena-fg placeholder:text-arena-fg-muted focus:outline-none"
+        />
+        {activeQuery ? (
+          <button
+            type="button"
+            onClick={() => handleQueryInput("")}
+            aria-label="Clear search"
+            className="absolute top-1/2 right-1 -translate-y-1/2 cursor-pointer text-arena-fg-muted hover:text-arena-fg"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        ) : null}
+
+        {/* Live Search Preview Dropdown */}
+        <AnimatePresence>
+          {showSearchDropdown && (
+            <LiquidGlassSurface
+              key="topbar-search-dropdown"
+              variant="popover"
+              role="region"
+              aria-label="Instant search results"
+              variants={glassPopoverVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              className="absolute top-full right-0 left-0 z-[50] mt-2 overflow-hidden rounded-xl"
+            >
+              {previewLoading ? (
+                <p className="px-3.5 py-4 text-xs text-arena-fg-muted">
+                  Searching &ldquo;{trimmedQuery}&rdquo;...
+                </p>
+              ) : previewChannels.length === 0 &&
+                previewBlocks.length === 0 ? (
+                <p className="px-3.5 py-4 text-xs text-arena-fg-muted">
+                  No quick matches for &ldquo;{trimmedQuery}&rdquo;.
+                </p>
+              ) : (
+                <div className="max-h-[420px] divide-y divide-arena-border overflow-y-auto">
+                  {previewChannels.length > 0 && (
+                    <div className="py-1.5">
+                      <p className="px-3.5 py-1 text-[10px] font-medium uppercase tracking-wider text-arena-fg-subtle">
+                        Channels
+                      </p>
+                      {previewChannels.map((ch) => (
+                        <Link
+                          key={ch.id}
+                          href={`/${encodeURIComponent(ch.ownerUsername)}/${encodeURIComponent(ch.slug)}`}
+                          onClick={() => setSearchFocused(false)}
+                          className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs transition-colors hover:bg-arena-surface"
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <span className={VISIBILITY_TEXT[ch.visibility]}>
+                              <ArenaIcon
+                                name={VISIBILITY_ICON[ch.visibility]}
+                                size={11}
+                              />
+                            </span>
+                            <span
+                              className={cn(
+                                "truncate font-medium",
+                                VISIBILITY_TEXT[ch.visibility]
+                              )}
+                            >
+                              {ch.title}
+                            </span>
+                          </span>
+                          <span className="arena-mono-axis shrink-0 text-[11px] text-arena-fg-muted">
+                            {ch.blockCount}
+                          </span>
+                        </Link>
+                      ))}
+                    </div>
+                  )}
+
+                  {previewBlocks.length > 0 && (
+                    <div className="py-1.5">
+                      <p className="px-3.5 py-1 text-[10px] font-medium uppercase tracking-wider text-arena-fg-subtle">
+                        Blocks
+                      </p>
+                      {previewBlocks.map((block) => {
+                        const thumb = toMediaUrl(
+                          block.thumbFilePath || block.localFilePath
+                        );
+                        return (
+                          <button
+                            key={block.id}
+                            type="button"
+                            onClick={() => {
+                              setSearchFocused(false);
+                              openBlockModal(
+                                block.id,
+                                previewBlocks.map((b) => b.id),
+                                undefined,
+                                block
+                              );
+                            }}
+                            className="flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-2 text-left text-xs transition-colors hover:bg-arena-surface"
+                          >
+                            <span className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-arena-border bg-arena-surface text-[10px] text-arena-fg-muted">
+                              {thumb ? (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img
+                                  src={thumb}
+                                  alt=""
+                                  referrerPolicy="no-referrer"
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                block.type.slice(0, 3)
+                              )}
+                            </span>
+                            <span className="min-w-0 flex-1 truncate font-medium text-arena-fg">
+                              {block.title ||
+                                block.contentMd?.slice(0, 48) ||
+                                `Untitled ${block.type}`}
+                            </span>
+                            <span className="shrink-0 text-[11px] text-arena-fg-muted">
+                              {block.type}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="border-t border-arena-border bg-arena-surface px-3.5 py-2">
+                <button
+                  type="submit"
+                  className="flex w-full cursor-pointer items-center justify-between text-xs font-medium text-arena-fg hover:underline"
+                >
+                  <span className="truncate">
+                    View all results for &ldquo;{trimmedQuery}&rdquo;
+                  </span>
+                  <ArrowRight
+                    className="h-3.5 w-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
+            </LiquidGlassSurface>
+          )}
+        </AnimatePresence>
+      </form>
+    </div>
+  );
+});
+
+function TopBarInner({
   shortcutsRef,
   searchQuery,
   onSearchChange,
@@ -121,7 +443,6 @@ export function TopBar({
   const isNotificationsActive =
     pathname === "/notifications" || pathname.startsWith("/notifications/");
   const { theme, themePreference, isDark, toggleTheme } = useTheme();
-  const { openBlockModal } = useLightboxNav();
   const { openSplash, counts: vaultCounts } = useVaultOverlay();
   const {
     authenticated,
@@ -131,22 +452,13 @@ export function TopBar({
     promptSignIn,
   } = useAuth();
 
-  const [localQuery, setLocalQuery] = useState(searchQuery ?? "");
   const [newChannelOpen, setNewChannelOpen] = useState(false);
   const [addBlockOpen, setAddBlockOpen] = useState(false);
   const [desktopCreateOpen, setDesktopCreateOpen] = useState(false);
   const [mobileCreateOpen, setMobileCreateOpen] = useState(false);
   const [arenaModalOpen, setArenaModalOpen] = useState(false);
   const desktopCreateRef = useRef<HTMLDivElement>(null);
-
-  // Instant search dropdown state
-  const [searchFocused, setSearchFocused] = useState(false);
-  const [previewChannels, setPreviewChannels] = useState<ChannelSummary[]>([]);
-  const [previewBlocks, setPreviewBlocks] = useState<BlockSummary[]>([]);
-  const [previewLoadedQuery, setPreviewLoadedQuery] = useState("");
-  const [searchVaultRevision, setSearchVaultRevision] = useState(0);
-  const searchBoxRef = useRef<HTMLDivElement>(null);
-  const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchHandleRef = useRef<TopBarSearchHandle | null>(null);
 
   // Desktop-only unread count state (60s client TTL cache)
   const [unreadCount, setUnreadCount] = useState(0);
@@ -156,13 +468,6 @@ export function TopBar({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const profileRef = useRef<HTMLDivElement>(null);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
-
-  const isControlled = onSearchChange !== undefined;
-  const activeQuery = isControlled ? (searchQuery ?? "") : localQuery;
-  const trimmedQuery = activeQuery.trim();
-  const showSearchDropdown = searchFocused && trimmedQuery.length > 0;
-  const previewLoading =
-    showSearchDropdown && previewLoadedQuery !== trimmedQuery;
 
   const effectiveUnreadCount =
     authenticated && arenaConnection?.connected ? unreadCount : 0;
@@ -203,54 +508,7 @@ export function TopBar({
     };
   }, [authenticated, arenaConnection?.connected, unreadCacheUserKey]);
 
-  // Immediately invalidate quick search preview whenever the local vault mutates
-  useEffect(() => {
-    return subscribeVaultMutation(() => {
-      setPreviewLoadedQuery("");
-      setSearchVaultRevision((n) => n + 1);
-    });
-  }, []);
-
-  // Debounced instant search preview
-  useEffect(() => {
-    if (!searchFocused || !trimmedQuery) return;
-    let cancelled = false;
-
-    const timer = window.setTimeout(() => {
-      fetch(`/api/search?q=${encodeURIComponent(trimmedQuery)}&limit=6`, {
-        cache: "no-store",
-      })
-        .then((res) => (res.ok ? res.json() : null))
-        .then(
-          (
-            data: {
-              channels?: ChannelSummary[];
-              blocks?: BlockSummary[];
-            } | null
-          ) => {
-            if (cancelled) return;
-            setPreviewChannels((data?.channels ?? []).slice(0, 4));
-            setPreviewBlocks((data?.blocks ?? []).slice(0, 4));
-            setPreviewLoadedQuery(trimmedQuery);
-          }
-        )
-        .catch(() => {
-          if (!cancelled) {
-            setPreviewChannels([]);
-            setPreviewBlocks([]);
-            setPreviewLoadedQuery(trimmedQuery);
-          }
-        });
-    }, 180);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [searchFocused, trimmedQuery, searchVaultRevision]);
-
   const anyMenuOpen =
-    searchFocused ||
     profileOpen ||
     desktopCreateOpen ||
     mobileMenuOpen ||
@@ -260,7 +518,6 @@ export function TopBar({
   const [prevPathname, setPrevPathname] = useState(pathname);
   if (prevPathname !== pathname) {
     setPrevPathname(pathname);
-    if (searchFocused) setSearchFocused(false);
     if (profileOpen) setProfileOpen(false);
     if (desktopCreateOpen) setDesktopCreateOpen(false);
     if (mobileMenuOpen) setMobileMenuOpen(false);
@@ -272,9 +529,6 @@ export function TopBar({
     if (!anyMenuOpen) return;
     const handlePointerDown = (event: MouseEvent) => {
       const target = event.target as Node;
-      if (searchBoxRef.current && !searchBoxRef.current.contains(target)) {
-        setSearchFocused(false);
-      }
       if (profileRef.current && !profileRef.current.contains(target)) {
         setProfileOpen(false);
       }
@@ -291,7 +545,6 @@ export function TopBar({
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setSearchFocused(false);
         setProfileOpen(false);
         setDesktopCreateOpen(false);
         setMobileMenuOpen(false);
@@ -310,19 +563,12 @@ export function TopBar({
   useEffect(() => {
     if (!shortcutsRef) return;
     shortcutsRef.current = {
-      focusSearch: () => {
-        if (searchInputRef.current && searchInputRef.current.offsetParent !== null) {
-          searchInputRef.current.focus();
-          setSearchFocused(true);
-          return true;
-        }
-        return false;
-      },
+      focusSearch: () => searchHandleRef.current?.focus() ?? false,
       openAddBlock: () => {
         setDesktopCreateOpen(false);
         setMobileCreateOpen(false);
         setProfileOpen(false);
-        setSearchFocused(false);
+        searchHandleRef.current?.close();
         setAddBlockOpen(true);
       },
       openNewChannel: () => {
@@ -330,7 +576,7 @@ export function TopBar({
         setMobileCreateOpen(false);
         setDesktopCreateOpen(false);
         setProfileOpen(false);
-        setSearchFocused(false);
+        searchHandleRef.current?.close();
         if (!authenticated) {
           promptSignIn("create a new channel");
           return;
@@ -342,7 +588,7 @@ export function TopBar({
         setMobileCreateOpen(false);
         setDesktopCreateOpen(false);
         setProfileOpen(false);
-        setSearchFocused(false);
+        searchHandleRef.current?.close();
         setArenaModalOpen(true);
       },
     };
@@ -350,22 +596,6 @@ export function TopBar({
       shortcutsRef.current = null;
     };
   }, [shortcutsRef, authenticated, promptSignIn]);
-
-  const handleQueryInput = (nextValue: string) => {
-    if (isControlled) {
-      onSearchChange(nextValue);
-    } else {
-      setLocalQuery(nextValue);
-    }
-  };
-
-  const handleSearchSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setSearchFocused(false);
-    router.push(
-      trimmedQuery ? `/search?q=${encodeURIComponent(trimmedQuery)}` : "/search"
-    );
-  };
 
   const handleChannelCreated = (channel: ChannelSummary) => {
     invalidateRouteCache("/api/channels");
@@ -715,12 +945,8 @@ export function TopBar({
 
   return (
     <>
-      {/* Desktop Fixed 55px Are.na Top Bar (> 520px) */}
-      <LiquidGlassSurface
-        as="header"
-        variant="bar"
-        className="arena-liquid-glass-bar fixed inset-x-0 top-0 z-[30] hidden h-[55px] border-x-0 border-t-0 min-[521px]:block"
-      >
+      {/* Desktop Fixed 55px Are.na Top Bar (> 520px) — Pure Matte Tier 0 */}
+      <header className="fixed inset-x-0 top-0 z-[30] hidden h-[55px] border-b border-arena-border bg-arena-bg min-[521px]:block">
         <div className="flex h-full w-full items-center justify-between gap-4 px-5 sm:px-6">
           {/* Left: Are.na Mark + Quiet Inline Search */}
           <div className="flex min-w-0 flex-1 items-center gap-3.5">
@@ -732,162 +958,12 @@ export function TopBar({
               <ArenaIcon name="ArenaLogo" size={16} label="loc.al" />
             </Link>
 
-            <div ref={searchBoxRef} className="relative min-w-0 flex-1 max-w-md">
-              <form onSubmit={handleSearchSubmit} role="search" className="relative">
-                <input
-                  ref={searchInputRef}
-                  type="search"
-                  value={activeQuery}
-                  onFocus={() => setSearchFocused(true)}
-                  onChange={(e) => handleQueryInput(e.target.value)}
-                  placeholder="Search loc.al"
-                  aria-label="Search loc.al channels and blocks"
-                  className="w-full border-0 bg-transparent py-1 pr-7 pl-0 text-sm text-arena-fg placeholder:text-arena-fg-muted focus:outline-none"
-                />
-                {activeQuery ? (
-                  <button
-                    type="button"
-                    onClick={() => handleQueryInput("")}
-                    aria-label="Clear search"
-                    className="absolute top-1/2 right-1 -translate-y-1/2 cursor-pointer text-arena-fg-muted hover:text-arena-fg"
-                  >
-                    <X className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                ) : null}
-
-                {/* Live Search Preview Dropdown */}
-                <AnimatePresence>
-                {showSearchDropdown && (
-                  <LiquidGlassSurface
-                    key="topbar-search-dropdown"
-                    variant="popover"
-                    role="region"
-                    aria-label="Instant search results"
-                    variants={glassPopoverVariants}
-                    initial="hidden"
-                    animate="visible"
-                    exit="exit"
-                    className="arena-liquid-glass-subtle origin-top absolute top-full right-0 left-0 z-[50] mt-2 overflow-hidden rounded-xl"
-                  >
-                    {previewLoading ? (
-                      <p className="px-3.5 py-4 text-xs text-arena-fg-muted">
-                        Searching &ldquo;{trimmedQuery}&rdquo;...
-                      </p>
-                    ) : previewChannels.length === 0 &&
-                      previewBlocks.length === 0 ? (
-                      <p className="px-3.5 py-4 text-xs text-arena-fg-muted">
-                        No quick matches for &ldquo;{trimmedQuery}&rdquo;.
-                      </p>
-                    ) : (
-                      <div className="max-h-[420px] divide-y divide-arena-border overflow-y-auto">
-                        {previewChannels.length > 0 && (
-                          <div className="py-1.5">
-                            <p className="px-3.5 py-1 text-[10px] font-medium uppercase tracking-wider text-arena-fg-subtle">
-                              Channels
-                            </p>
-                            {previewChannels.map((ch) => (
-                              <Link
-                                key={ch.id}
-                                href={`/${encodeURIComponent(ch.ownerUsername)}/${encodeURIComponent(ch.slug)}`}
-                                onClick={() => setSearchFocused(false)}
-                                className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs transition-colors hover:bg-arena-surface"
-                              >
-                                <span className="flex min-w-0 items-center gap-2">
-                                  <span className={VISIBILITY_TEXT[ch.visibility]}>
-                                    <ArenaIcon
-                                      name={VISIBILITY_ICON[ch.visibility]}
-                                      size={11}
-                                    />
-                                  </span>
-                                  <span
-                                    className={cn(
-                                      "truncate font-medium",
-                                      VISIBILITY_TEXT[ch.visibility]
-                                    )}
-                                  >
-                                    {ch.title}
-                                  </span>
-                                </span>
-                                <span className="arena-mono-axis shrink-0 text-[11px] text-arena-fg-muted">
-                                  {ch.blockCount}
-                                </span>
-                              </Link>
-                            ))}
-                          </div>
-                        )}
-
-                        {previewBlocks.length > 0 && (
-                          <div className="py-1.5">
-                            <p className="px-3.5 py-1 text-[10px] font-medium uppercase tracking-wider text-arena-fg-subtle">
-                              Blocks
-                            </p>
-                            {previewBlocks.map((block) => {
-                              const thumb = toMediaUrl(
-                                block.thumbFilePath || block.localFilePath
-                              );
-                              return (
-                                <button
-                                  key={block.id}
-                                  type="button"
-                                  onClick={() => {
-                                    setSearchFocused(false);
-                                    openBlockModal(
-                                      block.id,
-                                      previewBlocks.map((b) => b.id),
-                                      undefined,
-                                      block
-                                    );
-                                  }}
-                                  className="flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-2 text-left text-xs transition-colors hover:bg-arena-surface"
-                                >
-                                  <span className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-arena-border bg-arena-surface text-[10px] text-arena-fg-muted">
-                                    {thumb ? (
-                                      // eslint-disable-next-line @next/next/no-img-element
-                                      <img
-                                        src={thumb}
-                                        alt=""
-                                        referrerPolicy="no-referrer"
-                                        className="h-full w-full object-cover"
-                                      />
-                                    ) : (
-                                      block.type.slice(0, 3)
-                                    )}
-                                  </span>
-                                  <span className="min-w-0 flex-1 truncate font-medium text-arena-fg">
-                                    {block.title ||
-                                      block.contentMd?.slice(0, 48) ||
-                                      `Untitled ${block.type}`}
-                                  </span>
-                                  <span className="shrink-0 text-[11px] text-arena-fg-muted">
-                                    {block.type}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    <div className="border-t border-arena-border bg-arena-surface px-3.5 py-2">
-                      <button
-                        type="submit"
-                        className="flex w-full cursor-pointer items-center justify-between text-xs font-medium text-arena-fg hover:underline"
-                      >
-                        <span className="truncate">
-                          View all results for &ldquo;{trimmedQuery}&rdquo;
-                        </span>
-                        <ArrowRight
-                          className="h-3.5 w-3.5 shrink-0"
-                          aria-hidden="true"
-                        />
-                      </button>
-                    </div>
-                  </LiquidGlassSurface>
-                )}
-                </AnimatePresence>
-              </form>
-            </div>
+            <TopBarSearchBox
+              pathname={pathname}
+              searchQuery={searchQuery}
+              onSearchChange={onSearchChange}
+              searchHandleRef={searchHandleRef}
+            />
           </div>
 
           {/* Right: Pure Are.na New + menu & Circular Avatar Orb */}
@@ -927,7 +1003,7 @@ export function TopBar({
                   initial="hidden"
                   animate="visible"
                   exit="exit"
-                  className="arena-liquid-glass-subtle origin-top-right absolute right-0 z-[50] mt-2 w-56 divide-y divide-arena-border/60 overflow-hidden rounded-xl py-1"
+                  className="absolute right-0 z-[50] mt-2 w-56 divide-y divide-arena-border/60 overflow-hidden rounded-xl py-1"
                 >
                   <button
                     type="button"
@@ -1025,7 +1101,7 @@ export function TopBar({
                   initial="hidden"
                   animate="visible"
                   exit="exit"
-                  className="arena-liquid-glass-subtle origin-top-right absolute right-0 z-[50] mt-2 w-64 overflow-hidden rounded-xl py-1"
+                  className="absolute right-0 z-[50] mt-2 w-64 overflow-hidden rounded-xl py-1"
                 >
                   {renderProfileMenuItems(() => setProfileOpen(false), "desktop")}
                 </LiquidGlassSurface>
@@ -1034,7 +1110,7 @@ export function TopBar({
             </div>
           </div>
         </div>
-      </LiquidGlassSurface>
+      </header>
 
       {/* 55px spacer for fixed desktop top bar */}
       <div aria-hidden="true" className="hidden h-[55px] min-[521px]:block" />
@@ -1062,7 +1138,7 @@ export function TopBar({
             initial="hidden"
             animate="visible"
             exit="exit"
-            className="arena-liquid-glass-subtle pointer-events-auto origin-bottom absolute bottom-full left-1/2 z-[50] mb-3 w-64 max-w-[calc(100%-1.5rem)] -translate-x-1/2 divide-y divide-arena-border/60 overflow-hidden rounded-2xl py-1"
+            className="pointer-events-auto absolute bottom-full left-1/2 z-[50] mb-3 w-64 max-w-[calc(100%-1.5rem)] -translate-x-1/2 divide-y divide-arena-border/60 overflow-hidden rounded-2xl py-1"
           >
             <button
               type="button"
@@ -1117,7 +1193,7 @@ export function TopBar({
             initial="hidden"
             animate="visible"
             exit="exit"
-            className="arena-liquid-glass-subtle pointer-events-auto origin-bottom-right absolute right-4 bottom-full z-[50] mb-3 w-64 max-w-[calc(100%-2rem)] overflow-hidden rounded-2xl py-1"
+            className="pointer-events-auto absolute right-4 bottom-full z-[50] mb-3 w-64 max-w-[calc(100%-2rem)] overflow-hidden rounded-2xl py-1"
           >
             {renderProfileMenuItems(() => setMobileMenuOpen(false), "mobile")}
           </LiquidGlassSurface>
@@ -1126,6 +1202,7 @@ export function TopBar({
 
         <LiquidGlassSurface
           variant="pill"
+          specularSheen
           className="pointer-events-auto mx-auto grid h-[52px] max-w-[340px] grid-cols-4 items-center rounded-full px-1.5"
         >
           {/* Slot 1: Home */}
@@ -1171,13 +1248,11 @@ export function TopBar({
                 : "text-arena-fg-secondary hover:text-arena-fg"
             )}
           >
-            <Plus
-              className={cn(
-                "h-5 w-5 transition-transform duration-150",
-                mobileCreateOpen && "rotate-45"
-              )}
-              aria-hidden="true"
-            />
+            {mobileCreateOpen ? (
+              <X className="h-5 w-5" aria-hidden="true" />
+            ) : (
+              <Plus className="h-5 w-5" aria-hidden="true" />
+            )}
           </button>
 
           {/* Slot 4: Account / Settings avatar orb (opens quick-menu sheet) */}
@@ -1254,3 +1329,6 @@ export function TopBar({
     </>
   );
 }
+
+export const TopBar = React.memo(TopBarInner);
+TopBar.displayName = "TopBar";

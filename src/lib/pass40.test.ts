@@ -84,7 +84,7 @@ describe("Pass 40 — Section-Switched Settings Hub & Global Zero-Pagination Loc
         `SettingsWorkspace switch must handle "${id}"`
       );
     }
-    assert.match(src, /<AnimatePresence\s+mode="wait"\s+initial=\{false\}>/);
+    assert.match(src, /<AnimatePresence\s+initial=\{false\}>/);
     assert.match(src, /<motion\.section[\s\S]*?key=\{activeSection\}/);
     assert.match(src, /id=\{activeSection\}/);
     assert.match(src, /role="tabpanel"/);

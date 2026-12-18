@@ -15,6 +15,7 @@ import {
   canViewChannel,
   getOptionalSession,
   requireWriteActor,
+  visibleBlockSql,
   visibleChannelSql,
 } from "@/lib/auth";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
@@ -302,7 +303,7 @@ export async function POST(request: NextRequest) {
         onlinePrunedAt: blocks.onlinePrunedAt,
       })
       .from(blocks)
-      .where(eq(blocks.id, blockId))
+      .where(and(eq(blocks.id, blockId), visibleBlockSql(owner.id)))
       .limit(1);
     if (!targetBlock) {
       return NextResponse.json({ error: "Block not found." }, { status: 404 });
@@ -765,6 +766,7 @@ export async function DELETE(request: NextRequest) {
         channelOwnerId: channels.ownerId,
         bridgeSyncMode: channels.bridgeSyncMode,
         channelTitle: channels.title,
+        arenaChannelId: channels.arenaChannelId,
       })
       .from(connections)
       .innerJoin(channels, eq(connections.channelId, channels.id))
@@ -810,6 +812,7 @@ export async function DELETE(request: NextRequest) {
             userId: writeAuth.actor.id,
             bridgeSyncMode: existingConn.bridgeSyncMode,
             arenaConnectionId: existingConn.arenaConnectionId,
+            arenaChannelId: existingConn.arenaChannelId,
             syncState: existingConn.syncState,
             onlinePrunedAt: existingConn.onlinePrunedAt,
             channelTitle: existingConn.channelTitle,

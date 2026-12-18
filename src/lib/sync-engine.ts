@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import path from "node:path";
 import {
   ArenaApiError,
@@ -5,7 +6,7 @@ import {
   type Block as ArenaBlock,
   type Channel as ArenaChannel,
 } from "@aredotna/sdk";
-import { and, asc, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, ne, or, sql } from "drizzle-orm";
 
 type ArenaChannelVisibility = "public" | "closed" | "private";
 import { db } from "@/db";
@@ -56,6 +57,7 @@ import {
 } from "@/lib/autopilot";
 import { sanitizeEmbedHtml, ssrfSafeFetch } from "@/lib/scraper";
 import {
+  mediaFileExistsAndNonEmpty,
   readMediaFile,
   storeMediaBuffer,
   verifyMediaFileSha256,
@@ -84,6 +86,8 @@ if (typeof window !== "undefined") {
 const MAX_IMAGE_MIRROR_BYTES = 25 * 1024 * 1024;
 const MAX_ATTACHMENT_MIRROR_BYTES = 50 * 1024 * 1024;
 const PULL_PAGE_PACING_MS = 180;
+const LEGACY_REPAIR_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const lastRepairRunByUser = new Map<string, number>();
 
 export const READ_ONLY_PUSH_SKIP_NOTICE =
   "Your Are.na token has read-only scope. Pull archiving works normally, while push sync is skipped until you connect a write-scoped token in /setup.";
@@ -528,6 +532,55 @@ export async function upsertRemoteAuthor(
   return ensureExternalArenaPlaceholderUser();
 }
 
+function buildAuthorCacheKey(
+  embeddedUser: RemoteIdentityCandidate | null | undefined,
+  fallbackExternalUserId?: string | null
+): string {
+  const remoteId =
+    typeof embeddedUser?.id === "number" && Number.isFinite(embeddedUser.id)
+      ? String(embeddedUser.id)
+      : "";
+  const handle = (
+    embeddedUser?.username?.trim() ||
+    embeddedUser?.slug?.trim() ||
+    embeddedUser?.name?.trim() ||
+    ""
+  ).toLowerCase();
+  return `${remoteId}|${handle}|${fallbackExternalUserId ?? ""}`;
+}
+
+async function upsertRemoteAuthorCached(
+  embeddedUser: RemoteIdentityCandidate | null | undefined,
+  localOwnerUserId: string,
+  myArenaUserId: number | null | undefined,
+  options: {
+    myArenaSlug?: string | null;
+    fallbackExternalUserId?: string | null;
+    forceExternal?: boolean;
+  } | undefined,
+  cache?: Map<string, string>
+): Promise<string> {
+  if (!cache) {
+    return upsertRemoteAuthor(
+      embeddedUser,
+      localOwnerUserId,
+      myArenaUserId,
+      options
+    );
+  }
+  const key = buildAuthorCacheKey(embeddedUser, options?.fallbackExternalUserId);
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const resolved = await upsertRemoteAuthor(
+    embeddedUser,
+    localOwnerUserId,
+    myArenaUserId,
+    options
+  );
+  cache.set(key, resolved);
+  return resolved;
+}
+
 async function mirrorAndVerifyMediaUrl(
   url: string,
   options?: { originalFilename?: string; maxBytes?: number; accept?: string }
@@ -542,12 +595,10 @@ async function mirrorAndVerifyMediaUrl(
     originalFilename: options?.originalFilename,
   });
 
-  const diskSha256 =
-    (await verifyMediaFileSha256(stored.localFilePath)) ?? stored.sha256;
-
+  // storeMediaBuffer already computes the SHA-256 of the exact written buffer and writes atomically
   return {
     ...stored,
-    verifiedSha256: diskSha256,
+    verifiedSha256: stored.sha256,
   };
 }
 
@@ -639,6 +690,12 @@ async function pullSingleRemoteBlock(params: {
   arenaConnectionId: number | null;
   connectedAt?: string | Date | null;
   forceFull?: boolean;
+  /** Optional batch-prefetched block row from the current 50-item page (undefined = fetch on demand) */
+  prefetchedBlock?: typeof blocks.$inferSelect | null;
+  /** Optional batch-prefetched connection row for (localChannelId, existing.id) */
+  prefetchedConnection?: typeof connections.$inferSelect | null;
+  /** Optional per-run author resolution cache */
+  authorCache?: Map<string, string>;
 }): Promise<{
   localBlockId: string;
   mediaArchived: boolean;
@@ -655,21 +712,27 @@ async function pullSingleRemoteBlock(params: {
   } = params;
   const mappedType = mapArenaBlockType(remoteBlock.type);
   const remoteMeta = extractRemoteBlockMetadata(remoteBlock);
-  const authorId = await upsertRemoteAuthor(
+  const authorId = await upsertRemoteAuthorCached(
     remoteBlock.user,
     actorUserId,
     myArenaUserId,
     {
       myArenaSlug,
       fallbackExternalUserId: fallbackExternalAuthorId,
-    }
+    },
+    params.authorCache
   );
 
-  const [existing] = await db
-    .select()
-    .from(blocks)
-    .where(eq(blocks.arenaBlockId, remoteBlock.id))
-    .limit(1);
+  const existing =
+    params.prefetchedBlock !== undefined
+      ? params.prefetchedBlock
+      : (
+          await db
+            .select()
+            .from(blocks)
+            .where(eq(blocks.arenaBlockId, remoteBlock.id))
+            .limit(1)
+        )[0] ?? null;
 
   let localFilePath = existing?.localFilePath ?? null;
   let thumbFilePath = existing?.thumbFilePath ?? null;
@@ -680,19 +743,8 @@ async function pullSingleRemoteBlock(params: {
   let verifiedSha256 = existing?.localVerifiedSha256 ?? null;
   let mediaArchived = false;
 
-  // Verify existing file on disk first; re-mirror only if missing or never downloaded
-  if (localFilePath) {
-    const existingDiskHash = await verifyMediaFileSha256(localFilePath);
-    if (existingDiskHash) {
-      verifiedSha256 = existingDiskHash;
-    } else {
-      localFilePath = null;
-      verifiedSha256 = null;
-    }
-  }
-
-  // Fast-path: already-mirrored unchanged block with intact local media -> skip
-  // CDN downloads and block row rewrites; only ensure channel connection exists.
+  // Compute fast-path eligibility BEFORE full-file SHA-256 hashing so unchanged
+  // blocks only perform a lightweight fs.stat check instead of reading megabytes from disk.
   const existingSnapshot =
     existing?.arenaSnapshotJson && typeof existing.arenaSnapshotJson === "object"
       ? (existing.arenaSnapshotJson as Record<string, unknown>)
@@ -711,8 +763,40 @@ async function pullSingleRemoteBlock(params: {
       : null);
   const needsOwnerRepair =
     Boolean(existing) &&
-    existing.authorId === actorUserId &&
+    existing!.authorId === actorUserId &&
     authorId !== actorUserId;
+
+  const fastPathMetadataCandidate =
+    Boolean(existing) &&
+    existing!.syncState === "synced" &&
+    isBlockSyncUpToDate({
+      remoteUpdatedAt: remoteMeta.remoteUpdatedAt,
+      localSnapshotUpdatedAt,
+      blockType: mappedType,
+      hasVerifiedLocalMedia: Boolean(localFilePath && verifiedSha256),
+      forceRefresh: params.forceFull,
+      needsOwnerRepair,
+    });
+
+  if (localFilePath) {
+    if (fastPathMetadataCandidate && !params.forceFull && verifiedSha256) {
+      // Steady-state unchanged block: lightweight stat check (0 full-file reads)
+      const existsOnDisk = await mediaFileExistsAndNonEmpty(localFilePath);
+      if (!existsOnDisk) {
+        localFilePath = null;
+        verifiedSha256 = null;
+      }
+    } else {
+      // Force-full, missing digest, or updated block: streaming SHA-256 verify
+      const existingDiskHash = await verifyMediaFileSha256(localFilePath);
+      if (existingDiskHash) {
+        verifiedSha256 = existingDiskHash;
+      } else {
+        localFilePath = null;
+        verifiedSha256 = null;
+      }
+    }
+  }
 
   const nowForFastPath = new Date();
   const parsedRemoteConnAt = parseArenaTimestamp(
@@ -762,16 +846,21 @@ async function pullSingleRemoteBlock(params: {
         .where(eq(blocks.id, existing.id));
     }
 
-    const [existingConn] = await db
-      .select()
-      .from(connections)
-      .where(
-        and(
-          eq(connections.channelId, localChannelId),
-          eq(connections.blockId, existing.id)
-        )
-      )
-      .limit(1);
+    const existingConn =
+      params.prefetchedConnection !== undefined
+        ? params.prefetchedConnection
+        : (
+            await db
+              .select()
+              .from(connections)
+              .where(
+                and(
+                  eq(connections.channelId, localChannelId),
+                  eq(connections.blockId, existing.id)
+                )
+              )
+              .limit(1)
+          )[0] ?? null;
 
     if (existingConn) {
       const preserveLocalOrder = existingConn.syncState === "pending_push";
@@ -1132,16 +1221,21 @@ async function pullSingleRemoteBlock(params: {
   }
 
   // Upsert connection in this channel with syncState = 'synced' (unless pending_push locally)
-  const [existingConn] = await db
-    .select()
-    .from(connections)
-    .where(
-      and(
-        eq(connections.channelId, localChannelId),
-        eq(connections.blockId, localBlockId)
-      )
-    )
-    .limit(1);
+  const existingConn =
+    existing && params.prefetchedConnection !== undefined
+      ? params.prefetchedConnection
+      : (
+          await db
+            .select()
+            .from(connections)
+            .where(
+              and(
+                eq(connections.channelId, localChannelId),
+                eq(connections.blockId, localBlockId)
+              )
+            )
+            .limit(1)
+        )[0] ?? null;
 
   const canonicalConnAt = resolveCanonicalConnectionTime({
     remoteConnectedAt: parsedRemoteConnAt,
@@ -1410,6 +1504,7 @@ export async function runUserPullSync(params: {
     }
 
     const totalChannels = Math.max(remoteChannels.length, 1);
+    const authorCache = new Map<string, string>();
 
     for (let idx = 0; idx < remoteChannels.length; idx++) {
       const remoteChannel = remoteChannels[idx];
@@ -1418,11 +1513,12 @@ export async function runUserPullSync(params: {
         user?: { id?: number; name?: string; slug?: string; username?: string | null };
       };
       const embeddedOwner = remoteChannelRec.owner ?? remoteChannelRec.user ?? null;
-      const channelOwnerId = await upsertRemoteAuthor(
+      const channelOwnerId = await upsertRemoteAuthorCached(
         embeddedOwner,
         params.userId,
         myArenaUserId,
-        { myArenaSlug: arenaUsername }
+        { myArenaSlug: arenaUsername },
+        authorCache
       );
       const isExternalChannel = channelOwnerId !== params.userId;
 
@@ -1573,6 +1669,51 @@ export async function runUserPullSync(params: {
         });
 
         const pageItems = pageRes.data ?? [];
+
+        // Batch-prefetch existing blocks & channel connections for this 50-item page (eliminates N+1)
+        const pageArenaBlockIds = Array.from(
+          new Set(
+            pageItems
+              .filter((item) => item.type !== "Channel" && typeof item.id === "number")
+              .map((item) => item.id)
+          )
+        );
+        const prefetchedBlocksByArenaId = new Map<
+          number,
+          typeof blocks.$inferSelect
+        >();
+        const prefetchedConnsByBlockId = new Map<
+          string,
+          typeof connections.$inferSelect
+        >();
+        if (pageArenaBlockIds.length > 0) {
+          const existingPageBlocks = await db
+            .select()
+            .from(blocks)
+            .where(inArray(blocks.arenaBlockId, pageArenaBlockIds));
+          const pageLocalBlockIds: string[] = [];
+          for (const b of existingPageBlocks) {
+            if (b.arenaBlockId !== null) {
+              prefetchedBlocksByArenaId.set(b.arenaBlockId, b);
+            }
+            pageLocalBlockIds.push(b.id);
+          }
+          if (pageLocalBlockIds.length > 0) {
+            const existingPageConns = await db
+              .select()
+              .from(connections)
+              .where(
+                and(
+                  eq(connections.channelId, localChannel.id),
+                  inArray(connections.blockId, pageLocalBlockIds)
+                )
+              );
+            for (const c of existingPageConns) {
+              prefetchedConnsByBlockId.set(c.blockId, c);
+            }
+          }
+        }
+
         for (const item of pageItems) {
           fallbackPosition += 1;
           if (item.type === "Channel") {
@@ -1584,6 +1725,11 @@ export async function runUserPullSync(params: {
           if (remoteConnId !== null) {
             seenRemoteConnectionIds.add(remoteConnId);
           }
+
+          const prefetchedBlock = prefetchedBlocksByArenaId.get(item.id) ?? null;
+          const prefetchedConnection = prefetchedBlock
+            ? (prefetchedConnsByBlockId.get(prefetchedBlock.id) ?? null)
+            : null;
 
           const pulled = await pullSingleRemoteBlock({
             remoteBlock: item,
@@ -1597,6 +1743,9 @@ export async function runUserPullSync(params: {
             arenaConnectionId: remoteConnId,
             connectedAt: item.connection?.connected_at ?? null,
             forceFull: params.forceFull,
+            prefetchedBlock,
+            prefetchedConnection,
+            authorCache,
           });
 
           if (!pulled.skippedUnchanged) {
@@ -1647,33 +1796,30 @@ export async function runUserPullSync(params: {
           .where(inArray(connections.id, reconciled.archivedIds));
         connectionsArchived += reconciled.archivedIds.length;
 
-        // If a block has no remaining active synced connections, mark block archived_local_only too
+        // Single set-based UPDATE for blocks with no remaining active synced connections
+        const archivedIdSet = new Set(reconciled.archivedIds);
         const affectedBlockIds = Array.from(
           new Set(
             localConns
-              .filter((c) => reconciled.archivedIds.includes(c.id))
+              .filter((c) => archivedIdSet.has(c.id))
               .map((c) => c.blockId)
           )
         );
-        for (const bid of affectedBlockIds) {
-          const activeSynced = await db
-            .select({ id: connections.id })
-            .from(connections)
+        if (affectedBlockIds.length > 0) {
+          await db
+            .update(blocks)
+            .set({ syncState: "archived_local_only" })
             .where(
               and(
-                eq(connections.blockId, bid),
-                eq(connections.syncState, "synced")
+                inArray(blocks.id, affectedBlockIds),
+                eq(blocks.syncState, "synced"),
+                sql`NOT EXISTS (
+                  SELECT 1 FROM ${connections}
+                  WHERE ${connections.blockId} = ${blocks.id}
+                    AND ${connections.syncState} = 'synced'
+                )`
               )
-            )
-            .limit(1);
-          if (activeSynced.length === 0) {
-            await db
-              .update(blocks)
-              .set({ syncState: "archived_local_only" })
-              .where(
-                and(eq(blocks.id, bid), eq(blocks.syncState, "synced"))
-              );
-          }
+            );
         }
       }
 
@@ -1732,24 +1878,33 @@ export async function runUserPullSync(params: {
       // Non-fatal: network feed caching is opportunistic
     }
 
-    // Run idempotent ownership and timestamp repairs for legacy synced rows
-    try {
-      const { repairSyncedOwnershipForUser } = await import(
-        "@/lib/ownership-repair"
-      );
-      await repairSyncedOwnershipForUser({
-        userId: params.userId,
-        myArenaUserId,
-        myArenaUsername: arenaUsername ?? null,
-      });
-    } catch {
-      // Non-fatal repair pass
-    }
+    // Gate idempotent legacy ownership/timestamp repair sweeps behind forceFull or 24h TTL
+    const nowRepairMs = Date.now();
+    const lastRepairMs = lastRepairRunByUser.get(params.userId) ?? 0;
+    const shouldRunLegacyRepair =
+      Boolean(params.forceFull) ||
+      nowRepairMs - lastRepairMs >= LEGACY_REPAIR_INTERVAL_MS;
 
-    try {
-      await repairSyncedTimestamps();
-    } catch {
-      // Non-fatal timestamp repair pass
+    if (shouldRunLegacyRepair) {
+      lastRepairRunByUser.set(params.userId, nowRepairMs);
+      try {
+        const { repairSyncedOwnershipForUser } = await import(
+          "@/lib/ownership-repair"
+        );
+        await repairSyncedOwnershipForUser({
+          userId: params.userId,
+          myArenaUserId,
+          myArenaUsername: arenaUsername ?? null,
+        });
+      } catch {
+        // Non-fatal repair pass
+      }
+
+      try {
+        await repairSyncedTimestamps();
+      } catch {
+        // Non-fatal timestamp repair pass
+      }
     }
 
     const readScopeCheck = canRunPushSyncForScope(cred?.scope);
@@ -1867,9 +2022,70 @@ export async function runUserPushSync(params: {
 
     const pushErrors: string[] = [];
 
+    // Prefetch all pending_push comments for this user once (eliminates per-block N+1 queries)
+    const allPendingComments = await db
+      .select()
+      .from(comments)
+      .where(
+        and(
+          eq(comments.authorId, params.userId),
+          eq(comments.syncState, "pending_push")
+        )
+      )
+      .orderBy(asc(comments.createdAt));
+
+    const pendingCommentsByBlockId = new Map<
+      string,
+      Array<typeof comments.$inferSelect>
+    >();
+    for (const c of allPendingComments) {
+      const list = pendingCommentsByBlockId.get(c.blockId) ?? [];
+      list.push(c);
+      pendingCommentsByBlockId.set(c.blockId, list);
+    }
+
+    // Identify bidirectional channels that actually have pending connection/block/comment work
+    const bidirChannelIds = bidirChannels.map((c) => c.id);
+    const channelsWithPendingWork = new Set<string>();
+    if (bidirChannelIds.length > 0) {
+      const pendingBlockIdsWithComments = Array.from(
+        pendingCommentsByBlockId.keys()
+      );
+      const pendingConditions = [
+        eq(connections.syncState, "pending_push"),
+        eq(blocks.syncState, "pending_push"),
+      ];
+      if (pendingBlockIdsWithComments.length > 0) {
+        pendingConditions.push(
+          inArray(connections.blockId, pendingBlockIdsWithComments)
+        );
+      }
+      const pendingChannelRows = await db
+        .selectDistinct({ channelId: connections.channelId })
+        .from(connections)
+        .innerJoin(blocks, eq(connections.blockId, blocks.id))
+        .where(
+          and(
+            inArray(connections.channelId, bidirChannelIds),
+            or(...pendingConditions)
+          )
+        );
+      for (const row of pendingChannelRows) {
+        channelsWithPendingWork.add(row.channelId);
+      }
+    }
+
     for (let idx = 0; idx < bidirChannels.length; idx++) {
       let ch = bidirChannels[idx];
       let channelChangedRemotely = false;
+
+      const needsChannelCreateOrMeta =
+        !ch.arenaChannelId ||
+        !ch.lastSyncedAt ||
+        ch.updatedAt > ch.lastSyncedAt;
+      if (!needsChannelCreateOrMeta && !channelsWithPendingWork.has(ch.id)) {
+        continue;
+      }
 
       try {
         // 1. Create or update the remote Are.na channel
@@ -1910,6 +2126,18 @@ export async function runUserPushSync(params: {
       }
 
       if (!ch.arenaChannelId) continue;
+
+      // Skip loading connections when only channel metadata needed pushing and no item work exists
+      if (!channelsWithPendingWork.has(ch.id)) {
+        if (channelChangedRemotely) {
+          await db
+            .update(channels)
+            .set({ lastSyncedAt: new Date() })
+            .where(eq(channels.id, ch.id));
+          channelsSynced += 1;
+        }
+        continue;
+      }
 
       // 2. Inspect connections & blocks inside this bidirectional channel
       const channelConns = await db
@@ -1988,11 +2216,17 @@ export async function runUserPushSync(params: {
           let currentArenaBlockId = block.arenaBlockId;
           let resolvedConnectionId = connection.arenaConnectionId;
 
-          // Ensure localVerifiedSha256 is recorded for local file-backed blocks so
-          // freshly pushed blocks remain eligible for future archive-first pruning.
+          // Ensure localVerifiedSha256 is recorded for local file-backed blocks.
+          // When uploading a brand-new binary block, we hash the already-read upload
+          // buffer directly below to avoid reading the file from disk twice.
           let verifiedSha256 =
             block.localVerifiedSha256 ?? connection.localVerifiedSha256 ?? null;
-          if (!verifiedSha256 && block.localFilePath) {
+          const willReadFileForNewUpload =
+            isEligibleForPush(block) &&
+            !currentArenaBlockId &&
+            Boolean(block.localFilePath) &&
+            (block.type === "Image" || block.type === "Attachment");
+          if (!verifiedSha256 && block.localFilePath && !willReadFileForNewUpload) {
             const diskHash = await verifyMediaFileSha256(
               block.localFilePath
             ).catch(() => null);
@@ -2005,44 +2239,58 @@ export async function runUserPushSync(params: {
           if (isEligibleForPush(block)) {
             if (!currentArenaBlockId) {
               let createdRemote: ArenaBlock | null = null;
+              const channelLockKey = `${params.userId}:ch:${ch.arenaChannelId}`;
 
               if (
                 block.localFilePath &&
                 (block.type === "Image" || block.type === "Attachment")
               ) {
                 const fileBuffer = await readMediaFile(block.localFilePath);
+                if (!verifiedSha256 && fileBuffer.byteLength > 0) {
+                  verifiedSha256 = createHash("sha256")
+                    .update(fileBuffer)
+                    .digest("hex");
+                }
                 const filename =
                   (block.title && /\.[a-z0-9]{1,8}$/i.test(block.title)
                     ? block.title
                     : path.basename(block.localFilePath)) || "upload.bin";
                 const contentType = block.mimeType || "application/octet-stream";
 
-                createdRemote = await client.uploadFileToArena({
-                  filename,
-                  contentType,
-                  data: new Uint8Array(fileBuffer),
-                  channels: [{ id: ch.arenaChannelId }],
-                  ...(block.title ? { title: block.title } : {}),
-                  ...(block.descriptionMd
-                    ? { description: block.descriptionMd }
-                    : {}),
-                  ...(block.altText ? { altText: block.altText } : {}),
-                  silent: true,
-                });
+                createdRemote = await withArenaConnectionRetry(
+                  () =>
+                    client.uploadFileToArena({
+                      filename,
+                      contentType,
+                      data: new Uint8Array(fileBuffer),
+                      channels: [{ id: ch.arenaChannelId! }],
+                      ...(block.title ? { title: block.title } : {}),
+                      ...(block.descriptionMd
+                        ? { description: block.descriptionMd }
+                        : {}),
+                      ...(block.altText ? { altText: block.altText } : {}),
+                      silent: true,
+                    }),
+                  { lockKey: channelLockKey }
+                );
               } else if (
                 block.sourceUrl &&
                 (block.type === "Link" || block.type === "Media")
               ) {
-                createdRemote = await client.blocks.create({
-                  value: block.sourceUrl,
-                  ...(block.title ? { title: block.title } : {}),
-                  ...(block.descriptionMd
-                    ? { description: block.descriptionMd }
-                    : {}),
-                  original_source_url: block.sourceUrl,
-                  channels: [{ id: ch.arenaChannelId }],
-                  silent: true,
-                });
+                createdRemote = await withArenaConnectionRetry(
+                  () =>
+                    client.blocks.create({
+                      value: block.sourceUrl!,
+                      ...(block.title ? { title: block.title } : {}),
+                      ...(block.descriptionMd
+                        ? { description: block.descriptionMd }
+                        : {}),
+                      original_source_url: block.sourceUrl!,
+                      channels: [{ id: ch.arenaChannelId! }],
+                      silent: true,
+                    }),
+                  { lockKey: channelLockKey }
+                );
               } else {
                 const textValue = (
                   block.contentMd ||
@@ -2051,15 +2299,19 @@ export async function runUserPushSync(params: {
                   ""
                 ).trim();
                 if (textValue) {
-                  createdRemote = await client.blocks.create({
-                    value: textValue,
-                    ...(block.title ? { title: block.title } : {}),
-                    ...(block.descriptionMd
-                      ? { description: block.descriptionMd }
-                      : {}),
-                    channels: [{ id: ch.arenaChannelId }],
-                    silent: true,
-                  });
+                  createdRemote = await withArenaConnectionRetry(
+                    () =>
+                      client.blocks.create({
+                        value: textValue,
+                        ...(block.title ? { title: block.title } : {}),
+                        ...(block.descriptionMd
+                          ? { description: block.descriptionMd }
+                          : {}),
+                        channels: [{ id: ch.arenaChannelId! }],
+                        silent: true,
+                      }),
+                    { lockKey: channelLockKey }
+                  );
                 }
               }
 
@@ -2230,41 +2482,33 @@ export async function runUserPushSync(params: {
             }
           }
 
-          // 2c. Push pending comments posted locally on this synced block
+          // 2c. Push pending comments posted locally on this synced block (from batch prefetch)
           if (currentArenaBlockId) {
-            const pendingComments = await db
-              .select()
-              .from(comments)
-              .where(
-                and(
-                  eq(comments.blockId, block.id),
-                  eq(comments.authorId, params.userId),
-                  eq(comments.syncState, "pending_push")
-                )
-              )
-              .orderBy(asc(comments.createdAt));
-
-            for (const comment of pendingComments) {
-              if (comment.arenaCommentId !== null) {
+            const pendingComments = pendingCommentsByBlockId.get(block.id) ?? [];
+            if (pendingComments.length > 0) {
+              pendingCommentsByBlockId.delete(block.id);
+              for (const comment of pendingComments) {
+                if (comment.arenaCommentId !== null) {
+                  await db
+                    .update(comments)
+                    .set({ syncState: "synced" })
+                    .where(eq(comments.id, comment.id));
+                  continue;
+                }
+                const createdComment = await client.blocks.createComment(
+                  currentArenaBlockId,
+                  { body: comment.bodyMd }
+                );
                 await db
                   .update(comments)
-                  .set({ syncState: "synced" })
+                  .set({
+                    arenaCommentId: createdComment.id,
+                    syncState: "synced",
+                  })
                   .where(eq(comments.id, comment.id));
-                continue;
+                commentsPushed += 1;
+                channelChangedRemotely = true;
               }
-              const createdComment = await client.blocks.createComment(
-                currentArenaBlockId,
-                { body: comment.bodyMd }
-              );
-              await db
-                .update(comments)
-                .set({
-                  arenaCommentId: createdComment.id,
-                  syncState: "synced",
-                })
-                .where(eq(comments.id, comment.id));
-              commentsPushed += 1;
-              channelChangedRemotely = true;
             }
           }
         } catch (itemErr) {
@@ -2888,6 +3132,7 @@ export async function writeThroughDisconnectFromArena(params: {
   userId: string;
   bridgeSyncMode: BridgeSyncMode;
   arenaConnectionId: number | null;
+  arenaChannelId?: number | null;
   syncState: SyncState;
   onlinePrunedAt: Date | null;
   channelTitle: string;
@@ -2929,9 +3174,13 @@ export async function writeThroughDisconnectFromArena(params: {
   }
 
   try {
+    const disconnectLockKey =
+      params.arenaChannelId != null
+        ? `${params.userId}:ch:${params.arenaChannelId}`
+        : `${params.userId}:del:${params.arenaConnectionId}`;
     await withArenaConnectionRetry(
       () => clientResult.client.connections.delete(params.arenaConnectionId!),
-      { lockKey: `${params.userId}:del:${params.arenaConnectionId}` }
+      { lockKey: disconnectLockKey }
     );
     return {
       status: "synced",
@@ -3125,20 +3374,25 @@ export async function writeThroughCreateBlockToArena(params: {
     }
 
     let createdRemote: ArenaBlock | null = null;
+    const channelLockKey = `${params.userId}:ch:${params.channel.arenaChannelId}`;
     if (
       params.block.sourceUrl &&
       (params.block.type === "Link" || params.block.type === "Media")
     ) {
-      createdRemote = await clientResult.client.blocks.create({
-        value: params.block.sourceUrl,
-        ...(params.block.title ? { title: params.block.title } : {}),
-        ...(params.block.descriptionMd
-          ? { description: params.block.descriptionMd }
-          : {}),
-        original_source_url: params.block.sourceUrl,
-        channels: [{ id: params.channel.arenaChannelId }],
-        silent: true,
-      });
+      createdRemote = await withArenaConnectionRetry(
+        () =>
+          clientResult.client.blocks.create({
+            value: params.block.sourceUrl!,
+            ...(params.block.title ? { title: params.block.title } : {}),
+            ...(params.block.descriptionMd
+              ? { description: params.block.descriptionMd }
+              : {}),
+            original_source_url: params.block.sourceUrl!,
+            channels: [{ id: params.channel.arenaChannelId! }],
+            silent: true,
+          }),
+        { lockKey: channelLockKey }
+      );
     } else {
       const textValue = (
         params.block.contentMd ||
@@ -3161,15 +3415,19 @@ export async function writeThroughCreateBlockToArena(params: {
           synced: false,
         };
       }
-      createdRemote = await clientResult.client.blocks.create({
-        value: textValue,
-        ...(params.block.title ? { title: params.block.title } : {}),
-        ...(params.block.descriptionMd
-          ? { description: params.block.descriptionMd }
-          : {}),
-        channels: [{ id: params.channel.arenaChannelId }],
-        silent: true,
-      });
+      createdRemote = await withArenaConnectionRetry(
+        () =>
+          clientResult.client.blocks.create({
+            value: textValue,
+            ...(params.block.title ? { title: params.block.title } : {}),
+            ...(params.block.descriptionMd
+              ? { description: params.block.descriptionMd }
+              : {}),
+            channels: [{ id: params.channel.arenaChannelId! }],
+            silent: true,
+          }),
+        { lockKey: channelLockKey }
+      );
     }
 
     const remoteConnId =

@@ -10,6 +10,7 @@ import {
   ExternalLink,
   RefreshCw,
 } from "lucide-react";
+import { ArenaFilterRail } from "@/components/ArenaFilterRail";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import {
@@ -356,7 +357,7 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <main className="arena-page-shell max-[520px]:pb-[86px]">
+      <main className="arena-page-shell">
         <div className="mb-5">
           <Link
             href={`/${encodeURIComponent(username)}`}
@@ -367,71 +368,60 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
           </Link>
         </div>
 
-        <header className="flex flex-col justify-between gap-4 border-b border-arena-border pb-6 md:flex-row md:items-end">
-          <div className="min-w-0 space-y-1.5">
-            <p className="arena-mono-axis text-xs text-arena-fg-muted">
-              @{targetArenaUsername || username}
-            </p>
-            <h1 className="text-2xl font-medium tracking-tight text-arena-fg md:text-3xl">
-              Following
-            </h1>
-            <p className="arena-wrap-anywhere text-xs text-arena-fg-muted">
-              Are.na users, channels, and groups followed by{" "}
-              <span className="arena-mono-axis text-arena-fg">
+        <header className="border-b border-arena-border pb-6">
+          <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
+            <div className="min-w-0 space-y-1.5">
+              <p className="arena-mono-axis text-xs text-arena-fg-muted">
                 @{targetArenaUsername || username}
-              </span>
-              . Mirror any followed channel locally in one click.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div
-              role="tablist"
-              aria-label="Filter following by type"
-              className="inline-flex items-center gap-1 rounded-[3px] border border-arena-border bg-arena-surface p-1"
-            >
-              {(
-                [
-                  { id: "all", label: "All" },
-                  { id: "User", label: "Users" },
-                  { id: "Channel", label: "Channels" },
-                  { id: "Group", label: "Groups" },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={filter === tab.id}
-                  onClick={() =>
-                    router.push(buildFollowingHref({ type: tab.id }), {
-                      scroll: false,
-                    })
-                  }
-                  className={cn(
-                    "cursor-pointer whitespace-nowrap rounded-[2px] px-2.5 py-1 text-xs font-medium transition-colors",
-                    filter === tab.id
-                      ? "border border-arena-border bg-arena-bg text-arena-fg"
-                      : "border border-transparent text-arena-fg-muted hover:text-arena-fg"
-                  )}
-                >
-                  {tab.label}
-                </button>
-              ))}
+              </p>
+              <h1 className="text-2xl font-medium tracking-tight text-arena-fg md:text-3xl">
+                Following
+              </h1>
+              <p className="arena-wrap-anywhere text-xs text-arena-fg-muted">
+                Are.na users, channels, and groups followed by{" "}
+                <span className="arena-mono-axis text-arena-fg">
+                  @{targetArenaUsername || username}
+                </span>
+                . Mirror any followed channel locally in one click.
+              </p>
             </div>
 
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => setReloadTick((t) => t + 1)}
-              className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
-            >
-              <RefreshCw
-                className={cn("h-3.5 w-3.5", loading && "animate-spin")}
-                aria-hidden="true"
-              />
-              <span>Refresh</span>
-            </button>
+            <div className="flex shrink-0 items-center gap-2.5">
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => setReloadTick((t) => t + 1)}
+                className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={cn(
+                    "h-3.5 w-3.5",
+                    loading && "animate-spin motion-reduce:animate-none"
+                  )}
+                  aria-hidden="true"
+                />
+                <span>Refresh</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-5 grid grid-cols-1 gap-5 min-[521px]:grid-cols-[minmax(140px,220px)]">
+            <ArenaFilterRail<FollowingFilter>
+              label="Type"
+              ariaLabel="Filter following by type"
+              value={filter}
+              onChange={(nextType) =>
+                router.push(buildFollowingHref({ type: nextType }), {
+                  scroll: false,
+                })
+              }
+              options={[
+                { id: "all", label: "All" },
+                { id: "User", label: "Users" },
+                { id: "Channel", label: "Channels" },
+                { id: "Group", label: "Groups" },
+              ]}
+            />
           </div>
         </header>
 

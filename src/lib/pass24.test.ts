@@ -364,17 +364,22 @@ describe("Pass 24: Pulled media external ownership & zero block-quota impact", (
 });
 
 describe("Pass 24: Apple Liquid Glass, adaptive GPU motion, modal accessibility & session splash gate", () => {
-  it("defines 4-theme Liquid Glass tokens, glass bar, scrim, well, and reduced-transparency fallbacks in globals.css", () => {
+  it("defines 4-theme Liquid Glass / Specular FX tokens, scrim, well, and reduced-transparency fallbacks in globals.css", () => {
     const css = readSource("src/app/globals.css");
     for (const token of [
       "--arena-glass-bg",
-      "--arena-glass-bar-bg",
+      "--spec-popover-bg",
+      "--spec-modal-bg",
+      "--spec-pill-bg",
+      "--spec-rim-top",
       "--arena-glass-well",
-      "--arena-glass-sheen",
       "--arena-scrim",
+      ".arena-spec-surface",
+      ".arena-spec-popover",
+      ".arena-spec-modal",
+      ".arena-spec-pill",
       ".arena-liquid-glass",
       ".arena-liquid-glass-subtle",
-      ".arena-liquid-glass-bar",
       ".arena-liquid-glass-well",
       ".arena-scrim",
       "@media (prefers-reduced-transparency: reduce)",
@@ -391,7 +396,7 @@ describe("Pass 24: Apple Liquid Glass, adaptive GPU motion, modal accessibility 
     }
   });
 
-  it("wraps motion root in LazyMotion + domAnimation and exports adaptive upward popover & sheet variants", () => {
+  it("wraps motion root in LazyMotion + domAnimation and exports stationary opacity popover & sheet variants", () => {
     const shell = readSource("src/components/MotionShell.tsx");
     assert.match(shell, /LazyMotion/);
     assert.match(shell, /domAnimation/);
@@ -401,8 +406,9 @@ describe("Pass 24: Apple Liquid Glass, adaptive GPU motion, modal accessibility 
     assert.ok(glassPopoverUpVariants.hidden);
     assert.ok(sheetBottomVariants.hidden);
 
-    const upHidden = glassPopoverUpVariants.hidden as { y?: number };
-    assert.ok(typeof upHidden.y === "number" && upHidden.y > 0);
+    const upHidden = glassPopoverUpVariants.hidden as { opacity?: number; y?: number };
+    assert.equal(upHidden.opacity, 0);
+    assert.equal(upHidden.y, undefined);
   });
 
   it("eliminates layout projection on small toggle thumbs and stacked double backdrop-filter on lightbox & splash", () => {
@@ -412,8 +418,8 @@ describe("Pass 24: Apple Liquid Glass, adaptive GPU motion, modal accessibility 
 
     assert.doesNotMatch(vaultOverlay, /<motion\.span[\s\S]{0,80}\blayout\b/);
     assert.doesNotMatch(appearanceSettings, /<motion\.span[\s\S]{0,80}\blayout\b/);
-    assert.match(vaultOverlay, /animate=\{\{\s*x:\s*showLandingSplash\s*\?\s*16\s*:\s*0\s*\}\}/);
-    assert.match(appearanceSettings, /animate=\{\{\s*x:\s*showLandingSplash\s*\?\s*16\s*:\s*0\s*\}\}/);
+    assert.match(vaultOverlay, /justify-end border-arena-fg bg-arena-fg/);
+    assert.match(appearanceSettings, /justify-end border-arena-fg bg-arena-fg/);
 
     assert.doesNotMatch(lightbox, /arena-liquid-glass-veil/);
     assert.match(lightbox, /arena-scrim fixed inset-0 z-\[70\]/);
@@ -438,7 +444,7 @@ describe("Pass 24: Apple Liquid Glass, adaptive GPU motion, modal accessibility 
     }
 
     const topBar = readSource("src/components/TopBar.tsx");
-    assert.match(topBar, /arena-liquid-glass-bar fixed inset-x-0 top-0 z-\[30\]/);
+    assert.match(topBar, /<header\s+className="fixed inset-x-0 top-0 z-\[30\][^"]*bg-arena-bg/);
     assert.match(topBar, /fixed inset-x-0 bottom-0 z-\[40\]/);
     assert.match(topBar, /glassPopoverUpVariants/);
 
@@ -451,7 +457,7 @@ describe("Pass 24: Apple Liquid Glass, adaptive GPU motion, modal accessibility 
     ]) {
       const content = readSource(modalFile);
       assert.match(content, /z-\[60\]/, `${modalFile} must use z-[60] modal layer`);
-      assert.match(content, /arena-liquid-glass/, `${modalFile} must use Liquid Glass surface`);
+      assert.match(content, /<LiquidGlassSurface\b/, `${modalFile} must use LiquidGlassSurface`);
     }
 
     assert.match(readSource("src/components/AddBlockModal.tsx"), /sheetBottomVariants/);

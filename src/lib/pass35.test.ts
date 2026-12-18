@@ -32,12 +32,12 @@ function extractCssBlock(css: string, selectorHeader: string): string {
 }
 
 describe("Pass 35: TopBar dropdowns, active route highlight, profile nav race, first-visit splash & infinite scroll", () => {
-  it("does not apply CSS paint containment on .arena-liquid-glass-bar so TopBar dropdowns render outside the 55px bar", () => {
+  it("uses pure matte desktop TopBar header and popover-safe .arena-spec-pill without paint containment so dropdowns render cleanly", () => {
     const css = readSource("src/app/globals.css");
-    const barBlock = extractCssBlock(css, ".arena-liquid-glass-bar {");
-    assert.match(barBlock, /isolation:\s*isolate;/);
-    assert.match(barBlock, /contain:\s*style;/);
-    assert.doesNotMatch(barBlock, /contain:\s*[^;]*paint/);
+    assert.doesNotMatch(css, /\.arena-liquid-glass-bar\s*\{/);
+    const pillBlock = extractCssBlock(css, ".arena-spec-pill {");
+    assert.match(pillBlock, /contain:\s*style;/);
+    assert.doesNotMatch(pillBlock, /contain:\s*[^;]*paint/);
   });
 
   it("derives TopBar Bridge, Offline, and Groups active highlighting strictly from usePathname()", () => {

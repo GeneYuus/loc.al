@@ -47,11 +47,12 @@ export function GuestAuthPromptModal({
           <LiquidGlassSurface
             ref={dialogRef}
             variant="modal"
+            specularSheen
             variants={glassModalVariants}
             initial="hidden"
             animate="visible"
             exit="exit"
-            className="arena-liquid-glass max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl p-6 text-arena-fg"
+            className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl p-6 text-arena-fg"
           >
             <div className="flex items-start justify-between gap-4">
               <div>

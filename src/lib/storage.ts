@@ -1,8 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
-import { promises as fs } from "node:fs";
+import { createReadStream, promises as fs } from "node:fs";
 import path from "node:path";
 import sharp from "sharp";
 import { isDemoModeEnabled, resolveEffectiveMediaRoot } from "@/lib/demo-mode";
+
+// Cap libvips thread pool to prevent CPU oversubscription under concurrent uploads/worker jobs
+sharp.concurrency(2);
 
 export type AllowedMimeType =
   | "image/png"
@@ -116,17 +119,31 @@ function isValidUtf8Text(buffer: Buffer): boolean {
     return false;
   }
 
+  // Cap inspection to the first 8 KB to avoid decoding huge binary buffers into strings
+  let sampleEnd = Math.min(buffer.length, 8192);
+  if (buffer.length > 8192) {
+    while (sampleEnd > 0 && (buffer[sampleEnd - 1] & 0xc0) === 0x80) {
+      sampleEnd -= 1;
+    }
+    if (sampleEnd > 0 && (buffer[sampleEnd - 1] & 0x80) !== 0) {
+      sampleEnd -= 1;
+    }
+  }
+  const sample = buffer.subarray(0, sampleEnd);
+  if (sample.length === 0) {
+    return false;
+  }
+
   // Reject NUL bytes (binary content)
-  for (let i = 0; i < buffer.length; i++) {
-    const byte = buffer[i];
-    if (byte === 0x00) {
+  for (let i = 0; i < sample.length; i++) {
+    if (sample[i] === 0x00) {
       return false;
     }
   }
 
   let decoded: string;
   try {
-    decoded = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+    decoded = new TextDecoder("utf-8", { fatal: true }).decode(sample);
   } catch {
     return false;
   }
@@ -554,20 +571,68 @@ export async function readMediaFile(relativePath: string): Promise<Buffer> {
 }
 
 /**
- * Verifies a stored file exists inside MEDIA_ROOT and computes its current SHA-256 hex digest.
- * Returns null if the file is missing or unreadable.
+ * Lightweight stat-only check verifying a stored media file exists inside
+ * MEDIA_ROOT and is a non-empty regular file (avoids full disk reads on unchanged sync ticks).
+ */
+export async function mediaFileExistsAndNonEmpty(
+  relativePath: string | null | undefined
+): Promise<boolean> {
+  if (!relativePath) return false;
+  try {
+    const absolutePath = resolveMediaPath(relativePath);
+    const stat = await fs.stat(absolutePath);
+    return stat.isFile() && stat.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Verifies a stored file exists inside MEDIA_ROOT and computes its current SHA-256 hex digest
+ * via constant-memory streaming (`createReadStream` -> `createHash("sha256")`).
+ * Returns null if the file is missing, empty, or unreadable.
  */
 export async function verifyMediaFileSha256(
   relativePath: string | null | undefined
 ): Promise<string | null> {
   if (!relativePath) return null;
+  let absolutePath: string;
   try {
-    const buffer = await readMediaFile(relativePath);
-    if (buffer.byteLength === 0) return null;
-    return createHash("sha256").update(buffer).digest("hex");
+    absolutePath = resolveMediaPath(relativePath);
+    const stat = await fs.stat(absolutePath);
+    if (!stat.isFile() || stat.size === 0) return null;
   } catch {
     return null;
   }
+
+  return new Promise<string | null>((resolve) => {
+    const hash = createHash("sha256");
+    const stream = createReadStream(absolutePath, { highWaterMark: 64 * 1024 });
+    let bytesRead = 0;
+    let settled = false;
+
+    const finish = (value: string | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+
+    stream.on("data", (chunk: string | Buffer) => {
+      bytesRead += typeof chunk === "string" ? Buffer.byteLength(chunk) : chunk.byteLength;
+      hash.update(chunk);
+    });
+    stream.on("error", () => {
+      stream.destroy();
+      finish(null);
+    });
+    stream.on("end", () => {
+      if (bytesRead === 0) {
+        finish(null);
+      } else {
+        finish(hash.digest("hex"));
+      }
+    });
+  });
 }
 
 function isLocalRelativeMediaKey(

@@ -53,20 +53,77 @@ const ROUTE_CACHE_PREFIXES: readonly string[] = [
 
 const TAB_ID = `tab-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`;
 
-let sharedBroadcastChannel: BroadcastChannel | null = null;
+type VaultMutationListener = (event: VaultMutationEvent) => void;
 
-function getBroadcastChannel(): BroadcastChannel | null {
-  if (typeof window === "undefined" || typeof BroadcastChannel === "undefined") {
-    return null;
-  }
-  if (!sharedBroadcastChannel) {
+const subscribers = new Set<VaultMutationListener>();
+let sharedBroadcastChannel: BroadcastChannel | null = null;
+let windowListenerAttached = false;
+
+function notifySubscribers(event: VaultMutationEvent): void {
+  for (const listener of Array.from(subscribers)) {
     try {
-      sharedBroadcastChannel = new BroadcastChannel(VAULT_BROADCAST_CHANNEL_NAME);
+      listener(event);
+    } catch {
+      // Isolate individual listener errors so sibling workspaces still update
+    }
+  }
+}
+
+function handleWindowVaultEvent(raw: Event): void {
+  const custom = raw as CustomEvent<VaultMutationEvent>;
+  if (custom.detail && typeof custom.detail.kind === "string") {
+    notifySubscribers(custom.detail);
+  }
+}
+
+function handleBroadcastMessage(msg: MessageEvent<VaultMutationEvent>): void {
+  const payload = msg.data;
+  if (!payload || typeof payload.kind !== "string") return;
+  if (payload.sourceTabId === TAB_ID) return;
+  applyVaultMutationCacheInvalidation(payload);
+  notifySubscribers(payload);
+}
+
+function attachSharedTransport(): void {
+  if (typeof window === "undefined") return;
+
+  if (!windowListenerAttached) {
+    window.addEventListener(VAULT_MUTATION_EVENT_NAME, handleWindowVaultEvent);
+    windowListenerAttached = true;
+  }
+
+  if (!sharedBroadcastChannel && typeof BroadcastChannel !== "undefined") {
+    try {
+      const bc = new BroadcastChannel(VAULT_BROADCAST_CHANNEL_NAME);
+      bc.addEventListener("message", handleBroadcastMessage);
+      sharedBroadcastChannel = bc;
     } catch {
       sharedBroadcastChannel = null;
     }
   }
-  return sharedBroadcastChannel;
+}
+
+function detachSharedTransportIfIdle(): void {
+  if (subscribers.size > 0) return;
+
+  if (typeof window !== "undefined" && windowListenerAttached) {
+    window.removeEventListener(
+      VAULT_MUTATION_EVENT_NAME,
+      handleWindowVaultEvent
+    );
+    windowListenerAttached = false;
+  }
+
+  if (sharedBroadcastChannel) {
+    const bc = sharedBroadcastChannel;
+    sharedBroadcastChannel = null;
+    bc.removeEventListener("message", handleBroadcastMessage);
+    try {
+      bc.close();
+    } catch {
+      // Ignore close errors
+    }
+  }
 }
 
 /**
@@ -153,12 +210,19 @@ export function emitVaultMutation(input: VaultMutationInput): VaultMutationEvent
       // Non-fatal in restricted environments
     }
 
-    const bc = getBroadcastChannel();
-    if (bc) {
+    if (sharedBroadcastChannel) {
       try {
-        bc.postMessage(event);
+        sharedBroadcastChannel.postMessage(event);
       } catch {
         // Non-fatal if channel closed
+      }
+    } else if (typeof BroadcastChannel !== "undefined") {
+      try {
+        const transient = new BroadcastChannel(VAULT_BROADCAST_CHANNEL_NAME);
+        transient.postMessage(event);
+        transient.close();
+      } catch {
+        // Non-fatal in restricted environments
       }
     }
   }
@@ -167,53 +231,27 @@ export function emitVaultMutation(input: VaultMutationInput): VaultMutationEvent
 }
 
 /**
- * Subscribes a listener to both same-tab and cross-tab vault mutation events.
- * Automatically applies local cache invalidation when an event arrives from
- * another browser tab before invoking `handler`.
+ * Subscribes a listener to both same-tab and cross-tab vault mutation events
+ * via a single ref-counted shared `BroadcastChannel`. Automatically applies
+ * local cache invalidation once per incoming cross-tab event before notifying
+ * all registered listeners, and closes the channel when the last subscriber
+ * unsubscribes.
  */
 export function subscribeVaultMutation(
-  handler: (event: VaultMutationEvent) => void
+  handler: VaultMutationListener
 ): () => void {
   if (typeof window === "undefined") {
     return () => undefined;
   }
 
-  const onWindowEvent = (raw: Event) => {
-    const custom = raw as CustomEvent<VaultMutationEvent>;
-    if (custom.detail && typeof custom.detail.kind === "string") {
-      handler(custom.detail);
-    }
-  };
+  subscribers.add(handler);
+  attachSharedTransport();
 
-  window.addEventListener(VAULT_MUTATION_EVENT_NAME, onWindowEvent);
-
-  let bc: BroadcastChannel | null = null;
-  const onBroadcastMessage = (msg: MessageEvent<VaultMutationEvent>) => {
-    const payload = msg.data;
-    if (!payload || typeof payload.kind !== "string") return;
-    if (payload.sourceTabId === TAB_ID) return;
-    applyVaultMutationCacheInvalidation(payload);
-    handler(payload);
-  };
-
-  if (typeof BroadcastChannel !== "undefined") {
-    try {
-      bc = new BroadcastChannel(VAULT_BROADCAST_CHANNEL_NAME);
-      bc.addEventListener("message", onBroadcastMessage);
-    } catch {
-      bc = null;
-    }
-  }
-
+  let active = true;
   return () => {
-    window.removeEventListener(VAULT_MUTATION_EVENT_NAME, onWindowEvent);
-    if (bc) {
-      bc.removeEventListener("message", onBroadcastMessage);
-      try {
-        bc.close();
-      } catch {
-        // Ignore close errors
-      }
-    }
+    if (!active) return;
+    active = false;
+    subscribers.delete(handler);
+    detachSharedTransportIfIdle();
   };
 }

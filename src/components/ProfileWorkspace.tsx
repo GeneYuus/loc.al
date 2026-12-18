@@ -84,6 +84,184 @@ const QUICK_THEME_MODES: readonly ArenaThemeMode[] = [
 
 export { computeIsViewingOwnProfile };
 
+interface ProfileEditModalProps {
+  username: string;
+  initialDisplayName: string;
+  authenticated: boolean;
+  onClose: () => void;
+  onSaved: (fullName: string) => void;
+}
+
+function ProfileEditModal({
+  username,
+  initialDisplayName,
+  authenticated,
+  onClose,
+  onSaved,
+}: ProfileEditModalProps) {
+  const { themePreference, setTheme } = useTheme();
+  const [displayNameDraft, setDisplayNameDraft] = useState(initialDisplayName);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [editProfileError, setEditProfileError] = useState<string | null>(null);
+  const displayNameInputRef = useRef<HTMLInputElement>(null);
+
+  const handleSaveProfile = useCallback(async () => {
+    const trimmed = displayNameDraft.trim();
+    if (!trimmed) {
+      setEditProfileError("Display name cannot be empty.");
+      return;
+    }
+    setSavingProfile(true);
+    setEditProfileError(null);
+    try {
+      const res = await fetch("/api/profile", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fullName: trimmed }),
+      });
+      const payload = await safeReadJson<{
+        owner?: { fullName?: string | null };
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        setEditProfileError(payload.error ?? "Unable to update profile.");
+        return;
+      }
+      onSaved(payload.owner?.fullName ?? trimmed);
+      onClose();
+    } catch {
+      setEditProfileError("Network error while updating profile.");
+    } finally {
+      setSavingProfile(false);
+    }
+  }, [displayNameDraft, onClose, onSaved]);
+
+  const handleSelectQuickTheme = useCallback(
+    (mode: ArenaThemeMode) => {
+      setTheme(mode);
+      if (authenticated) {
+        void fetch("/api/preferences", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ theme: mode }),
+        }).catch(() => undefined);
+      }
+    },
+    [authenticated, setTheme]
+  );
+
+  return (
+    <EditToggleModal
+      open
+      onClose={onClose}
+      title="Edit Profile"
+      subtitle={`@${username}`}
+      icon={<Pencil className="h-3.5 w-3.5" />}
+      layer="workspace"
+      size="md"
+      error={editProfileError}
+      initialFocusRef={displayNameInputRef}
+      sections={[
+        {
+          id: "display-name",
+          label: "Display Name",
+          content: (
+            <div className="space-y-1.5">
+              <label
+                htmlFor="profile-edit-display-name"
+                className="block text-xs font-medium text-arena-fg-secondary"
+              >
+                Name shown on channels &amp; blocks
+              </label>
+              <input
+                ref={displayNameInputRef}
+                id="profile-edit-display-name"
+                type="text"
+                value={displayNameDraft}
+                onChange={(e) => setDisplayNameDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleSaveProfile();
+                  }
+                }}
+                className="w-full min-h-[38px] max-[520px]:min-h-[44px] rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2 text-sm text-arena-fg focus:border-arena-focus focus:outline-none"
+              />
+            </div>
+          ),
+        },
+        {
+          id: "appearance",
+          label: "Appearance",
+          description: "Quickly switch between loc.al archival themes.",
+          content: (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {QUICK_THEME_MODES.map((mode) => {
+                  const active = themePreference === mode;
+                  const meta = ARENA_THEME_METADATA.find(
+                    (item) => item.id === mode
+                  );
+                  const swatchBg = String(COLORS[mode].background);
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => handleSelectQuickTheme(mode)}
+                      aria-pressed={active}
+                      className={cn(
+                        "flex min-h-[40px] max-[520px]:min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-[var(--arena-radius-1)] border px-2.5 py-2 text-xs font-medium transition-colors",
+                        active
+                          ? "border-arena-fg bg-arena-fg text-arena-bg"
+                          : "border-arena-border bg-arena-bg text-arena-fg-muted hover:border-arena-border-strong hover:text-arena-fg"
+                      )}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="h-2.5 w-2.5 shrink-0 rounded-full border border-current/30"
+                        style={{ backgroundColor: swatchBg }}
+                      />
+                      <span>{meta?.label ?? mode}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex justify-end">
+                <Link
+                  href="/settings#general"
+                  onClick={onClose}
+                  className="text-xs font-medium text-arena-fg-muted transition-colors hover:text-arena-fg hover:underline"
+                >
+                  All Settings →
+                </Link>
+              </div>
+            </div>
+          ),
+        },
+      ]}
+      footer={
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex min-h-[34px] max-[520px]:min-h-[44px] max-[520px]:flex-1 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={savingProfile}
+            onClick={() => void handleSaveProfile()}
+            className="inline-flex min-h-[34px] max-[520px]:min-h-[44px] max-[520px]:flex-1 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:opacity-60"
+          >
+            {savingProfile ? "Saving…" : "Save changes"}
+          </button>
+        </div>
+      }
+    />
+  );
+}
+
 export interface ProfileWorkspaceProps {
   username: string;
 }
@@ -93,7 +271,6 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const { openBlockModal } = useLightboxNav();
-  const { themePreference, setTheme } = useTheme();
   const { user: authUser, authenticated, promptSignIn, refreshAuth } =
     useAuth();
 
@@ -147,59 +324,15 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
   const [loadedKey, setLoadedKey] = useState<string | null>(
     initialProfile ? `${routeKey}|0` : null
   );
-  const [prevRouteKey, setPrevRouteKey] = useState(routeKey);
+  const [prevNavState, setPrevNavState] = useState({ routeKey, username });
   const [reloadTick, setReloadTick] = useState(0);
   const [dbUnavailable, setDbUnavailable] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [canInspectOnBridge, setCanInspectOnBridge] = useState(false);
   const [editProfileOpen, setEditProfileOpen] = useState(false);
-  const [displayNameDraft, setDisplayNameDraft] = useState("");
-  const [savingProfile, setSavingProfile] = useState(false);
-  const [editProfileError, setEditProfileError] = useState<string | null>(null);
-  const displayNameInputRef = useRef<HTMLInputElement>(null);
   const [mirroringChannelId, setMirroringChannelId] = useState<string | null>(null);
   const [mirrorActionNotice, setMirrorActionNotice] = useState<string | null>(null);
   const [mirrorActionError, setMirrorActionError] = useState<string | null>(null);
-
-  if (prevRouteKey !== routeKey) {
-    setPrevRouteKey(routeKey);
-    const nextCached = getCachedRoute<ProfileResponse>(routeKey, {
-      touch: false,
-    });
-    const nextProfile =
-      nextCached?.data && nextCached.data.user ? nextCached.data : null;
-    if (nextProfile) {
-      setData(nextProfile);
-      setLoadedKey(`${routeKey}|${reloadTick}`);
-      setError(null);
-      setDbUnavailable(false);
-      setCanInspectOnBridge(false);
-    }
-  }
-
-  // Reset per-user view state cleanly whenever username changes without remounting
-  const prevUsernameRef = useRef(username);
-  useEffect(() => {
-    if (prevUsernameRef.current !== username) {
-      prevUsernameRef.current = username;
-      const nextCached = getCachedRoute<ProfileResponse>(routeKey, {
-        touch: false,
-      });
-      const nextProfile =
-        nextCached?.data && nextCached.data.user ? nextCached.data : null;
-      setData(nextProfile);
-      setLoadedKey(nextProfile ? `${routeKey}|${reloadTick}` : null);
-      setError(null);
-      setDbUnavailable(false);
-      setCanInspectOnBridge(false);
-      setMirrorActionNotice(null);
-      setMirrorActionError(null);
-      setEditProfileOpen(false);
-    }
-  }, [username, routeKey, reloadTick]);
-
-  const requestKey = `${routeKey}|${reloadTick}`;
-  const loading = loadedKey !== requestKey;
 
   const reload = useCallback(() => {
     invalidateRouteCache(`/api/users/${encodeURIComponent(normalizedHandle || username)}`);
@@ -255,69 +388,58 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
     [authenticated, promptSignIn]
   );
 
-  const handleOpenEditProfile = useCallback(() => {
-    setDisplayNameDraft(data?.user.fullName || data?.user.username || "");
-    setEditProfileError(null);
+  const handleOpenEditProfile = () => {
     setEditProfileOpen(true);
-  }, [data?.user.fullName, data?.user.username]);
+  };
 
-  const handleSaveProfile = useCallback(async () => {
-    const trimmed = displayNameDraft.trim();
-    if (!trimmed) {
-      setEditProfileError("Display name cannot be empty.");
-      return;
-    }
-    setSavingProfile(true);
-    setEditProfileError(null);
-    try {
-      const res = await fetch("/api/profile", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fullName: trimmed }),
-      });
-      const payload = await safeReadJson<{
-        owner?: { fullName?: string | null };
-        error?: string;
-      }>(res);
-      if (!res.ok) {
-        setEditProfileError(payload.error ?? "Unable to update profile.");
-        return;
-      }
-      setData((prev) =>
-        prev
-          ? {
-              ...prev,
-              user: {
-                ...prev.user,
-                fullName: payload.owner?.fullName ?? trimmed,
-              },
-            }
-          : prev
-      );
-      invalidateRouteCache("/api/users");
-      invalidateRouteCache("/api/profile");
-      void refreshAuth();
-      setEditProfileOpen(false);
-    } catch {
-      setEditProfileError("Network error while updating profile.");
-    } finally {
-      setSavingProfile(false);
-    }
-  }, [displayNameDraft, refreshAuth]);
+  const handleProfileSaved = (fullName: string) => {
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            user: {
+              ...prev.user,
+              fullName,
+            },
+          }
+        : prev
+    );
+    invalidateRouteCache("/api/users");
+    invalidateRouteCache("/api/profile");
+    void refreshAuth();
+  };
 
-  const handleSelectQuickTheme = useCallback(
-    (mode: ArenaThemeMode) => {
-      setTheme(mode);
-      if (authenticated) {
-        void fetch("/api/preferences", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ theme: mode }),
-        }).catch(() => undefined);
-      }
+  const handleNavigateChannel = useCallback(
+    (href: string) => {
+      router.push(href);
     },
-    [authenticated, setTheme]
+    [router]
   );
+
+  if (prevNavState.routeKey !== routeKey || prevNavState.username !== username) {
+    const usernameChanged = prevNavState.username !== username;
+    setPrevNavState({ routeKey, username });
+    const nextCached = getCachedRoute<ProfileResponse>(routeKey, {
+      touch: false,
+    });
+    const nextProfile =
+      nextCached?.data && nextCached.data.user ? nextCached.data : null;
+    if (nextProfile || usernameChanged) {
+      setData(nextProfile);
+      setLoadedKey(nextProfile ? `${routeKey}|${reloadTick}` : null);
+      setError(null);
+      setDbUnavailable(false);
+      setCanInspectOnBridge(false);
+    }
+    if (usernameChanged) {
+      setMirrorActionNotice(null);
+      setMirrorActionError(null);
+      setEditProfileOpen(false);
+    }
+  }
+
+  const requestKey = `${routeKey}|${reloadTick}`;
+  const loading = loadedKey !== requestKey;
 
   useEffect(() => {
     const unsubCreated = subscribeBlockCreatedEvent(() => {
@@ -501,12 +623,11 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <main className="arena-page-shell max-[520px]:pb-[86px]">
+      <main className="arena-page-shell">
         {loading && !data ? (
           <div
             aria-busy="true"
             aria-label="Loading profile"
-            className="animate-pulse"
           >
             <section className="pb-6">
               <div className="space-y-3">
@@ -821,7 +942,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                   </div>
                 ) : (
                   <div className="flex flex-col gap-6">
-                    {visibleChannels.map((channel) => {
+                    {visibleChannels.map((channel, channelIdx) => {
                       const mirroring = mirroringChannelId === channel.id;
                       const channelHref = isRemoteArenaProfile
                         ? `/bridge?q=${encodeURIComponent(
@@ -904,7 +1025,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                                         <img
                                           src={thumbUrl}
                                           alt={preview.title || preview.type}
-                                          loading="lazy"
+                                          loading={channelIdx < 3 ? "eager" : "lazy"}
                                           decoding="async"
                                           referrerPolicy="no-referrer"
                                           className="max-h-full max-w-full object-contain"
@@ -988,6 +1109,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                           block={block}
                           priority={idx < 4}
                           onOpen={handleOpenAuthoredBlock}
+                          onNavigateChannel={handleNavigateChannel}
                           onConnectionsChanged={reload}
                         />
                       ))}
@@ -1026,6 +1148,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                           block={block}
                           priority={idx < 4}
                           onOpen={handleOpenCollectedBlock}
+                          onNavigateChannel={handleNavigateChannel}
                           onConnectionsChanged={reload}
                         />
                       ))}
@@ -1045,114 +1168,13 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
         )}
       </main>
 
-      {isViewingOwnProfile && data && (
-        <EditToggleModal
-          open={editProfileOpen}
+      {isViewingOwnProfile && data && editProfileOpen && (
+        <ProfileEditModal
+          username={data.user.username}
+          initialDisplayName={data.user.fullName || data.user.username || ""}
+          authenticated={authenticated}
           onClose={() => setEditProfileOpen(false)}
-          title="Edit Profile"
-          subtitle={`@${data.user.username}`}
-          icon={<Pencil className="h-3.5 w-3.5" />}
-          layer="workspace"
-          size="md"
-          error={editProfileError}
-          initialFocusRef={displayNameInputRef}
-          sections={[
-            {
-              id: "display-name",
-              label: "Display Name",
-              content: (
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="profile-edit-display-name"
-                    className="block text-xs font-medium text-arena-fg-secondary"
-                  >
-                    Name shown on channels &amp; blocks
-                  </label>
-                  <input
-                    ref={displayNameInputRef}
-                    id="profile-edit-display-name"
-                    type="text"
-                    value={displayNameDraft}
-                    onChange={(e) => setDisplayNameDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        void handleSaveProfile();
-                      }
-                    }}
-                    className="w-full min-h-[38px] max-[520px]:min-h-[44px] rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2 text-sm text-arena-fg focus:border-arena-focus focus:outline-none"
-                  />
-                </div>
-              ),
-            },
-            {
-              id: "appearance",
-              label: "Appearance",
-              description: "Quickly switch between loc.al archival themes.",
-              content: (
-                <div className="space-y-3">
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                    {QUICK_THEME_MODES.map((mode) => {
-                      const active = themePreference === mode;
-                      const meta = ARENA_THEME_METADATA.find(
-                        (item) => item.id === mode
-                      );
-                      const swatchBg = String(COLORS[mode].background);
-                      return (
-                        <button
-                          key={mode}
-                          type="button"
-                          onClick={() => handleSelectQuickTheme(mode)}
-                          aria-pressed={active}
-                          className={cn(
-                            "flex min-h-[40px] max-[520px]:min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-[var(--arena-radius-1)] border px-2.5 py-2 text-xs font-medium transition-colors",
-                            active
-                              ? "border-arena-fg bg-arena-fg text-arena-bg"
-                              : "border-arena-border bg-arena-bg text-arena-fg-muted hover:border-arena-border-strong hover:text-arena-fg"
-                          )}
-                        >
-                          <span
-                            aria-hidden="true"
-                            className="h-2.5 w-2.5 shrink-0 rounded-full border border-current/30"
-                            style={{ backgroundColor: swatchBg }}
-                          />
-                          <span>{meta?.label ?? mode}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="flex justify-end">
-                    <Link
-                      href="/settings#general"
-                      onClick={() => setEditProfileOpen(false)}
-                      className="text-xs font-medium text-arena-fg-muted transition-colors hover:text-arena-fg hover:underline"
-                    >
-                      All Settings →
-                    </Link>
-                  </div>
-                </div>
-              ),
-            },
-          ]}
-          footer={
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setEditProfileOpen(false)}
-                className="inline-flex min-h-[34px] max-[520px]:min-h-[44px] max-[520px]:flex-1 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={savingProfile}
-                onClick={() => void handleSaveProfile()}
-                className="inline-flex min-h-[34px] max-[520px]:min-h-[44px] max-[520px]:flex-1 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:opacity-60"
-              >
-                {savingProfile ? "Saving…" : "Save changes"}
-              </button>
-            </div>
-          }
+          onSaved={handleProfileSaved}
         />
       )}
     </div>

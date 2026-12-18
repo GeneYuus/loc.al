@@ -1,11 +1,15 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { Check, Plus, Search, X } from "lucide-react";
+import { AnimatePresence } from "motion/react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
+import { useClampedPopoverPosition } from "@/hooks/use-clamped-popover-position";
 import { useKeyboardListNavigation } from "@/hooks/use-keyboard-list-navigation";
+import { glassPopoverVariants } from "@/lib/motion";
 import { emitArenaSyncToast } from "@/lib/sync-toast";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
@@ -31,12 +35,17 @@ const VISIBILITY_TEXT: Record<ChannelVisibility, string> = {
   private: "text-arena-private-fg",
 };
 
+const ESTIMATED_POPOVER_SIZE = { width: 288, height: 348 };
+
 export interface BridgeConnectPopoverProps {
   arenaBlockId: number;
   blockTitle?: string | null;
   open: boolean;
   onClose: () => void;
   onJobQueued?: (job: BridgeJobStatus) => void;
+  /** Anchor element ref for viewport-clamped document.body portal & card-scoped outside-click. */
+  triggerRef?: RefObject<HTMLElement | null>;
+  align?: "start" | "end";
 }
 
 export function BridgeConnectPopover({
@@ -45,6 +54,8 @@ export function BridgeConnectPopover({
   open,
   onClose,
   onJobQueued,
+  triggerRef,
+  align = "start",
 }: BridgeConnectPopoverProps) {
   const { authenticated, promptSignIn } = useAuth();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -58,6 +69,19 @@ export function BridgeConnectPopover({
   const [creatingChannel, setCreatingChannel] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [vaultRevision, setVaultRevision] = useState(0);
+
+  const usePortal = triggerRef !== undefined && typeof document !== "undefined";
+
+  const clampedPos = useClampedPopoverPosition({
+    open,
+    enabled: usePortal,
+    triggerRef,
+    popoverRef: containerRef,
+    estimatedSize: ESTIMATED_POPOVER_SIZE,
+    align,
+    gap: 6,
+    padding: 12,
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -115,21 +139,16 @@ export function BridgeConnectPopover({
 
   useEffect(() => {
     if (!open) return;
-    const handleClickOutside = (event: MouseEvent) => {
-      const target = event.target as Element | null;
-      if (target?.closest?.("[data-connect-trigger]")) {
-        return;
-      }
-      if (
-        containerRef.current &&
-        !containerRef.current.contains(event.target as Node)
-      ) {
-        onClose();
-      }
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (containerRef.current?.contains(target)) return;
+      if (triggerRef?.current?.contains(target)) return;
+      onClose();
     };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, [open, onClose]);
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => document.removeEventListener("pointerdown", handlePointerDown);
+  }, [open, onClose, triggerRef]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -252,148 +271,178 @@ export function BridgeConnectPopover({
     }
   };
 
-  if (!open) return null;
-
   const trimmedQuery = query.trim();
   const hasExactMatch = channels.some(
     (c) => c.title.toLowerCase() === trimmedQuery.toLowerCase()
   );
 
-  return (
-    <LiquidGlassSurface
-      ref={containerRef}
-      variant="popover"
-      role="dialog"
-      aria-label={`Connect remote block ${blockTitle ?? arenaBlockId} to local channels`}
-      onClick={(e) => e.stopPropagation()}
-      className="arena-liquid-glass-subtle w-76 overflow-hidden rounded-xl text-arena-fg"
-    >
-      <div className="flex items-center justify-between border-b border-arena-border px-3 py-2">
-        <span className="truncate text-xs font-medium text-arena-fg">
-          Connect to local board
-        </span>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close connect popover"
-          className="cursor-pointer rounded-[2px] p-0.5 text-arena-fg-muted hover:text-arena-fg"
+  const rendered = (
+    <AnimatePresence>
+      {open && (
+        <LiquidGlassSurface
+          key="bridge-connect-popover"
+          ref={containerRef}
+          variant="popover"
+          role="dialog"
+          aria-label={`Connect remote block ${blockTitle ?? arenaBlockId} to local channels`}
+          variants={glassPopoverVariants}
+          initial="hidden"
+          animate="visible"
+          exit="exit"
+          onClick={(e) => e.stopPropagation()}
+          style={
+            usePortal
+              ? {
+                  top: clampedPos ? clampedPos.top : -9999,
+                  left: clampedPos ? clampedPos.left : -9999,
+                  maxWidth: clampedPos ? clampedPos.maxWidth : undefined,
+                  visibility: clampedPos ? "visible" : "hidden",
+                }
+              : undefined
+          }
+          className={cn(
+            usePortal ? "fixed z-[55]" : "z-50",
+            "w-72 max-w-full box-border overflow-hidden rounded-xl text-left text-arena-fg"
+          )}
         >
-          <X className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
-      </div>
-
-      <div className="border-b border-arena-border p-2">
-        <div className="relative">
-          <Search
-            className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-arena-fg-muted"
-            aria-hidden="true"
-          />
-          <input
-            ref={inputRef}
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder="Filter or create local channel..."
-            className="w-full rounded-[3px] border border-arena-border bg-arena-surface py-1.5 pr-2.5 pl-8 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:bg-arena-bg focus:outline-none"
-          />
-        </div>
-      </div>
-
-      <div className="max-h-56 overflow-y-auto py-1">
-        {!loadedForOpen ? (
-          <div className="px-3 py-4 text-center text-xs text-arena-fg-muted">
-            Loading local channels...
+          <div className="flex items-center justify-between border-b border-arena-border px-3 py-2">
+            <span className="truncate text-xs font-medium text-arena-fg">
+              Connect to local board
+            </span>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close connect popover"
+              className="cursor-pointer rounded-[2px] p-0.5 text-arena-fg-muted hover:text-arena-fg"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
           </div>
-        ) : filtered.length === 0 ? (
-          <div className="px-3 py-4 text-center text-xs text-arena-fg-muted">
-            {trimmedQuery
-              ? "No matching local channels."
-              : "No local channels yet. Type a name above to create one."}
+
+          <div className="border-b border-arena-border p-2">
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-arena-fg-muted"
+                aria-hidden="true"
+              />
+              <input
+                ref={inputRef}
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder="Filter or create local channel..."
+                className="w-full rounded-[3px] border border-arena-border bg-arena-surface py-1.5 pr-2.5 pl-8 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:bg-arena-bg focus:outline-none"
+              />
+            </div>
           </div>
-        ) : (
-          filtered.map((channel, index) => {
-            const isSelected = selectedIds.has(channel.id);
-            return (
-              <button
-                key={channel.id}
-                type="button"
-                onMouseEnter={() => setActiveIndex(index)}
-                onClick={() => toggleSelect(channel.id)}
-                className={cn(
-                  "flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors",
-                  index === activeIndex
-                    ? "bg-arena-surface-hover"
-                    : "hover:bg-arena-surface"
-                )}
-              >
-                <div className="flex min-w-0 items-center gap-2">
-                  <span className={VISIBILITY_TEXT[channel.visibility]}>
-                    <ArenaIcon
-                      name={VISIBILITY_ICON[channel.visibility]}
-                      size={12}
-                    />
-                  </span>
-                  <span
+
+          <div className="max-h-56 overflow-y-auto py-1">
+            {!loadedForOpen ? (
+              <div className="px-3 py-4 text-center text-xs text-arena-fg-muted">
+                Loading local channels...
+              </div>
+            ) : filtered.length === 0 ? (
+              <div className="px-3 py-4 text-center text-xs text-arena-fg-muted">
+                {trimmedQuery
+                  ? "No matching local channels."
+                  : "No local channels yet. Type a name above to create one."}
+              </div>
+            ) : (
+              filtered.map((channel, index) => {
+                const isSelected = selectedIds.has(channel.id);
+                return (
+                  <button
+                    key={channel.id}
+                    type="button"
+                    onMouseEnter={() => setActiveIndex(index)}
+                    onClick={() => toggleSelect(channel.id)}
                     className={cn(
-                      "truncate font-medium",
-                      VISIBILITY_TEXT[channel.visibility]
+                      "flex w-full cursor-pointer items-center justify-between gap-2.5 px-3 py-2 text-left text-xs transition-colors",
+                      index === activeIndex
+                        ? "bg-arena-surface"
+                        : "bg-transparent hover:bg-arena-surface/70"
                     )}
                   >
-                    {channel.title}
-                  </span>
-                </div>
-                <span
-                  className={cn(
-                    "flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border",
-                    isSelected
-                      ? "border-arena-fg bg-arena-fg text-arena-bg"
-                      : "border-arena-border"
-                  )}
-                >
-                  {isSelected && <Check className="h-3 w-3" aria-hidden="true" />}
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[2px] border transition-colors",
+                          isSelected
+                            ? "border-arena-fg bg-arena-fg text-arena-bg"
+                            : "border-arena-border-strong bg-transparent text-transparent"
+                        )}
+                      >
+                        <Check className="h-2.5 w-2.5" aria-hidden="true" />
+                      </span>
+                      <span className={VISIBILITY_TEXT[channel.visibility]}>
+                        <ArenaIcon
+                          name={VISIBILITY_ICON[channel.visibility]}
+                          size={12}
+                        />
+                      </span>
+                      <span
+                        className={cn(
+                          "truncate font-medium",
+                          VISIBILITY_TEXT[channel.visibility]
+                        )}
+                      >
+                        {channel.title}
+                      </span>
+                    </span>
+                    <span className="arena-mono-axis shrink-0 text-[11px] text-arena-fg-subtle">
+                      {channel.blockCount}
+                    </span>
+                  </button>
+                );
+              })
+            )}
+
+            {trimmedQuery && !hasExactMatch && (
+              <button
+                type="button"
+                disabled={creatingChannel}
+                onClick={() => void handleQuickCreateChannel()}
+                className="flex w-full cursor-pointer items-center gap-2 border-t border-arena-border px-3 py-2 text-left text-xs font-medium text-arena-fg hover:bg-arena-surface disabled:opacity-50"
+              >
+                <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">
+                  {creatingChannel
+                    ? "Creating channel..."
+                    : `New channel “${trimmedQuery}”`}
                 </span>
               </button>
-            );
-          })
-        )}
+            )}
+          </div>
 
-        {trimmedQuery && !hasExactMatch && (
-          <button
-            type="button"
-            disabled={creatingChannel}
-            onClick={() => void handleQuickCreateChannel()}
-            className="flex w-full cursor-pointer items-center gap-2 border-t border-arena-border px-3 py-2 text-left text-xs font-medium text-arena-fg hover:bg-arena-surface disabled:opacity-50"
-          >
-            <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="truncate">
-              {creatingChannel
-                ? "Creating channel..."
-                : `New channel “${trimmedQuery}”`}
+          {error && (
+            <div className="border-t border-arena-border px-3 py-2 text-[11px] text-arena-private-fg">
+              {error}
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-2 border-t border-arena-border px-3 py-2">
+            <span className="arena-mono-axis text-[11px] text-arena-fg-muted">
+              {selectedIds.size} selected
             </span>
-          </button>
-        )}
-      </div>
-
-      {error && (
-        <div className="border-t border-arena-border px-3 py-2 text-[11px] text-arena-private-fg">
-          {error}
-        </div>
+            <button
+              type="button"
+              disabled={selectedIds.size === 0 || submitting}
+              onClick={() => void handleConfirmConnect()}
+              className="cursor-pointer rounded-[3px] border border-arena-fg bg-arena-fg px-3 py-1 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {submitting ? "Queuing..." : "Mirror & Connect"}
+            </button>
+          </div>
+        </LiquidGlassSurface>
       )}
-
-      <div className="flex items-center justify-between gap-2 border-t border-arena-border px-3 py-2">
-        <span className="arena-mono-axis text-[11px] text-arena-fg-muted">
-          {selectedIds.size} selected
-        </span>
-        <button
-          type="button"
-          disabled={selectedIds.size === 0 || submitting}
-          onClick={() => void handleConfirmConnect()}
-          className="cursor-pointer rounded-[3px] border border-arena-fg bg-arena-fg px-3 py-1 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          {submitting ? "Queuing..." : "Mirror & Connect"}
-        </button>
-      </div>
-    </LiquidGlassSurface>
+    </AnimatePresence>
   );
+
+  if (usePortal) {
+    return createPortal(rendered, document.body);
+  }
+
+  return rendered;
 }

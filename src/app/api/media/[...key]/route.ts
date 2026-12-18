@@ -1,18 +1,25 @@
 import { createReadStream, promises as fs } from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
-import { eq, inArray, or } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { blocks, channels, connections } from "@/db/schema";
-import { getOptionalSession } from "@/lib/auth";
+import { blocks, channels, connections, users } from "@/db/schema";
+import {
+  getOptionalSession,
+  LEGACY_SESSION_COOKIE_NAME,
+  SESSION_COOKIE_NAME,
+} from "@/lib/auth";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { ensureDemoStoreLoaded } from "@/lib/demo-store";
 import {
   buildMediaResponseHeaders,
   evaluateMediaAccessPolicy,
   getCachedMediaAuth,
+  getCachedMediaSessionUserId,
+  hashMediaSessionToken,
   setCachedMediaAuth,
+  setCachedMediaSessionUserId,
   type MediaReferenceRecord,
 } from "@/lib/media-access";
 import { resolveMediaPath } from "@/lib/storage";
@@ -69,6 +76,57 @@ function buildEtag(filename: string, size: number, mtimeMs: number): string {
   return `"${size.toString(16)}-${Math.floor(mtimeMs).toString(16)}"`;
 }
 
+async function resolveMediaViewerId(
+  request: NextRequest
+): Promise<string | null> {
+  const rawToken =
+    request.cookies.get(SESSION_COOKIE_NAME)?.value ??
+    request.cookies.get(LEGACY_SESSION_COOKIE_NAME)?.value ??
+    "";
+  if (!rawToken) {
+    return null;
+  }
+
+  const tokenHash = hashMediaSessionToken(rawToken);
+  const cached = getCachedMediaSessionUserId(tokenHash);
+  if (cached.hit) {
+    return cached.userId;
+  }
+
+  const session = await getOptionalSession(request);
+  const userId = session?.user.id ?? null;
+  setCachedMediaSessionUserId(tokenHash, userId);
+  return userId;
+}
+
+function attachAbortDestroy(
+  request: NextRequest,
+  nodeStream: ReturnType<typeof createReadStream>
+): void {
+  const signal = request.signal;
+  if (!signal) return;
+  if (signal.aborted) {
+    if (!nodeStream.destroyed) {
+      nodeStream.destroy();
+    }
+    return;
+  }
+
+  const onAbort = () => {
+    if (!nodeStream.destroyed) {
+      nodeStream.destroy();
+    }
+  };
+  const cleanup = () => {
+    signal.removeEventListener("abort", onAbort);
+  };
+
+  signal.addEventListener("abort", onAbort, { once: true });
+  nodeStream.once("close", cleanup);
+  nodeStream.once("end", cleanup);
+  nodeStream.once("error", cleanup);
+}
+
 async function resolveProductionMediaAccess(
   request: NextRequest,
   relativeKey: string
@@ -79,8 +137,7 @@ async function resolveProductionMediaAccess(
     if (cached.isPublic) {
       return { allowed: true, isPrivateOnly: false };
     }
-    const session = await getOptionalSession(request);
-    const viewerId = session?.user.id ?? null;
+    const viewerId = await resolveMediaViewerId(request);
     return {
       allowed: viewerId !== null && cached.ownerIds.includes(viewerId),
       isPrivateOnly: true,
@@ -89,27 +146,63 @@ async function resolveProductionMediaAccess(
 
   const keyCandidates = [normalizedKey, `/${normalizedKey}`];
 
-  const rows = await db
-    .select({
-      blockAuthorId: blocks.authorId,
-      channelVisibility: channels.visibility,
-      channelOwnerId: channels.ownerId,
-    })
-    .from(blocks)
-    .leftJoin(connections, eq(connections.blockId, blocks.id))
-    .leftJoin(channels, eq(channels.id, connections.channelId))
-    .where(
-      or(
-        inArray(blocks.localFilePath, keyCandidates),
-        inArray(blocks.thumbFilePath, keyCandidates)
-      )
-    );
+  // Split local_file_path and thumb_file_path into two parallel indexed lookups
+  // instead of a multi-column OR scan so PostgreSQL hits both btree indexes directly.
+  const [localRows, thumbRows] = await Promise.all([
+    db
+      .select({
+        blockAuthorId: blocks.authorId,
+        channelVisibility: channels.visibility,
+        channelOwnerId: channels.ownerId,
+      })
+      .from(blocks)
+      .leftJoin(connections, eq(connections.blockId, blocks.id))
+      .leftJoin(channels, eq(channels.id, connections.channelId))
+      .where(inArray(blocks.localFilePath, keyCandidates)),
+    db
+      .select({
+        blockAuthorId: blocks.authorId,
+        channelVisibility: channels.visibility,
+        channelOwnerId: channels.ownerId,
+      })
+      .from(blocks)
+      .leftJoin(connections, eq(connections.blockId, blocks.id))
+      .leftJoin(channels, eq(channels.id, connections.channelId))
+      .where(inArray(blocks.thumbFilePath, keyCandidates)),
+  ]);
 
-  const references: MediaReferenceRecord[] = rows.map((row) => ({
-    blockAuthorId: row.blockAuthorId,
-    channelVisibility: row.channelVisibility ?? null,
-    channelOwnerId: row.channelOwnerId ?? null,
-  }));
+  const seenRefs = new Set<string>();
+  const references: MediaReferenceRecord[] = [];
+  for (const row of [...localRows, ...thumbRows]) {
+    const dedupeKey = `${row.blockAuthorId}:${row.channelVisibility ?? "none"}:${row.channelOwnerId ?? "none"}`;
+    if (seenRefs.has(dedupeKey)) continue;
+    seenRefs.add(dedupeKey);
+    references.push({
+      blockAuthorId: row.blockAuthorId,
+      channelVisibility: row.channelVisibility ?? null,
+      channelOwnerId: row.channelOwnerId ?? null,
+    });
+  }
+
+  if (references.length === 0) {
+    const [avatarMatch] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(inArray(users.avatarPath, keyCandidates))
+      .limit(1);
+
+    const isUserAvatar = Boolean(avatarMatch);
+    const decision = evaluateMediaAccessPolicy(references, null, {
+      isUserAvatar,
+    });
+    if (isUserAvatar && decision.allowed) {
+      setCachedMediaAuth(normalizedKey, {
+        isPublic: true,
+        ownerIds: [],
+      });
+    }
+    return decision;
+  }
 
   const ownerIds = new Set<string>();
   for (const ref of references) {
@@ -119,7 +212,7 @@ async function resolveProductionMediaAccess(
     }
   }
 
-  // Fast path: if open/closed or unlinked, cache public authorization and skip session lookup
+  // Fast path: if open/closed or unlinked block, cache public authorization and skip session lookup
   const guestDecision = evaluateMediaAccessPolicy(references, null);
   setCachedMediaAuth(normalizedKey, {
     isPublic: guestDecision.allowed,
@@ -130,8 +223,8 @@ async function resolveProductionMediaAccess(
     return guestDecision;
   }
 
-  const session = await getOptionalSession(request);
-  return evaluateMediaAccessPolicy(references, session?.user.id ?? null);
+  const viewerId = await resolveMediaViewerId(request);
+  return evaluateMediaAccessPolicy(references, viewerId);
 }
 
 export async function GET(
@@ -294,6 +387,7 @@ export async function GET(
     end = Math.min(end, stat.size - 1);
     const chunkSize = end - start + 1;
     const nodeStream = createReadStream(absolutePath, { start, end });
+    attachAbortDestroy(request, nodeStream);
     const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
 
     return new NextResponse(webStream, {
@@ -307,6 +401,7 @@ export async function GET(
   }
 
   const nodeStream = createReadStream(absolutePath);
+  attachAbortDestroy(request, nodeStream);
   const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
 
   return new NextResponse(webStream, {

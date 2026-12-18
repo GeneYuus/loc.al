@@ -71,7 +71,7 @@ export function AddBlockCard({
     let authRequired = false;
 
     try {
-      await runBoundedQueue(
+      const results = await runBoundedQueue(
         fileArray,
         DEFAULT_UPLOAD_CONCURRENCY,
         async (file) => {
@@ -117,6 +117,15 @@ export function AddBlockCard({
           }
         }
       );
+
+      for (const entry of results) {
+        if (!entry.ok && !firstError) {
+          firstError =
+            entry.error instanceof Error
+              ? entry.error.message
+              : "Unexpected error uploading file.";
+        }
+      }
 
       if (authRequired) {
         promptSignIn("upload files to this channel");
@@ -238,7 +247,7 @@ export function AddBlockCard({
         }}
         onDrop={handleTileDrop}
         className={cn(
-          "arena-block-cell flex flex-col justify-between bg-arena-surface p-4 transition-colors",
+          "arena-block-cell flex flex-col justify-between rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-4 transition-colors",
           isDragOver && "border-arena-fg bg-arena-bg ring-1 ring-arena-fg"
         )}
       >
@@ -368,7 +377,9 @@ export function AddBlockCard({
         )}
       </div>
 
-      <p className="mt-2 text-xs text-arena-fg-muted">Add block</p>
+      <p className="mt-[10px] px-1 text-center text-xs text-arena-fg-muted">
+        Add block
+      </p>
     </div>
   );
 }

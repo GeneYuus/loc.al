@@ -309,10 +309,12 @@ export function AutoPruneQuotaSection({
             >
               <div
                 className={cn(
-                  "h-full transition-all duration-300",
+                  "h-full w-full origin-left transition-transform duration-150 ease-out",
                   quotaPct >= 90 ? "bg-arena-private-fg" : "bg-arena-fg"
                 )}
-                style={{ width: `${quotaPct}%` }}
+                style={{
+                  transform: `scaleX(${Math.max(0, Math.min(1, quotaPct / 100))})`,
+                }}
               />
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-arena-fg-muted">
@@ -558,11 +560,12 @@ export function AutoPruneQuotaSection({
             <LiquidGlassSurface
               ref={dryRunDialogRef}
               variant="modal"
+              specularSheen
               variants={glassModalVariants}
               initial="hidden"
               animate="visible"
               exit="exit"
-              className="arena-liquid-glass max-h-[85dvh] w-full max-w-xl overflow-y-auto rounded-2xl text-arena-fg"
+              className="max-h-[85dvh] w-full max-w-xl overflow-y-auto rounded-2xl text-arena-fg"
             >
               <div className="flex items-center justify-between border-b border-arena-border px-5 py-3.5">
                 <h2 className="text-sm font-medium text-arena-fg">
