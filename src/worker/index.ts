@@ -26,9 +26,11 @@ import {
   type AutoPruneAccountJobData,
   type BridgeBlockJobData,
   type PushToArenaJobData,
+  type ReclaimMediaJobData,
   type SyncChannelJobData,
   type SyncUserJobData,
 } from "@/lib/queue";
+import { reclaimMediaPathsWithDbRecheck } from "@/lib/media-reclaim";
 import { runAutoPruneForUser } from "@/lib/quota-pruner";
 import {
   findActiveSyncRunForUser,
@@ -356,6 +358,28 @@ async function processArenaBridgeJob(job: Job) {
 
     case "discovery-miniflux-sync": {
       return syncAllEnabledMinifluxUsers();
+    }
+
+    case "reclaim-media": {
+      const data = job.data as ReclaimMediaJobData;
+      const paths = Array.isArray(data.candidatePaths)
+        ? data.candidatePaths
+        : [];
+      return reclaimMediaPathsWithDbRecheck(paths, {
+        onChunkProgress: async (info) => {
+          const percent =
+            info.totalPaths > 0
+              ? Math.min(99, Math.round((info.processedPaths / info.totalPaths) * 100))
+              : 100;
+          await job.updateProgress({
+            phase: "reclaiming-media",
+            processed: info.processedPaths,
+            total: info.totalPaths,
+            percent,
+            message: `Reclaimed ${info.removedFiles} orphaned media files (${info.processedPaths}/${info.totalPaths} checked)…`,
+          });
+        },
+      });
     }
 
     default:

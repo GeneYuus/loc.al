@@ -26,6 +26,7 @@ import {
   updateDemoChannel,
 } from "@/lib/demo-store";
 import { invalidateMediaAuthCache } from "@/lib/media-access";
+import { chunkItems } from "@/lib/media-reclaim";
 import { scheduleDebouncedUserPush } from "@/lib/queue";
 import { BLOCK_SUMMARY_COLUMNS } from "@/lib/serializers";
 import { writeThroughUpdateChannelToArena } from "@/lib/sync-engine";
@@ -173,30 +174,38 @@ export async function GET(
       )
     );
 
-    const [connCountRows, commentCountRows, linkedRows, linkedCountRows] =
+    const blockIdChunks = chunkItems(blockIds, 1000);
+    const linkedChannelIdChunks = chunkItems(linkedChannelIds, 1000);
+
+    const [connCountChunks, commentCountChunks, linkedChunks, linkedCountChunks] =
       await Promise.all([
-        blockIds.length > 0
-          ? db
+        Promise.all(
+          blockIdChunks.map((chunk) =>
+            db
               .select({
                 blockId: connections.blockId,
                 count: sql<number>`count(*)::int`,
               })
               .from(connections)
-              .where(inArray(connections.blockId, blockIds))
+              .where(inArray(connections.blockId, chunk))
               .groupBy(connections.blockId)
-          : Promise.resolve([]),
-        blockIds.length > 0
-          ? db
+          )
+        ),
+        Promise.all(
+          blockIdChunks.map((chunk) =>
+            db
               .select({
                 blockId: comments.blockId,
                 count: sql<number>`count(*)::int`,
               })
               .from(comments)
-              .where(inArray(comments.blockId, blockIds))
+              .where(inArray(comments.blockId, chunk))
               .groupBy(comments.blockId)
-          : Promise.resolve([]),
-        linkedChannelIds.length > 0
-          ? db
+          )
+        ),
+        Promise.all(
+          linkedChannelIdChunks.map((chunk) =>
+            db
               .select({
                 id: channels.id,
                 slug: channels.slug,
@@ -208,22 +217,30 @@ export async function GET(
               .innerJoin(users, eq(channels.ownerId, users.id))
               .where(
                 and(
-                  inArray(channels.id, linkedChannelIds),
+                  inArray(channels.id, chunk),
                   visibleChannelSql(viewerId)
                 )
               )
-          : Promise.resolve([]),
-        linkedChannelIds.length > 0
-          ? db
+          )
+        ),
+        Promise.all(
+          linkedChannelIdChunks.map((chunk) =>
+            db
               .select({
                 channelId: connections.channelId,
                 count: sql<number>`count(*)::int`,
               })
               .from(connections)
-              .where(inArray(connections.channelId, linkedChannelIds))
+              .where(inArray(connections.channelId, chunk))
               .groupBy(connections.channelId)
-          : Promise.resolve([]),
+          )
+        ),
       ]);
+
+    const connCountRows = connCountChunks.flat();
+    const commentCountRows = commentCountChunks.flat();
+    const linkedRows = linkedChunks.flat();
+    const linkedCountRows = linkedCountChunks.flat();
 
     const connCountMap = new Map<string, number>();
     for (const r of connCountRows) {

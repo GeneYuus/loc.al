@@ -49,6 +49,10 @@ import type {
   NotificationsResponse,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import {
+  emitVaultMutation,
+  subscribeVaultMutation,
+} from "@/lib/vault-events";
 
 const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
   open: "Open",
@@ -140,6 +144,7 @@ export function TopBar({
   const [previewChannels, setPreviewChannels] = useState<ChannelSummary[]>([]);
   const [previewBlocks, setPreviewBlocks] = useState<BlockSummary[]>([]);
   const [previewLoadedQuery, setPreviewLoadedQuery] = useState("");
+  const [searchVaultRevision, setSearchVaultRevision] = useState(0);
   const searchBoxRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -198,6 +203,14 @@ export function TopBar({
     };
   }, [authenticated, arenaConnection?.connected, unreadCacheUserKey]);
 
+  // Immediately invalidate quick search preview whenever the local vault mutates
+  useEffect(() => {
+    return subscribeVaultMutation(() => {
+      setPreviewLoadedQuery("");
+      setSearchVaultRevision((n) => n + 1);
+    });
+  }, []);
+
   // Debounced instant search preview
   useEffect(() => {
     if (!searchFocused || !trimmedQuery) return;
@@ -234,7 +247,7 @@ export function TopBar({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [searchFocused, trimmedQuery]);
+  }, [searchFocused, trimmedQuery, searchVaultRevision]);
 
   const anyMenuOpen =
     searchFocused ||
@@ -1232,12 +1245,8 @@ export function TopBar({
           open={arenaModalOpen}
           onClose={() => setArenaModalOpen(false)}
           onSynced={() => {
-            invalidateRouteCache("/api/channels");
-            invalidateRouteCache("/api/feed");
             invalidateRouteCache("/api/arena/feed");
-            invalidateRouteCache("/api/sync");
-            invalidateRouteCache("/api/blocks");
-            invalidateRouteCache("/api/users");
+            emitVaultMutation({ kind: "sync-completed" });
             router.refresh();
           }}
         />

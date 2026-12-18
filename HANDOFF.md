@@ -920,6 +920,40 @@
 - **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
 - **Unresolved Items**: None.
 
+---
+
+## 29. Pass 44 Update — 10k+ Mirrored Channel Deletion, Are.na Deadlock Retry & Instant Cross-Modal Indexing
+
+### Commit Message
+`fix(sync): fast 10k+ mirror deletion, arena connection deadlock retries and live cross-modal indexing`
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/media-reclaim.ts`: Worker-safe media reclamation helpers (`INLINE_MEDIA_RECLAIM_LIMIT = 100`, `RECLAIM_QUERY_CHUNK_SIZE = 1000`, `chunkItems()`, `normalizeMediaRelPath()`, `findReferencedMediaPathsInDb()` using 3 parallel indexed `inArray` queries instead of unindexed `or()`, and `reclaimMediaPathsWithDbRecheck()` for race-safe background unlinking).
+  - `src/lib/arena-deadlock-retry.ts`: Worker-safe PostgreSQL / Are.na deadlock protection (`isTransientDeadlockError()` detecting `PG::TRDeadlockDetected`, `40P01`, `40001`, and ShareLock contention; `withPerKeyMutex()` FIFO per-channel write serialization; `withArenaConnectionRetry()` with jittered exponential backoff; `sanitizeWriteThroughErrorReason()` stripping raw SQL/Rails traces from UI toasts).
+  - `src/lib/vault-events.ts`: Unified client-side Vault Mutation Event Bus (`emitVaultMutation()`, `subscribeVaultMutation()`, `applyVaultMutationCacheInvalidation()`) combining synchronous `route-cache.ts` + `block-cache.ts` invalidation, same-tab `CustomEvent`, and cross-tab `BroadcastChannel`.
+  - `src/lib/pass44.test.ts`: 6 `node:test` suites verifying deadlock detection + trace sanitization, per-channel mutex ordering + jittered retries + fast-fail on non-deadlock errors, bounded concurrent disk reclamation, 12,500+ item chunking, vault event cache invalidation (preserving Pass 19 preview fallback semantics), and static schema/worker/API/modal invariants.
+- **Modified**:
+  - `src/db/schema.ts` & `src/db/migrate.ts`: Added `dismissed_followed_channels (user_id, arena_channel_id, dismissed_at)` table + user index, `users_avatar_path_idx`, and `prune_audit_log_channel_id_idx`.
+  - `src/lib/storage.ts`: Upgraded `reclaimUnreferencedMediaFiles()` to bounded worker-pool concurrency (`16` workers) while preserving `MEDIA_ROOT` confinement.
+  - `src/lib/types.ts`, `src/lib/queue.ts`, `src/worker/index.ts`: Added `"reclaim-media"` BullMQ background job type, `cancelQueuedSyncChannelJobs()`, and `enqueueReclaimMedia()` with worker handler invoking `reclaimMediaPathsWithDbRecheck()`.
+  - `src/app/api/sync/followed/[id]/route.ts`: Records dismissal in `dismissed_followed_channels`, cancels queued `sync-channel` jobs, runs chunked `<=1000` atomic DB deletions using split indexed reference checks, and offloads disk cleanup for `>100` files to BullMQ `"reclaim-media"` (with `setImmediate` fallback when Redis is unavailable).
+  - `src/app/api/channels/[slug]/route.ts`: Chunked `inArray` queries (`<=1000`) so channels with 10,000+ blocks never overflow PostgreSQL bind parameter limits.
+  - `src/lib/demo-store.ts`: Added `dismissedFollowedArenaChannelIds` persistence on mirror removal, cleared on manual re-mirror, plus `isDemoFollowedChannelDismissed()`.
+  - `src/lib/sync-engine.ts` & `src/lib/arena-bridge-core.ts`: Skipped dismissed followed external channels in Autopilot `runUserPullSync()`, cleared dismissal when manually re-mirrored in `syncArenaChannel()`, added mid-sync channel-existence guards in pagination loops, wrapped all Are.na connection create/delete/move calls in `withArenaConnectionRetry()` with sorted per-channel lock ordering on multi-channel connects, and wired `sanitizeWriteThroughErrorReason()` into `formatWriteThroughReason()`.
+  - `src/app/api/connections/route.ts`: Made `POST /api/connections` idempotent under concurrent races via `.onConflictDoNothing()` + fallback lookup and local deadlock retry.
+  - `src/lib/block-cache.ts`: Added optional `{ clearPreview?: boolean }` to `invalidateCachedBlockDetail()`, plus `invalidateCachedBlockPreview()`, `clearCachedBlockDetails()`, and `clearBlockCache()`.
+  - `next.config.ts`: Added `Cache-Control: no-store, max-age=0` headers on live local JSON API endpoints (`/api/{channels,blocks,feed,search,sync,connections,users}`).
+  - View modals & workspaces wired to `@/lib/vault-events`: `VaultOverlayProvider.tsx`, `LightboxNavProvider.tsx`, `BlockLightbox.tsx`, `TopBar.tsx`, `ConnectPopover.tsx`, `BridgeConnectPopover.tsx`, `AddBlockModal.tsx`, `NewChannelModal.tsx`, `ChannelHeader.tsx`, `ChannelWorkspace.tsx`, `SettingsWorkspace.tsx`, `settings/AutopilotChannelsSection.tsx`, `HomeWorkspace.tsx`, `ProfileWorkspace.tsx`, `OfflineVaultWorkspace.tsx`, `SearchWorkspace.tsx`, `FollowingWorkspace.tsx`.
+
+### Exact Verification Outputs (Pass 44)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **281 pass, 0 fail** across 41 files in `9.11s` (all 275 prior tests + 6 new tests in `src/lib/pass44.test.ts`, including `docker-ci.test.ts` ESM/CJS Node 22 smoke gate).
+- **ESLint (`lint_applet` / `npm run lint` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
+- **Unresolved Items**: None.
+
+
 
 
 

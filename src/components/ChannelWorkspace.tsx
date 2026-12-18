@@ -52,6 +52,10 @@ import {
   runBoundedQueue,
   validateUploadFile,
 } from "@/lib/upload-queue";
+import {
+  emitVaultMutation,
+  subscribeVaultMutation,
+} from "@/lib/vault-events";
 
 function hasDraggedFiles(dt: DataTransfer | null | undefined): boolean {
   return Boolean(dt && Array.from(dt.types).includes("Files"));
@@ -237,7 +241,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
   }, [slug, reloadTick]);
 
   useEffect(() => {
-    return subscribeBlockCreatedEvent((detail) => {
+    const unsubCreated = subscribeBlockCreatedEvent((detail) => {
       if (!channel?.id) return;
       if (!detail.channelIds.includes(channel.id)) return;
       if (detail.connection && detail.connection.channelId === channel.id) {
@@ -261,7 +265,33 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
         loadChannel();
       }
     });
-  }, [channel?.id, loadChannel]);
+
+    const unsubVault = subscribeVaultMutation((event) => {
+      if (event.kind === "block-created") return;
+      if (
+        (event.kind === "channel-deleted" || event.kind === "mirror-removed") &&
+        ((event.channelId && event.channelId === channel?.id) ||
+          (event.channelSlug && event.channelSlug === slug))
+      ) {
+        router.push("/");
+        return;
+      }
+      if (
+        event.kind === "block-updated" ||
+        event.kind === "block-deleted" ||
+        event.kind === "connection-changed" ||
+        event.kind === "channel-updated" ||
+        event.kind === "sync-completed"
+      ) {
+        loadChannel();
+      }
+    });
+
+    return () => {
+      unsubCreated();
+      unsubVault();
+    };
+  }, [channel?.id, loadChannel, router, slug]);
 
   const connections = useMemo(() => {
     const raw = channel?.connections ?? [];
@@ -334,10 +364,12 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
       options?: { skipCacheInvalidation?: boolean }
     ) => {
       if (!options?.skipCacheInvalidation) {
-        invalidateRouteCache("/api/channels");
-        invalidateRouteCache("/api/feed");
-        invalidateRouteCache("/api/blocks");
-        invalidateRouteCache("/api/users");
+        emitVaultMutation({
+          kind: "block-created",
+          channelId: conn.channelId,
+          channelSlug: slug,
+          blockId: conn.blockId,
+        });
       }
       setChannel((prev) => {
         if (!prev) return prev;
@@ -396,9 +428,15 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
           arenaSync?: ArenaSyncFeedback;
         };
         emitArenaSyncToast(payload.arenaSync);
-        invalidateRouteCache("/api/channels");
-        invalidateRouteCache("/api/feed");
-        invalidateRouteCache("/api/users");
+        const disconnectedBlockId =
+          connectionsRef.current.find((c) => c.connectionId === connectionId)
+            ?.blockId ?? null;
+        emitVaultMutation({
+          kind: "connection-changed",
+          channelId: channelRef.current?.id ?? null,
+          channelSlug: slug,
+          blockId: disconnectedBlockId,
+        });
         setChannel((prev) => {
           if (!prev) return prev;
           const next = {
@@ -436,10 +474,16 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
         return;
       }
       if (res.ok) {
+        emitVaultMutation({
+          kind: "connection-changed",
+          channelId: conn.channelId,
+          channelSlug: slug,
+          blockId: conn.blockId,
+        });
         loadChannel();
       }
     },
-    [authenticated, isOwnChannel, loadChannel, promptSignIn]
+    [authenticated, isOwnChannel, loadChannel, promptSignIn, slug]
   );
 
   const handleCardTogglePin = useCallback(

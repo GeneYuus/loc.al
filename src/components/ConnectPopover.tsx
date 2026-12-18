@@ -8,11 +8,15 @@ import { useAuth } from "@/components/AuthProvider";
 import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
 import { useKeyboardListNavigation } from "@/hooks/use-keyboard-list-navigation";
 import { glassPopoverVariants } from "@/lib/motion";
-import { invalidateRouteCache, safeReadJson } from "@/lib/route-cache";
+import { safeReadJson } from "@/lib/route-cache";
 import { emitArenaSyncToast } from "@/lib/sync-toast";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type { ArenaSyncFeedback, ChannelSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import {
+  emitVaultMutation,
+  subscribeVaultMutation,
+} from "@/lib/vault-events";
 
 const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
   open: "Open",
@@ -60,10 +64,27 @@ export function ConnectPopover({
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [creatingChannel, setCreatingChannel] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [vaultRevision, setVaultRevision] = useState(0);
 
   const loading = open && loadedKey !== targetKey;
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    return subscribeVaultMutation((event) => {
+      if (
+        event.kind === "channel-created" ||
+        event.kind === "channel-updated" ||
+        event.kind === "channel-deleted" ||
+        event.kind === "mirror-removed" ||
+        event.kind === "connection-changed" ||
+        event.kind === "sync-completed"
+      ) {
+        setVaultRevision((n) => n + 1);
+      }
+    });
+  }, [open]);
 
   useEffect(() => {
     if (!open || (!blockId && !linkedChannelId)) return;
@@ -120,7 +141,7 @@ export function ConnectPopover({
     return () => {
       cancelled = true;
     };
-  }, [open, blockId, linkedChannelId, isChannelNestMode, targetKey]);
+  }, [open, blockId, linkedChannelId, isChannelNestMode, targetKey, vaultRevision]);
 
   useEffect(() => {
     if (!open) return;
@@ -239,10 +260,12 @@ export function ConnectPopover({
           emitArenaSyncToast(payload.arenaSync);
           setConnectedIds((prev) => new Set(prev).add(channel.id));
         }
-        invalidateRouteCache("/api/channels");
-        invalidateRouteCache("/api/feed");
-        invalidateRouteCache("/api/blocks");
-        invalidateRouteCache("/api/users");
+        emitVaultMutation({
+          kind: "connection-changed",
+          channelId: channel.id,
+          channelSlug: channel.slug,
+          blockId: blockId ?? null,
+        });
         onConnectionsChanged?.();
       } catch {
         setError("Network error while updating connection.");
@@ -322,10 +345,12 @@ export function ConnectPopover({
         setChannels((prev) => [newChannel, ...prev]);
         setConnectedIds((prev) => new Set(prev).add(newChannel.id));
         setQuery("");
-        invalidateRouteCache("/api/channels");
-        invalidateRouteCache("/api/feed");
-        invalidateRouteCache("/api/blocks");
-        invalidateRouteCache("/api/users");
+        emitVaultMutation({
+          kind: "channel-created",
+          channelId: newChannel.id,
+          channelSlug: newChannel.slug,
+          blockId: blockId ?? null,
+        });
         onConnectionsChanged?.();
       } else {
         setError(connPayload.error ?? "Channel created, but connect failed.");

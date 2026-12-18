@@ -14,6 +14,10 @@ import type {
   ChannelSummary,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import {
+  emitVaultMutation,
+  subscribeVaultMutation,
+} from "@/lib/vault-events";
 
 const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
   open: "Open",
@@ -53,6 +57,22 @@ export function BridgeConnectPopover({
   const [submitting, setSubmitting] = useState(false);
   const [creatingChannel, setCreatingChannel] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [vaultRevision, setVaultRevision] = useState(0);
+
+  useEffect(() => {
+    if (!open) return;
+    return subscribeVaultMutation((event) => {
+      if (
+        event.kind === "channel-created" ||
+        event.kind === "channel-updated" ||
+        event.kind === "channel-deleted" ||
+        event.kind === "mirror-removed" ||
+        event.kind === "sync-completed"
+      ) {
+        setVaultRevision((n) => n + 1);
+      }
+    });
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -91,7 +111,7 @@ export function BridgeConnectPopover({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open]);
+  }, [open, vaultRevision]);
 
   useEffect(() => {
     if (!open) return;
@@ -174,6 +194,11 @@ export function BridgeConnectPopover({
       setChannels((prev) => [data.channel!, ...prev]);
       setSelectedIds((prev) => new Set(prev).add(data.channel!.id));
       setQuery("");
+      emitVaultMutation({
+        kind: "channel-created",
+        channelId: data.channel.id,
+        channelSlug: data.channel.slug,
+      });
     } catch {
       setError("Network error while creating channel.");
     } finally {
@@ -217,6 +242,7 @@ export function BridgeConnectPopover({
         return;
       }
       emitArenaSyncToast(data.arenaSync);
+      emitVaultMutation({ kind: "connection-changed" });
       onJobQueued?.(data.job);
       onClose();
     } catch {

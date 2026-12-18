@@ -35,6 +35,7 @@ import {
   shouldAutoOpenLandingSplash,
   summarizeSyncBridgeStatus,
 } from "@/lib/vault-navigation";
+import { subscribeVaultMutation } from "@/lib/vault-events";
 import { cn } from "@/lib/utils";
 
 interface LocalVaultCounts {
@@ -141,8 +142,13 @@ export function VaultOverlayProvider({
   const splashRef = useRef<HTMLDivElement>(null);
   const summaryFetchedAtRef = useRef<number>(0);
   const summaryInflightRef = useRef<Promise<void> | null>(null);
+  const openRef = useRef<boolean>(false);
 
   const VAULT_SUMMARY_CACHE_TTL_MS = 30_000;
+
+  useEffect(() => {
+    openRef.current = open;
+  }, [open]);
 
   // Sync unauthenticated guest browser preference on client mount
   useEffect(() => {
@@ -336,6 +342,16 @@ export function VaultOverlayProvider({
       window.clearTimeout(timer);
     };
   }, [open, refreshVaultSummary]);
+
+  // Bust the 30s TTL immediately on any vault mutation and live-refresh if open
+  useEffect(() => {
+    return subscribeVaultMutation(() => {
+      summaryFetchedAtRef.current = 0;
+      if (openRef.current) {
+        void refreshVaultSummary(true);
+      }
+    });
+  }, [refreshVaultSummary]);
 
   const dismiss = useCallback(() => {
     markSessionSplashSeen();

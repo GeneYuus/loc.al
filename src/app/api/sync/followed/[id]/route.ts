@@ -1,8 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, eq, inArray, isNotNull, ne, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { blocks, channels, connections, users } from "@/db/schema";
+import {
+  blocks,
+  channels,
+  connections,
+  dismissedFollowedChannels,
+  users,
+} from "@/db/schema";
 import {
   apiErrorResponse,
   ensureDbAndOwner,
@@ -16,6 +22,15 @@ import {
   updateDemoFollowedChannelMirror,
 } from "@/lib/demo-store";
 import { invalidateMediaAuthCache } from "@/lib/media-access";
+import {
+  findReferencedMediaPathsInDb,
+  INLINE_MEDIA_RECLAIM_LIMIT,
+  reclaimMediaPathsWithDbRecheck,
+} from "@/lib/media-reclaim";
+import {
+  cancelQueuedSyncChannelJobs,
+  enqueueReclaimMedia,
+} from "@/lib/queue";
 import { reclaimUnreferencedMediaFiles } from "@/lib/storage";
 
 export const runtime = "nodejs";
@@ -227,8 +242,10 @@ export async function DELETE(
       .select({
         id: channels.id,
         ownerId: channels.ownerId,
+        slug: channels.slug,
         title: channels.title,
         arenaChannelId: channels.arenaChannelId,
+        arenaSlug: channels.arenaSlug,
       })
       .from(channels)
       .where(
@@ -247,9 +264,28 @@ export async function DELETE(
       );
     }
 
-    // Execute all database deletions and remaining-reference lookups atomically in a transaction
-    // with <=1000-element chunked inArray() queries so large channels never overflow PG parameter limits.
+    // Cancel any queued/delayed sync-channel jobs for this mirror so an in-flight
+    // queue entry does not recreate the channel right after removal.
+    await cancelQueuedSyncChannelJobs([
+      target.arenaSlug,
+      target.slug,
+      target.arenaChannelId,
+    ]);
+
+    // Execute all database deletions atomically in a transaction with <=1000-element
+    // chunked inArray() queries so 10,000+ block channels never overflow PG parameter limits.
     const txResult = await db.transaction(async (tx) => {
+      // Suppress this external channel from Autopilot auto-re-mirroring until manually re-mirrored
+      if (typeof target.arenaChannelId === "number") {
+        await tx
+          .insert(dismissedFollowedChannels)
+          .values({
+            userId: session.user.id,
+            arenaChannelId: target.arenaChannelId,
+          })
+          .onConflictDoNothing();
+      }
+
       const memberConnRows = await tx
         .select({ blockId: connections.blockId })
         .from(connections)
@@ -259,13 +295,13 @@ export async function DELETE(
         new Set(memberConnRows.map((row) => row.blockId))
       );
 
-      // Delete the mirrored channel (cascades its own connections rows)
+      // Delete the mirrored channel (cascades its own connections & audit rows via indexes)
       await tx.delete(channels).where(eq(channels.id, target.id));
 
       let removedOrphanBlocks = 0;
       let preservedCollectedBlocks = 0;
       let candidatePaths: string[] = [];
-      const stillReferencedPaths = new Set<string>();
+      let stillReferencedPaths = new Set<string>();
 
       if (candidateBlockIds.length > 0) {
         const stillConnectedSet = new Set<string>();
@@ -326,46 +362,19 @@ export async function DELETE(
             )
           );
 
-          for (const pathChunk of chunkArray(candidatePaths)) {
-            if (pathChunk.length === 0) continue;
-            const [remainingBlockRefs, remainingAvatarRefs] = await Promise.all([
+          // For small channels (<= INLINE_MEDIA_RECLAIM_LIMIT), resolve remaining
+          // references via split indexed lookups right inside the transaction so
+          // inline disk reclamation returns exact freed bytes immediately.
+          // Larger channels defer DB re-verification & unlinking to the background
+          // worker so deletion commits and returns in <1s.
+          if (
+            candidatePaths.length > 0 &&
+            candidatePaths.length <= INLINE_MEDIA_RECLAIM_LIMIT
+          ) {
+            stillReferencedPaths = await findReferencedMediaPathsInDb(
+              candidatePaths,
               tx
-                .select({
-                  localFilePath: blocks.localFilePath,
-                  thumbFilePath: blocks.thumbFilePath,
-                })
-                .from(blocks)
-                .where(
-                  or(
-                    inArray(blocks.localFilePath, pathChunk),
-                    inArray(blocks.thumbFilePath, pathChunk)
-                  )
-                ),
-              tx
-                .select({ avatarPath: users.avatarPath })
-                .from(users)
-                .where(inArray(users.avatarPath, pathChunk)),
-            ]);
-
-            for (const ref of remainingBlockRefs) {
-              if (ref.localFilePath) {
-                stillReferencedPaths.add(
-                  ref.localFilePath.replace(/\\/g, "/").replace(/^\/+/, "")
-                );
-              }
-              if (ref.thumbFilePath) {
-                stillReferencedPaths.add(
-                  ref.thumbFilePath.replace(/\\/g, "/").replace(/^\/+/, "")
-                );
-              }
-            }
-            for (const ref of remainingAvatarRefs) {
-              if (ref.avatarPath) {
-                stillReferencedPaths.add(
-                  ref.avatarPath.replace(/\\/g, "/").replace(/^\/+/, "")
-                );
-              }
-            }
+            );
           }
         }
       }
@@ -383,7 +392,30 @@ export async function DELETE(
     // Unlink unreferenced media files from disk ONLY after the transaction commits
     let removedMediaFiles = 0;
     let freedBytes = 0;
-    if (txResult.candidatePaths.length > 0) {
+    let backgroundMediaCleanup = false;
+    let queuedMediaFiles = 0;
+
+    if (txResult.candidatePaths.length > INLINE_MEDIA_RECLAIM_LIMIT) {
+      backgroundMediaCleanup = true;
+      queuedMediaFiles = txResult.candidatePaths.length;
+      const queued = await enqueueReclaimMedia({
+        candidatePaths: txResult.candidatePaths,
+        reason: `followed-channel-delete:${target.id}`,
+      });
+      if (!queued) {
+        // Redis unavailable: run race-safe concurrent sweep asynchronously so
+        // the HTTP delete still returns immediately without timing out.
+        const deferredPaths = txResult.candidatePaths;
+        setImmediate(() => {
+          void reclaimMediaPathsWithDbRecheck(deferredPaths).catch((err) => {
+            console.warn(
+              `[followed-delete] Detached media cleanup warning for channel ${target.id}:`,
+              err instanceof Error ? err.message : String(err)
+            );
+          });
+        });
+      }
+    } else if (txResult.candidatePaths.length > 0) {
       const reclaimed = await reclaimUnreferencedMediaFiles({
         candidatePaths: txResult.candidatePaths,
         stillReferencedPaths: txResult.stillReferencedPaths,
@@ -394,11 +426,15 @@ export async function DELETE(
 
     return NextResponse.json({
       removed: true,
+      removedChannelId: target.id,
+      removedChannelSlug: target.slug,
       removedChannelTitle: target.title,
       removedOrphanBlocks: txResult.removedOrphanBlocks,
       preservedCollectedBlocks: txResult.preservedCollectedBlocks,
       removedMediaFiles,
       freedBytes,
+      backgroundMediaCleanup,
+      queuedMediaFiles,
     });
   } catch (error) {
     return apiErrorResponse(error);

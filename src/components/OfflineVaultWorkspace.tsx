@@ -50,6 +50,7 @@ import {
   type OfflineViewTab,
 } from "@/lib/vault-navigation";
 import { cn } from "@/lib/utils";
+import { subscribeVaultMutation } from "@/lib/vault-events";
 
 const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
   open: "Open",
@@ -249,6 +250,12 @@ export function OfflineVaultWorkspace() {
       cancelled = true;
       window.clearTimeout(timer);
     };
+  }, [loadOfflineVault]);
+
+  useEffect(() => {
+    return subscribeVaultMutation(() => {
+      void loadOfflineVault(true);
+    });
   }, [loadOfflineVault]);
 
   const setTab = useCallback(

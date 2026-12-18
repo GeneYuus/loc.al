@@ -47,6 +47,7 @@ import {
   safeReadJson,
 } from "@/lib/route-cache";
 import { mergeUnifiedFeedItems, type ArenaActivityGroup } from "@/lib/unified-feed";
+import { subscribeVaultMutation } from "@/lib/vault-events";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   ArenaFeedActivityItem,
@@ -871,9 +872,17 @@ export function HomeWorkspace() {
   }, []);
 
   useEffect(() => {
-    return subscribeBlockCreatedEvent(() => {
+    const unsubCreated = subscribeBlockCreatedEvent(() => {
       loadWorkspace();
     });
+    const unsubVault = subscribeVaultMutation((event) => {
+      if (event.kind === "block-created") return;
+      loadWorkspace();
+    });
+    return () => {
+      unsubCreated();
+      unsubVault();
+    };
   }, [loadWorkspace]);
 
   // Load local feed & channels via SWR route cache

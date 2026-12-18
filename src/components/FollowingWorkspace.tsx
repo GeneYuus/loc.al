@@ -27,6 +27,7 @@ import type {
   BridgeRemoteChannelPreview,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { subscribeVaultMutation } from "@/lib/vault-events";
 
 type FollowingFilter = "all" | "User" | "Channel" | "Group";
 
@@ -211,6 +212,19 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
       controller.abort();
     };
   }, [authLoading, buildApiParams, requestKey]);
+
+  useEffect(() => {
+    return subscribeVaultMutation((event) => {
+      if (
+        event.kind === "mirror-removed" ||
+        event.kind === "mirror-updated" ||
+        event.kind === "channel-deleted" ||
+        event.kind === "sync-completed"
+      ) {
+        setReloadTick((t) => t + 1);
+      }
+    });
+  }, []);
 
   const totalLoaded = channels.length + users.length + groups.length;
   const itemsBatch = useInfiniteScrollBatch(

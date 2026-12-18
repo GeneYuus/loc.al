@@ -9,6 +9,7 @@ import {
   jsonb,
   pgEnum,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -131,7 +132,10 @@ export const users = pgTable(
       .notNull()
       .defaultNow(),
   },
-  (table) => [index("users_lower_username_idx").on(sql`lower(${table.username})`)]
+  (table) => [
+    index("users_lower_username_idx").on(sql`lower(${table.username})`),
+    index("users_avatar_path_idx").on(table.avatarPath),
+  ]
 );
 
 export const userSessions = pgTable(
@@ -452,6 +456,31 @@ export const pruneAuditLog = pgTable(
       table.blockId,
       table.channelId
     ),
+    index("prune_audit_log_channel_id_idx").on(table.channelId),
+  ]
+);
+
+/**
+ * Tracks external Are.na followed channels explicitly removed locally by a user so
+ * Autopilot pull sync does not automatically re-mirror them until manually re-mirrored.
+ */
+export const dismissedFollowedChannels = pgTable(
+  "dismissed_followed_channels",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    arenaChannelId: bigint("arena_channel_id", { mode: "number" }).notNull(),
+    dismissedAt: timestamp("dismissed_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    primaryKey({
+      name: "dismissed_followed_channels_pk",
+      columns: [table.userId, table.arenaChannelId],
+    }),
+    index("dismissed_followed_channels_user_idx").on(table.userId),
   ]
 );
 
@@ -638,3 +667,7 @@ export type PruneAuditLog = typeof pruneAuditLog.$inferSelect;
 export type NewPruneAuditLog = typeof pruneAuditLog.$inferInsert;
 export type DiscoveryItem = typeof discoveryItems.$inferSelect;
 export type NewDiscoveryItem = typeof discoveryItems.$inferInsert;
+export type DismissedFollowedChannel =
+  typeof dismissedFollowedChannels.$inferSelect;
+export type NewDismissedFollowedChannel =
+  typeof dismissedFollowedChannels.$inferInsert;

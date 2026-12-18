@@ -13,7 +13,13 @@ import {
 import { and, asc, eq, gte, isNotNull, lte, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { ensureDefaultLocalOwner } from "@/db/migrate";
-import { blocks, channels, connections, users } from "@/db/schema";
+import {
+  blocks,
+  channels,
+  connections,
+  dismissedFollowedChannels,
+  users,
+} from "@/db/schema";
 import { slugifyTitle } from "@/lib/db-bootstrap";
 import { resolveArenaTokenForUser } from "@/lib/arena-credentials";
 import {
@@ -1892,6 +1898,18 @@ export async function syncArenaChannel(
     ? "pull_mirror"
     : syncMode;
 
+  // Manual re-mirror clears any prior Autopilot dismissal for this external channel
+  if (isExternalChannel && typeof remoteChannel.id === "number") {
+    await db
+      .delete(dismissedFollowedChannels)
+      .where(
+        and(
+          eq(dismissedFollowedChannels.userId, localOwner.id),
+          eq(dismissedFollowedChannels.arenaChannelId, remoteChannel.id)
+        )
+      );
+  }
+
   // Never hijack an existing local user-owned channel when mirroring an external user's board
   if (
     isExternalChannel &&
@@ -2022,7 +2040,21 @@ export async function syncArenaChannel(
   const per = 50;
   let hasMore = true;
 
+  let channelDeletedMidSync = false;
+
   while (hasMore) {
+    if (page > 1) {
+      const [stillExists] = await db
+        .select({ id: channels.id })
+        .from(channels)
+        .where(eq(channels.id, localChannel.id))
+        .limit(1);
+      if (!stillExists) {
+        channelDeletedMidSync = true;
+        break;
+      }
+    }
+
     const pageData = await client.channels.contents(remoteChannel.slug, {
       page,
       per,
@@ -2080,12 +2112,14 @@ export async function syncArenaChannel(
 
   const remoteUpdatedMs = parseIsoTimestampMs(remoteChannel.updated_at);
   const syncedAt = new Date(Math.max(Date.now(), remoteUpdatedMs));
-  await db
-    .update(channels)
-    .set({
-      lastSyncedAt: syncedAt,
-    })
-    .where(eq(channels.id, localChannel.id));
+  if (!channelDeletedMidSync) {
+    await db
+      .update(channels)
+      .set({
+        lastSyncedAt: syncedAt,
+      })
+      .where(eq(channels.id, localChannel.id));
+  }
 
   await params.onProgress?.({
     phase: "completed",

@@ -19,6 +19,7 @@ import { safeReadJson } from "@/lib/route-cache";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type { BridgeSyncMode, SyncStatusResponse } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { emitVaultMutation } from "@/lib/vault-events";
 
 const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
   open: "Open",
@@ -63,6 +64,9 @@ export function AutopilotChannelsSection({
   const [confirmRemoveFollowedId, setConfirmRemoveFollowedId] = useState<
     string | null
   >(null);
+  const [removedFollowedIds, setRemovedFollowedIds] = useState<Set<string>>(
+    () => new Set()
+  );
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [showAllRuns, setShowAllRuns] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -73,7 +77,9 @@ export function AutopilotChannelsSection({
   const autoSyncNew = Boolean(status?.autopilot?.autoSyncNewChannels);
   const conflicts = status?.conflicts ?? [];
   const channels = status?.channels ?? [];
-  const followedChannels = status?.followedChannels ?? [];
+  const followedChannels = (status?.followedChannels ?? []).filter(
+    (ch) => !removedFollowedIds.has(ch.id)
+  );
   const runs = status?.runs ?? [];
   const visibleRuns = showAllRuns ? runs : runs.slice(0, 5);
 
@@ -124,6 +130,11 @@ export function AutopilotChannelsSection({
         setError(data?.error ?? "Unable to update channel sync setting.");
         return;
       }
+      emitVaultMutation({
+        kind: "channel-updated",
+        channelId,
+        channelSlug: slug,
+      });
       await onRefreshStatus(true);
     } catch {
       setError("Network error while updating channel.");
@@ -156,6 +167,10 @@ export function AutopilotChannelsSection({
       setNotice(
         nextPaused ? "Followed channel mirror paused." : "Followed channel mirror resumed."
       );
+      emitVaultMutation({
+        kind: "mirror-updated",
+        channelId,
+      });
       await onRefreshStatus(true);
     } catch {
       setError("Network error while updating followed channel.");
@@ -173,13 +188,29 @@ export function AutopilotChannelsSection({
         `/api/sync/followed/${encodeURIComponent(channelId)}`,
         { method: "DELETE" }
       );
-      const data = await safeReadJson<{ error?: string }>(res);
+      const data = await safeReadJson<{
+        error?: string;
+        removedChannelSlug?: string;
+        removedOrphanBlocks?: number;
+        backgroundMediaCleanup?: boolean;
+        queuedMediaFiles?: number;
+      }>(res);
       if (!res.ok) {
         setError(data?.error ?? "Unable to remove followed mirror.");
         return;
       }
       setConfirmRemoveFollowedId(null);
-      setNotice("Removed followed channel mirror.");
+      setRemovedFollowedIds((prev) => new Set(prev).add(channelId));
+      setNotice(
+        data?.backgroundMediaCleanup
+          ? `Removed followed channel mirror (${(data.removedOrphanBlocks ?? 0).toLocaleString()} blocks removed · disk cleanup running in background).`
+          : "Removed followed channel mirror."
+      );
+      emitVaultMutation({
+        kind: "mirror-removed",
+        channelId,
+        channelSlug: data?.removedChannelSlug ?? null,
+      });
       await onRefreshStatus(true);
     } catch {
       setError("Network error while removing followed mirror.");
@@ -211,6 +242,10 @@ export function AutopilotChannelsSection({
           ? "Kept local version for conflicting block."
           : "Accepted remote Are.na version."
       );
+      emitVaultMutation({
+        kind: "block-updated",
+        blockId,
+      });
       await onRefreshStatus(true);
     } catch {
       setError("Network error while resolving conflict.");

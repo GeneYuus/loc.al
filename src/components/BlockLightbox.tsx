@@ -50,7 +50,7 @@ import {
   lightboxSlideVariants,
 } from "@/lib/motion";
 import { buildCanonicalBlockId } from "@/lib/pagination";
-import { invalidateRouteCache, safeReadJson } from "@/lib/route-cache";
+import { safeReadJson } from "@/lib/route-cache";
 import { emitArenaSyncToast } from "@/lib/sync-toast";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
@@ -61,6 +61,10 @@ import type {
   DiscoveryFeedItem,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import {
+  emitVaultMutation,
+  subscribeVaultMutation,
+} from "@/lib/vault-events";
 
 const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
   open: "Open",
@@ -454,6 +458,25 @@ export function BlockLightbox({
     setReloadTick((t) => t + 1);
   }, [blockId]);
 
+  // Live-refresh open BlockLightbox when connections, channels, or this block mutate elsewhere
+  useEffect(() => {
+    if (!blockId || isEphemeralDiscovery) return;
+    return subscribeVaultMutation((event) => {
+      if (
+        event.kind === "channel-deleted" ||
+        event.kind === "mirror-removed" ||
+        event.kind === "channel-updated" ||
+        event.kind === "sync-completed" ||
+        (event.kind === "connection-changed" &&
+          (!event.blockId || event.blockId === blockId)) ||
+        (event.kind === "block-updated" && event.blockId === blockId)
+      ) {
+        invalidateCachedBlockDetail(blockId);
+        setReloadTick((t) => t + 1);
+      }
+    });
+  }, [blockId, isEphemeralDiscovery]);
+
   const lightboxRef = useRef<HTMLDivElement>(null);
 
   // Reference-counted scroll lock, Tab focus trap, and focus restore while modal is mounted
@@ -710,10 +733,10 @@ export function BlockLightbox({
       setEditModalOpen(false);
       setMetaSavedNotice(true);
       window.setTimeout(() => setMetaSavedNotice(false), 1800);
-      invalidateRouteCache("/api/channels");
-      invalidateRouteCache("/api/feed");
-      invalidateRouteCache("/api/blocks");
-      invalidateRouteCache("/api/users");
+      emitVaultMutation({
+        kind: "block-updated",
+        blockId: data.block.id,
+      });
       onBlockChanged?.();
     } catch {
       setError("Network error while saving block.");
@@ -745,10 +768,10 @@ export function BlockLightbox({
       }
       if (res.ok) {
         setCommentBody("");
-        invalidateRouteCache("/api/channels");
-        invalidateRouteCache("/api/feed");
-        invalidateRouteCache("/api/blocks");
-        invalidateRouteCache("/api/users");
+        emitVaultMutation({
+          kind: "block-updated",
+          blockId: block.id,
+        });
         await loadBlock();
         onBlockChanged?.();
       }
@@ -774,10 +797,10 @@ export function BlockLightbox({
         return;
       }
       if (res.ok) {
-        invalidateRouteCache("/api/channels");
-        invalidateRouteCache("/api/feed");
-        invalidateRouteCache("/api/blocks");
-        invalidateRouteCache("/api/users");
+        emitVaultMutation({
+          kind: "block-updated",
+          blockId: block?.id ?? null,
+        });
         await loadBlock();
         onBlockChanged?.();
       }
@@ -806,10 +829,11 @@ export function BlockLightbox({
       if (res.ok) {
         const payload = await safeReadJson<{ arenaSync?: ArenaSyncFeedback }>(res);
         emitArenaSyncToast(payload.arenaSync);
-        invalidateRouteCache("/api/channels");
-        invalidateRouteCache("/api/feed");
-        invalidateRouteCache("/api/blocks");
-        invalidateRouteCache("/api/users");
+        emitVaultMutation({
+          kind: "connection-changed",
+          channelId,
+          blockId: block.id,
+        });
         await loadBlock();
         onBlockChanged?.();
       }
@@ -836,10 +860,10 @@ export function BlockLightbox({
       }
       if (res.ok) {
         setEditModalOpen(false);
-        invalidateRouteCache("/api/channels");
-        invalidateRouteCache("/api/feed");
-        invalidateRouteCache("/api/blocks");
-        invalidateRouteCache("/api/users");
+        emitVaultMutation({
+          kind: "block-deleted",
+          blockId: block.id,
+        });
         onBlockDeleted?.(block.id);
         onClose?.();
       } else {

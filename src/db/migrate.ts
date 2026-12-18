@@ -373,6 +373,15 @@ const STARTUP_DDL_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS arena_http_cache_key_prefix_idx ON arena_http_cache(cache_key text_pattern_ops);`,
   `CREATE INDEX IF NOT EXISTS channels_arena_slug_idx ON channels(arena_slug);`,
   `CREATE INDEX IF NOT EXISTS connections_channel_sync_state_idx ON connections(channel_id, sync_state);`,
+  `CREATE INDEX IF NOT EXISTS users_avatar_path_idx ON users(avatar_path);`,
+  `CREATE INDEX IF NOT EXISTS prune_audit_log_channel_id_idx ON prune_audit_log(channel_id);`,
+  `CREATE TABLE IF NOT EXISTS dismissed_followed_channels (
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    arena_channel_id bigint NOT NULL,
+    dismissed_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, arena_channel_id)
+  );`,
+  `CREATE INDEX IF NOT EXISTS dismissed_followed_channels_user_idx ON dismissed_followed_channels(user_id);`,
 ];
 
 /**

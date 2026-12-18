@@ -17,6 +17,7 @@ import {
   setCachedBlockPreview,
 } from "@/lib/block-cache";
 import { buildCanonicalBlockId, buildLightboxHashUrl } from "@/lib/pagination";
+import { subscribeVaultMutation } from "@/lib/vault-events";
 import type { BlockSummary, DiscoveryFeedItem } from "@/lib/types";
 
 const BlockLightbox = dynamic(
@@ -151,6 +152,30 @@ export function LightboxNavProvider({
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  // Keep lightbox sibling carousel pruned instantly when blocks are deleted anywhere
+  useEffect(() => {
+    return subscribeVaultMutation((event) => {
+      if (event.kind === "block-deleted") {
+        const deleted = new Set<string>();
+        if (event.blockId) deleted.add(event.blockId);
+        if (Array.isArray(event.blockIds)) {
+          for (const id of event.blockIds) {
+            if (id) deleted.add(id);
+          }
+        }
+        if (deleted.size > 0) {
+          setSiblingIds((prev) => {
+            const next = prev.filter((id) => !deleted.has(id));
+            return next.length === prev.length ? prev : next;
+          });
+          setModalSession((prev) =>
+            prev?.kind === "local" && deleted.has(prev.blockId) ? null : prev
+          );
+        }
+      }
+    });
   }, []);
 
   const openBlockModal = useCallback(
@@ -405,7 +430,7 @@ export function LightboxNavProvider({
           onNext={nextId ? () => stepToBlock(nextId) : undefined}
           onBlockChanged={notifyBlockMutated}
           onBlockDeleted={(deletedId) => {
-            invalidateCachedBlockDetail(deletedId);
+            invalidateCachedBlockDetail(deletedId, { clearPreview: true });
             onMutatedRef.current?.();
           }}
         />
@@ -434,7 +459,7 @@ export function LightboxNavProvider({
             onMutatedRef.current?.();
           }}
           onBlockDeleted={(deletedId) => {
-            invalidateCachedBlockDetail(deletedId);
+            invalidateCachedBlockDetail(deletedId, { clearPreview: true });
             onMutatedRef.current?.();
           }}
           onDiscoveryPromoted={(newBlockId) => {

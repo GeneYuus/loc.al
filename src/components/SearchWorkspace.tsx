@@ -26,6 +26,7 @@ import type {
   SearchTypeFilter,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { subscribeVaultMutation } from "@/lib/vault-events";
 
 const TYPE_OPTIONS: readonly SearchTypeFilter[] = [
   "All",
@@ -202,6 +203,12 @@ export function SearchWorkspace() {
   const triggerReload = useCallback(() => {
     setReloadTick((t) => t + 1);
   }, []);
+
+  useEffect(() => {
+    return subscribeVaultMutation(() => {
+      triggerReload();
+    });
+  }, [triggerReload]);
 
   const searchBlocksBatch = useInfiniteScrollBatch(
     data?.blocks.length ?? 0,

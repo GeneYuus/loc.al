@@ -10,6 +10,7 @@ import { backdropVariants, glassModalVariants } from "@/lib/motion";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type { ChannelSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { emitVaultMutation } from "@/lib/vault-events";
 
 const VISIBILITY_OPTIONS: ReadonlyArray<{
   value: ChannelVisibility;
@@ -101,6 +102,11 @@ export function NewChannelModal({
       setTitle("");
       setDescriptionMd("");
       setVisibility("closed");
+      emitVaultMutation({
+        kind: "channel-created",
+        channelId: payload.channel.id,
+        channelSlug: payload.channel.slug,
+      });
       onCreated(payload.channel);
       onClose();
     } catch {

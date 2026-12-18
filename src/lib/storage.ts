@@ -587,36 +587,65 @@ function isLocalRelativeMediaKey(
  * referenced by any remaining block or user record. Ignores remote URLs, missing files,
  * and paths still present in `stillReferencedPaths`. Never touches Are.na.
  */
+export const DEFAULT_MEDIA_RECLAIM_CONCURRENCY = 16;
+
 export async function reclaimUnreferencedMediaFiles(params: {
   candidatePaths: Iterable<string | null | undefined>;
   stillReferencedPaths: ReadonlySet<string>;
+  concurrency?: number;
 }): Promise<{ removedFiles: number; freedBytes: number }> {
-  const uniquePaths = new Set<string>();
+  const uniquePaths: string[] = [];
+  const seen = new Set<string>();
   for (const raw of params.candidatePaths) {
     if (!isLocalRelativeMediaKey(raw)) continue;
     const normalized = raw.trim().replace(/\\/g, "/").replace(/^\/+/, "");
-    if (!normalized) continue;
-    if (params.stillReferencedPaths.has(normalized) || params.stillReferencedPaths.has(raw.trim())) {
+    if (!normalized || seen.has(normalized)) continue;
+    if (
+      params.stillReferencedPaths.has(normalized) ||
+      params.stillReferencedPaths.has(raw.trim())
+    ) {
       continue;
     }
-    uniquePaths.add(normalized);
+    seen.add(normalized);
+    uniquePaths.push(normalized);
   }
 
+  if (uniquePaths.length === 0) {
+    return { removedFiles: 0, freedBytes: 0 };
+  }
+
+  const workerCount = Math.max(
+    1,
+    Math.min(
+      Math.floor(params.concurrency ?? DEFAULT_MEDIA_RECLAIM_CONCURRENCY),
+      uniquePaths.length,
+      64
+    )
+  );
+
+  let nextIdx = 0;
   let removedFiles = 0;
   let freedBytes = 0;
 
-  for (const relPath of uniquePaths) {
-    try {
-      const absolutePath = resolveMediaPath(relPath);
-      const stat = await fs.stat(absolutePath);
-      if (!stat.isFile()) continue;
-      await fs.unlink(absolutePath);
-      removedFiles += 1;
-      freedBytes += stat.size;
-    } catch {
-      // File already removed, missing, or invalid path outside MEDIA_ROOT — skip safely
+  const runWorker = async () => {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= uniquePaths.length) return;
+      const relPath = uniquePaths[idx];
+      try {
+        const absolutePath = resolveMediaPath(relPath);
+        const stat = await fs.stat(absolutePath);
+        if (!stat.isFile()) continue;
+        await fs.unlink(absolutePath);
+        removedFiles += 1;
+        freedBytes += stat.size;
+      } catch {
+        // File already removed, missing, or invalid path outside MEDIA_ROOT — skip safely
+      }
     }
-  }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
   return { removedFiles, freedBytes };
 }

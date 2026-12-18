@@ -60,6 +60,11 @@ export interface DiscoveryMinifluxSyncJobData {
   triggeredAt?: string;
 }
 
+export interface ReclaimMediaJobData {
+  candidatePaths: string[];
+  reason?: string;
+}
+
 export type ArenaBridgeJobData =
   | BridgeBlockJobData
   | SyncChannelJobData
@@ -68,7 +73,8 @@ export type ArenaBridgeJobData =
   | SyncPeriodicSweepJobData
   | AutoPruneAccountJobData
   | DiscoveryCacheGcJobData
-  | DiscoveryMinifluxSyncJobData;
+  | DiscoveryMinifluxSyncJobData
+  | ReclaimMediaJobData;
 
 export class RedisUnavailableError extends Error {
   readonly code = "REDIS_UNAVAILABLE";
@@ -250,7 +256,8 @@ async function serializeJob(job: Job): Promise<BridgeJobStatus> {
     job.name === "sync-periodic-sweep" ||
     job.name === "auto-prune-account" ||
     job.name === "discovery-cache-gc" ||
-    job.name === "discovery-miniflux-sync"
+    job.name === "discovery-miniflux-sync" ||
+    job.name === "reclaim-media"
       ? job.name
       : "bridge-block";
 
@@ -315,6 +322,71 @@ export async function enqueueSyncChannel(
   }
   const job = await queue.add("sync-channel", data, { jobId });
   return { ...(await serializeJob(job)), coalesced: false };
+}
+
+/**
+ * Best-effort cancellation of any waiting or delayed `sync-channel` jobs
+ * targeting a channel that is being deleted locally. Never throws if Redis is offline.
+ */
+export async function cancelQueuedSyncChannelJobs(
+  identifiers: ReadonlyArray<string | number | null | undefined>
+): Promise<number> {
+  const uniqueIds = Array.from(
+    new Set(
+      identifiers
+        .filter((val): val is string | number => val !== null && val !== undefined && String(val).trim().length > 0)
+        .map((val) => buildChannelSyncJobId(String(val)))
+    )
+  );
+  if (uniqueIds.length === 0) return 0;
+
+  try {
+    await assertRedisAvailable();
+    const queue = getArenaBridgeQueue();
+    let removed = 0;
+
+    for (const jobId of uniqueIds) {
+      const existing = await queue.getJob(jobId);
+      if (!existing) continue;
+      const state = await existing.getState();
+      if (state === "waiting" || state === "delayed" || state === "prioritized") {
+        await existing.remove().catch(() => {});
+        removed += 1;
+      }
+    }
+    return removed;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Enqueues a background BullMQ job to safely re-check and unlink unreferenced
+ * media files on disk after a large channel deletion. Returns `false` if Redis
+ * is offline so the caller can fall back to an in-process detached sweep.
+ */
+export async function enqueueReclaimMedia(
+  data: ReclaimMediaJobData
+): Promise<boolean> {
+  if (!data.candidatePaths || data.candidatePaths.length === 0) {
+    return true;
+  }
+  try {
+    await assertRedisAvailable();
+    const queue = getArenaBridgeQueue();
+    await queue.add("reclaim-media", data, {
+      attempts: 2,
+      backoff: {
+        type: "exponential",
+        delay: 5_000,
+      },
+      removeOnComplete: { count: 20, age: 86_400 },
+      removeOnFail: { count: 20, age: 86_400 },
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function enqueuePushToArena(

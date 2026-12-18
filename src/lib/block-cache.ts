@@ -31,13 +31,45 @@ export function setCachedBlockDetail(detail: BlockDetail): void {
   }
 }
 
-export function invalidateCachedBlockDetail(blockId: string | null | undefined): void {
+export function invalidateCachedBlockDetail(
+  blockId: string | null | undefined,
+  options?: { clearPreview?: boolean }
+): void {
   if (!blockId) return;
   const existing = detailCache.get(blockId);
   detailCache.delete(blockId);
+  inflightFetches.delete(blockId);
   if (existing?.arenaBlockId) {
     detailCache.delete(`arena-${existing.arenaBlockId}`);
+    inflightFetches.delete(`arena-${existing.arenaBlockId}`);
   }
+  if (options?.clearPreview) {
+    invalidateCachedBlockPreview(blockId, existing?.arenaBlockId ?? null);
+  }
+}
+
+export function invalidateCachedBlockPreview(
+  blockId: string | null | undefined,
+  arenaBlockId?: number | null
+): void {
+  if (!blockId) return;
+  const existing = previewCache.get(blockId);
+  previewCache.delete(blockId);
+  const resolvedArenaId = arenaBlockId ?? existing?.arenaBlockId ?? null;
+  if (resolvedArenaId) {
+    previewCache.delete(`arena-${resolvedArenaId}`);
+  }
+}
+
+export function clearCachedBlockDetails(): void {
+  detailCache.clear();
+  inflightFetches.clear();
+}
+
+export function clearBlockCache(): void {
+  detailCache.clear();
+  previewCache.clear();
+  inflightFetches.clear();
 }
 
 export function getCachedBlockPreview(blockId: string | null | undefined): BlockSummary | null {

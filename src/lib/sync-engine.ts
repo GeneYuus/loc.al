@@ -15,10 +15,15 @@ import {
   channels,
   comments,
   connections,
+  dismissedFollowedChannels,
   syncRuns,
   userPreferences,
   users,
 } from "@/db/schema";
+import {
+  sanitizeWriteThroughErrorReason,
+  withArenaConnectionRetry,
+} from "@/lib/arena-deadlock-retry";
 import { slugifyTitle } from "@/lib/db-bootstrap";
 import {
   buildArenaBlockUrl,
@@ -1352,6 +1357,16 @@ export async function runUserPullSync(params: {
       }
     }
 
+    // Load user-dismissed external followed channels so Autopilot skips them
+    // until the user explicitly re-mirrors them.
+    const dismissedFollowedRows = await db
+      .select({ arenaChannelId: dismissedFollowedChannels.arenaChannelId })
+      .from(dismissedFollowedChannels)
+      .where(eq(dismissedFollowedChannels.userId, params.userId));
+    const dismissedFollowedChannelIds = new Set<number>(
+      dismissedFollowedRows.map((row) => row.arenaChannelId)
+    );
+
     // Also include up to 6 recently updated followed channels owned by other Are.na users
     // (strictly on-demand, AUP-compliant, mirrored read-only under their remote creators)
     try {
@@ -1363,6 +1378,7 @@ export async function runUserPullSync(params: {
           if (!item || typeof item !== "object") return false;
           const rec = item as unknown as Record<string, unknown>;
           if (rec.type !== "Channel" && rec.base_type !== "Channel") return false;
+          if (dismissedFollowedChannelIds.has(item.id)) return false;
           const owner = (rec.owner ?? rec.user) as
             | { id?: number; slug?: string }
             | undefined;
@@ -1415,6 +1431,16 @@ export async function runUserPullSync(params: {
         .from(channels)
         .where(eq(channels.arenaChannelId, remoteChannel.id))
         .limit(1);
+
+      // Skip dismissed external channels that were intentionally removed locally
+      if (
+        isExternalChannel &&
+        !existingChannel &&
+        dismissedFollowedChannelIds.has(remoteChannel.id)
+      ) {
+        channelsSkippedUnchanged += 1;
+        continue;
+      }
 
       // Respect explicit opt-out ('none') on an existing local channel
       if (existingChannel && existingChannel.bridgeSyncMode === "none") {
@@ -1525,7 +1551,21 @@ export async function runUserPullSync(params: {
       let hasMoreContents = true;
       let fallbackPosition = 0;
 
+      let channelDeletedMidPull = false;
+
       while (hasMoreContents) {
+        if (contentPage > 1) {
+          const [stillExists] = await db
+            .select({ id: channels.id })
+            .from(channels)
+            .where(eq(channels.id, localChannel.id))
+            .limit(1);
+          if (!stillExists) {
+            channelDeletedMidPull = true;
+            break;
+          }
+        }
+
         const pageRes = await client.channels.contents(remoteChannel.slug, {
           page: contentPage,
           per: 50,
@@ -1574,6 +1614,10 @@ export async function runUserPullSync(params: {
         if (hasMoreContents) {
           await sleep(PULL_PAGE_PACING_MS);
         }
+      }
+
+      if (channelDeletedMidPull) {
+        continue;
       }
 
       // Archive-first reconciliation: transition disappeared connections to archived_local_only
@@ -1895,12 +1939,16 @@ export async function runUserPushSync(params: {
                 .where(eq(channels.id, block.linkedChannelId))
                 .limit(1);
               if (linkedCh?.arenaChannelId) {
-                const connRes = await client.connections.create({
-                  connectable_id: linkedCh.arenaChannelId,
-                  connectable_type: "Channel",
-                  channel_ids: [ch.arenaChannelId],
-                  silent: true,
-                });
+                const connRes = await withArenaConnectionRetry(
+                  () =>
+                    client.connections.create({
+                      connectable_id: linkedCh.arenaChannelId!,
+                      connectable_type: "Channel",
+                      channel_ids: [ch.arenaChannelId!],
+                      silent: true,
+                    }),
+                  { lockKey: `${params.userId}:ch:${ch.arenaChannelId}` }
+                );
                 const createdConn = connRes.data?.[0];
                 await db
                   .update(connections)
@@ -2134,12 +2182,16 @@ export async function runUserPushSync(params: {
           // 2b. Push pending connection creation or reordering (silent: true)
           if (currentArenaBlockId && isEligibleForPush(connection)) {
             if (!resolvedConnectionId) {
-              const connRes = await client.connections.create({
-                connectable_id: currentArenaBlockId,
-                connectable_type: "Block",
-                channel_ids: [ch.arenaChannelId],
-                silent: true,
-              });
+              const connRes = await withArenaConnectionRetry(
+                () =>
+                  client.connections.create({
+                    connectable_id: currentArenaBlockId!,
+                    connectable_type: "Block",
+                    channel_ids: [ch.arenaChannelId!],
+                    silent: true,
+                  }),
+                { lockKey: `${params.userId}:ch:${ch.arenaChannelId}` }
+              );
               const createdConn = connRes.data?.[0];
               await db
                 .update(connections)
@@ -2156,10 +2208,14 @@ export async function runUserPushSync(params: {
               connectionsPushed += 1;
               channelChangedRemotely = true;
             } else {
-              await client.connections.move(resolvedConnectionId, {
-                movement: "insert_at",
-                position: posIdx + 1,
-              });
+              await withArenaConnectionRetry(
+                () =>
+                  client.connections.move(resolvedConnectionId!, {
+                    movement: "insert_at",
+                    position: posIdx + 1,
+                  }),
+                { lockKey: `${params.userId}:ch:${ch.arenaChannelId}` }
+              );
               await db
                 .update(connections)
                 .set({
@@ -2470,11 +2526,7 @@ export async function isBlockInBidirectionalChannel(
 }
 
 function formatWriteThroughReason(error: unknown): string {
-  const raw =
-    error instanceof Error && error.message.trim()
-      ? error.message.trim()
-      : "Are.na request failed.";
-  return raw.length > 160 ? `${raw.slice(0, 157)}…` : raw;
+  return sanitizeWriteThroughErrorReason(error);
 }
 
 function isArenaNotFoundError(error: unknown): boolean {
@@ -2612,12 +2664,18 @@ export async function writeThroughConnectToArena(params: {
   }
 
   try {
-    const connRes = await clientResult.client.connections.create({
-      connectable_id: params.connectableId,
-      connectable_type: params.connectableType,
-      channel_ids: [params.channel.arenaChannelId],
-      silent: true,
-    });
+    const connRes = await withArenaConnectionRetry(
+      () =>
+        clientResult.client.connections.create({
+          connectable_id: params.connectableId!,
+          connectable_type: params.connectableType,
+          channel_ids: [params.channel.arenaChannelId!],
+          silent: true,
+        }),
+      {
+        lockKey: `${params.userId}:ch:${params.channel.arenaChannelId}`,
+      }
+    );
     const createdConn = connRes.data?.[0];
     const remoteConnId =
       typeof createdConn?.id === "number" ? createdConn.id : null;
@@ -2744,76 +2802,81 @@ export async function writeThroughBridgeConnectToArena(params: {
     };
   }
 
-  try {
-    const connRes = await clientResult.client.connections.create({
-      connectable_id: params.arenaBlockId,
-      connectable_type: "Block",
-      channel_ids: bidirReady.map((ch) => ch.arenaChannelId),
-      silent: true,
-    });
+  // Sort by ascending arenaChannelId for deterministic lock acquisition order
+  // and execute one channel at a time under a per-channel mutex with deadlock
+  // retry so multi-channel connects never trigger PG::TRDeadlockDetected.
+  const sortedBidirReady = [...bidirReady].sort(
+    (a, b) => a.arenaChannelId - b.arenaChannelId
+  );
 
-    const preSyncedConnections: Record<string, number> = {};
-    const remoteItems = connRes.data ?? [];
-    const byArenaChannelId = new Map<number, string>();
-    for (const ch of bidirReady) {
-      byArenaChannelId.set(ch.arenaChannelId, ch.id);
-    }
+  const preSyncedConnections: Record<string, number> = {};
+  const syncedLocalIds: string[] = [];
+  let lastError: unknown = null;
 
-    remoteItems.forEach((item, index) => {
-      if (typeof item?.id !== "number") return;
-      const rec = item as unknown as {
-        channel_id?: number;
-        channel?: { id?: number };
-      };
-      const matchedArenaChannelId = rec.channel_id ?? rec.channel?.id ?? null;
-      const matchedLocalId =
-        (matchedArenaChannelId !== null
-          ? byArenaChannelId.get(matchedArenaChannelId)
-          : undefined) ?? bidirReady[index]?.id;
-      if (matchedLocalId) {
-        preSyncedConnections[matchedLocalId] = item.id;
+  for (const ch of sortedBidirReady) {
+    try {
+      const connRes = await withArenaConnectionRetry(
+        () =>
+          clientResult.client.connections.create({
+            connectable_id: params.arenaBlockId,
+            connectable_type: "Block",
+            channel_ids: [ch.arenaChannelId],
+            silent: true,
+          }),
+        { lockKey: `${params.userId}:ch:${ch.arenaChannelId}` }
+      );
+      const createdItem = connRes.data?.[0];
+      if (typeof createdItem?.id === "number") {
+        preSyncedConnections[ch.id] = createdItem.id;
       }
-    });
-
-    const readyIds = bidirReady.map((ch) => ch.id);
-    if (readyIds.length > 0) {
-      await db
-        .update(channels)
-        .set({ lastSyncedAt: new Date() })
-        .where(inArray(channels.id, readyIds));
+      syncedLocalIds.push(ch.id);
+    } catch (error) {
+      lastError = error;
     }
+  }
 
-    if (bidirUnmirroredCount > 0) {
-      return {
-        feedback: {
-          status: "queued",
-          action: "connected",
-          channelTitle: summaryTitle,
-          reason: "Synced mirrored channels; remaining local channels queued.",
-        },
-        preSyncedConnections,
-      };
-    }
+  if (syncedLocalIds.length > 0) {
+    await db
+      .update(channels)
+      .set({ lastSyncedAt: new Date() })
+      .where(inArray(channels.id, syncedLocalIds));
+  }
 
-    return {
-      feedback: {
-        status: "synced",
-        action: "connected",
-        channelTitle: summaryTitle,
-      },
-      preSyncedConnections,
-    };
-  } catch (error) {
+  if (lastError !== null) {
     return {
       feedback: {
         status: "queued",
         action: "connected",
         channelTitle: summaryTitle,
-        reason: formatWriteThroughReason(error),
+        reason:
+          syncedLocalIds.length > 0
+            ? "Synced available channels; remaining queued for retry."
+            : formatWriteThroughReason(lastError),
       },
-      preSyncedConnections: {},
+      preSyncedConnections,
     };
   }
+
+  if (bidirUnmirroredCount > 0) {
+    return {
+      feedback: {
+        status: "queued",
+        action: "connected",
+        channelTitle: summaryTitle,
+        reason: "Synced mirrored channels; remaining local channels queued.",
+      },
+      preSyncedConnections,
+    };
+  }
+
+  return {
+    feedback: {
+      status: "synced",
+      action: "connected",
+      channelTitle: summaryTitle,
+    },
+    preSyncedConnections,
+  };
 }
 
 /**
@@ -2866,7 +2929,10 @@ export async function writeThroughDisconnectFromArena(params: {
   }
 
   try {
-    await clientResult.client.connections.delete(params.arenaConnectionId);
+    await withArenaConnectionRetry(
+      () => clientResult.client.connections.delete(params.arenaConnectionId!),
+      { lockKey: `${params.userId}:del:${params.arenaConnectionId}` }
+    );
     return {
       status: "synced",
       action: "disconnected",
@@ -3015,12 +3081,16 @@ export async function writeThroughCreateBlockToArena(params: {
         };
       }
 
-      const connRes = await clientResult.client.connections.create({
-        connectable_id: params.linkedArenaChannelId,
-        connectable_type: "Channel",
-        channel_ids: [params.channel.arenaChannelId],
-        silent: true,
-      });
+      const connRes = await withArenaConnectionRetry(
+        () =>
+          clientResult.client.connections.create({
+            connectable_id: params.linkedArenaChannelId!,
+            connectable_type: "Channel",
+            channel_ids: [params.channel.arenaChannelId!],
+            silent: true,
+          }),
+        { lockKey: `${params.userId}:ch:${params.channel.arenaChannelId}` }
+      );
       const remoteConnId =
         typeof connRes.data?.[0]?.id === "number" ? connRes.data[0].id : null;
 

@@ -50,6 +50,7 @@ import type {
   ProfileSortMode,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { subscribeVaultMutation } from "@/lib/vault-events";
 
 type ProfileTab = "channels" | "blocks" | "collected";
 type VisibilityFilter = "all" | ChannelVisibility;
@@ -319,9 +320,17 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
   );
 
   useEffect(() => {
-    return subscribeBlockCreatedEvent(() => {
+    const unsubCreated = subscribeBlockCreatedEvent(() => {
       reload();
     });
+    const unsubVault = subscribeVaultMutation((event) => {
+      if (event.kind === "block-created") return;
+      reload();
+    });
+    return () => {
+      unsubCreated();
+      unsubVault();
+    };
   }, [reload]);
 
   useEffect(() => {

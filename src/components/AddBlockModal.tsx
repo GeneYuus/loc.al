@@ -46,6 +46,10 @@ import {
   validateUploadFile,
 } from "@/lib/upload-queue";
 import { cn } from "@/lib/utils";
+import {
+  emitVaultMutation,
+  subscribeVaultMutation,
+} from "@/lib/vault-events";
 
 const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
   open: "Open",
@@ -101,6 +105,7 @@ export function AddBlockModal({
   const [newChannelVisibility, setNewChannelVisibility] =
     useState<ChannelVisibility>("closed");
   const [creatingChannel, setCreatingChannel] = useState(false);
+  const [vaultRevision, setVaultRevision] = useState(0);
 
   const [submitting, setSubmitting] = useState(false);
   const [statusLabel, setStatusLabel] = useState<string | null>(null);
@@ -158,6 +163,21 @@ export function AddBlockModal({
     onClose: handleClose,
   });
 
+  useEffect(() => {
+    if (!open) return;
+    return subscribeVaultMutation((event) => {
+      if (
+        event.kind === "channel-created" ||
+        event.kind === "channel-updated" ||
+        event.kind === "channel-deleted" ||
+        event.kind === "mirror-removed" ||
+        event.kind === "sync-completed"
+      ) {
+        setVaultRevision((n) => n + 1);
+      }
+    });
+  }, [open]);
+
   // Load owned channels whenever the modal opens and auto-select current route's channel
   useEffect(() => {
     if (!open) return;
@@ -179,7 +199,13 @@ export function AddBlockModal({
         );
         setChannels(ordered);
         setCurrentChannelId(currentMatch?.id ?? null);
-        setSelectedChannelIds(currentMatch ? [currentMatch.id] : []);
+        setSelectedChannelIds((prev) => {
+          if (vaultRevision > 0) {
+            const validIds = new Set(ordered.map((c) => c.id));
+            return prev.filter((id) => validIds.has(id));
+          }
+          return currentMatch ? [currentMatch.id] : [];
+        });
         setChannelsLoaded(true);
       })
       .catch(() => {
@@ -191,7 +217,7 @@ export function AddBlockModal({
     return () => {
       cancelled = true;
     };
-  }, [open, pathname, defaultChannelId]);
+  }, [open, pathname, defaultChannelId, vaultRevision]);
 
   const detected = useMemo(
     () => classifySmartBlockInput(inputValue),
@@ -303,6 +329,11 @@ export function AddBlockModal({
           : [...prev, createdChannel.id]
       );
       setChannelQuery("");
+      emitVaultMutation({
+        kind: "channel-created",
+        channelId: createdChannel.id,
+        channelSlug: createdChannel.slug,
+      });
     } catch {
       setError("Network error while creating channel.");
     } finally {
@@ -524,6 +555,11 @@ export function AddBlockModal({
 
       if (createdEvents.length > 0) {
         emitArenaSyncToast(lastArenaSync);
+        emitVaultMutation({
+          kind: "block-created",
+          channelId: primaryChannelId,
+          blockIds: createdEvents.map((ev) => ev.block.id),
+        });
       }
 
       const finalError = firstFileError ?? textOrUrlError;

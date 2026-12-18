@@ -70,6 +70,14 @@ const nextConfig: NextConfig = {
           { key: 'Content-Security-Policy', value: cspDirectives.join('; ') },
         ],
       },
+      {
+        source: '/api/:resource(channels|blocks|feed|search|sync|connections|users)',
+        headers: [{ key: 'Cache-Control', value: 'no-store, max-age=0' }],
+      },
+      {
+        source: '/api/:resource(channels|blocks|feed|search|sync|connections|users)/:path*',
+        headers: [{ key: 'Cache-Control', value: 'no-store, max-age=0' }],
+      },
     ];
   },
   webpack: (config, { dev }) => {

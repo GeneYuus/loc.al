@@ -28,6 +28,7 @@ import type {
   ChannelViewMode,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { emitVaultMutation } from "@/lib/vault-events";
 
 const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
   open: "Open",
@@ -135,6 +136,11 @@ export function ChannelHeader({
         return;
       }
       emitArenaSyncToast(payload.arenaSync);
+      emitVaultMutation({
+        kind: "channel-updated",
+        channelId: payload.channel.id,
+        channelSlug: payload.channel.slug,
+      });
       onChannelUpdated(payload.channel);
       setModalOpen(false);
     } catch {
@@ -157,6 +163,11 @@ export function ChannelHeader({
         setError(payload.error ?? "Failed to delete channel.");
         return;
       }
+      emitVaultMutation({
+        kind: "channel-deleted",
+        channelId: channel.id,
+        channelSlug: channel.slug,
+      });
       setModalOpen(false);
       onChannelDeleted();
     } catch {
@@ -181,6 +192,11 @@ export function ChannelHeader({
         setError(payload.error ?? "Failed to remove local mirror.");
         return;
       }
+      emitVaultMutation({
+        kind: "mirror-removed",
+        channelId: channel.id,
+        channelSlug: channel.slug,
+      });
       setModalOpen(false);
       onChannelDeleted();
     } catch {

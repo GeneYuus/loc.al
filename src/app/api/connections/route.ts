@@ -25,6 +25,7 @@ import {
   getDemoBlockDetail,
   updateDemoConnection,
 } from "@/lib/demo-store";
+import { withArenaConnectionRetry } from "@/lib/arena-deadlock-retry";
 import { invalidateMediaAuthCache } from "@/lib/media-access";
 import { scheduleDebouncedUserPush } from "@/lib/queue";
 import {
@@ -349,17 +350,52 @@ export async function POST(request: NextRequest) {
     }
 
     const isBidirectional = targetChannel.bridgeSyncMode === "bidirectional";
-    const [created] = await db
-      .insert(connections)
-      .values({
-        channelId,
-        blockId,
-        connectedById: owner.id,
-        position,
-        isPinned: isPinned ?? false,
-        syncState: isBidirectional ? "pending_push" : "local_only",
-      })
-      .returning();
+    const insertedRows = await withArenaConnectionRetry(
+      () =>
+        db
+          .insert(connections)
+          .values({
+            channelId,
+            blockId,
+            connectedById: owner.id,
+            position,
+            isPinned: isPinned ?? false,
+            syncState: isBidirectional ? "pending_push" : "local_only",
+          })
+          .onConflictDoNothing({
+            target: [connections.channelId, connections.blockId],
+          })
+          .returning(),
+      { lockKey: `local-conn:${channelId}` }
+    );
+
+    const created = insertedRows[0];
+    if (!created) {
+      // Another concurrent request created this exact connection simultaneously
+      const [racedExisting] = await db
+        .select()
+        .from(connections)
+        .where(
+          and(
+            eq(connections.channelId, channelId),
+            eq(connections.blockId, blockId)
+          )
+        )
+        .limit(1);
+      if (racedExisting) {
+        return NextResponse.json({
+          connection: {
+            ...racedExisting,
+            connectedAt: racedExisting.connectedAt.toISOString(),
+          },
+          alreadyConnected: true,
+        });
+      }
+      return NextResponse.json(
+        { error: "Failed to persist connection." },
+        { status: 500 }
+      );
+    }
 
     let connectableId: number | null = targetBlock.arenaBlockId;
     const connectableType: "Block" | "Channel" =

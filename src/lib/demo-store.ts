@@ -179,6 +179,7 @@ interface DemoStoreData {
   connections: DemoConnectionRecord[];
   comments: DemoCommentRecord[];
   discoveryItems: DemoDiscoveryRecord[];
+  dismissedFollowedArenaChannelIds?: number[];
 }
 
 export const DEMO_OWNER_ID = "00000000-0000-4000-8000-000000000001";
@@ -2855,6 +2856,18 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
   const now = new Date();
   const nowIso = now.toISOString();
 
+  // Manual mirror clears any prior Autopilot dismissal for this external channel
+  if (
+    typeof input.channel.arenaChannelId === "number" &&
+    Array.isArray(store.dismissedFollowedArenaChannelIds) &&
+    store.dismissedFollowedArenaChannelIds.includes(input.channel.arenaChannelId)
+  ) {
+    store.dismissedFollowedArenaChannelIds =
+      store.dismissedFollowedArenaChannelIds.filter(
+        (id) => id !== input.channel.arenaChannelId
+      );
+  }
+
   const { user: channelOwner } = upsertDemoRemoteUser(store, {
     arenaUserId: input.channel.ownerArenaUserId ?? null,
     slug: input.channel.ownerSlug,
@@ -3646,15 +3659,28 @@ export async function updateDemoFollowedChannelMirror(
   return toChannelSummary(store, target, false);
 }
 
+export async function isDemoFollowedChannelDismissed(
+  arenaChannelId: number
+): Promise<boolean> {
+  const store = await ensureDemoStoreLoaded();
+  return Boolean(
+    store.dismissedFollowedArenaChannelIds?.includes(arenaChannelId)
+  );
+}
+
 export async function removeDemoFollowedChannelMirror(
   channelId: string
 ): Promise<{
   removed: boolean;
+  removedChannelId?: string;
+  removedChannelSlug?: string;
   removedChannelTitle?: string;
   removedOrphanBlocks: number;
   preservedCollectedBlocks: number;
   removedMediaFiles: number;
   freedBytes: number;
+  backgroundMediaCleanup: boolean;
+  queuedMediaFiles: number;
 }> {
   const store = await ensureDemoStoreLoaded();
   const idx = store.channels.findIndex(
@@ -3670,10 +3696,21 @@ export async function removeDemoFollowedChannelMirror(
       preservedCollectedBlocks: 0,
       removedMediaFiles: 0,
       freedBytes: 0,
+      backgroundMediaCleanup: false,
+      queuedMediaFiles: 0,
     };
   }
 
   const [removedChannel] = store.channels.splice(idx, 1);
+  if (typeof removedChannel.arenaChannelId === "number") {
+    const existing = store.dismissedFollowedArenaChannelIds ?? [];
+    if (!existing.includes(removedChannel.arenaChannelId)) {
+      store.dismissedFollowedArenaChannelIds = [
+        ...existing,
+        removedChannel.arenaChannelId,
+      ];
+    }
+  }
   const candidateBlockIds = new Set<string>();
   const keptConnections = [];
   for (const conn of store.connections) {
@@ -3751,11 +3788,15 @@ export async function removeDemoFollowedChannelMirror(
   await persistDemoStore(store);
   return {
     removed: true,
+    removedChannelId: removedChannel.id,
+    removedChannelSlug: removedChannel.slug,
     removedChannelTitle: removedChannel.title,
     removedOrphanBlocks,
     preservedCollectedBlocks,
     removedMediaFiles,
     freedBytes,
+    backgroundMediaCleanup: false,
+    queuedMediaFiles: 0,
   };
 }
 

@@ -41,6 +41,7 @@ import {
 } from "@/lib/route-cache";
 import type { QuotaSummaryResponse, SyncStatusResponse } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { subscribeVaultMutation } from "@/lib/vault-events";
 
 const DiscoveryCacheSettingsPanel = dynamic(
   () =>
@@ -248,6 +249,21 @@ export function SettingsWorkspace() {
       cancelled = true;
       controller.abort();
     };
+  }, [authenticated, fetchSyncStatus]);
+
+  // Keep Settings live-indexed whenever channels, mirrors, or syncs change anywhere
+  useEffect(() => {
+    if (!authenticated) return;
+    return subscribeVaultMutation((event) => {
+      const includeQuota =
+        event.kind === "channel-deleted" ||
+        event.kind === "mirror-removed" ||
+        event.kind === "sync-completed";
+      void fetchSyncStatus(true, {
+        includeQuota,
+        skipRemoteProbe: true,
+      });
+    });
   }, [authenticated, fetchSyncStatus]);
 
   const effectiveStatus = authenticated ? status : null;
