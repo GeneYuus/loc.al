@@ -18,7 +18,8 @@ import {
 } from "lucide-react";
 import { ArenaIcon } from "@/components/ArenaIcon";
 import { ConnectPopover } from "@/components/ConnectPopover";
-import { isSafeHttpUrl, toMediaUrl } from "@/lib/media-url";
+import { resolveBlockPresentation } from "@/lib/block-media";
+import { isSafeHttpUrl } from "@/lib/media-url";
 import type { BlockSummary, ConnectionWithBlock } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -41,40 +42,26 @@ export interface ChannelTableViewProps {
 }
 
 function getDisplayTitle(block: BlockSummary): string {
-  return (
-    block.title?.trim() ||
-    block.linkedChannel?.title?.trim() ||
-    `Untitled ${block.type}`
-  );
-}
-
-function formatHostname(url: string | null): string {
-  if (!url) return "";
-  try {
-    return new URL(url).hostname.replace(/^www\./, "");
-  } catch {
-    return url;
-  }
+  return resolveBlockPresentation(block).displayTitle;
 }
 
 function ThumbnailCell({ block }: { block: BlockSummary }) {
-  const thumbUrl = toMediaUrl(block.thumbFilePath || block.localFilePath);
-  const isImage =
-    Boolean(thumbUrl) &&
-    (block.type === "Image" ||
-      block.type === "Link" ||
-      block.type === "Media" ||
-      block.mimeType?.startsWith("image/"));
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const presentation = resolveBlockPresentation(block);
+  const thumbUrl = presentation.previewImageUrl;
+  const imgFailed = Boolean(thumbUrl && failedUrl === thumbUrl);
+  const showThumb = Boolean(thumbUrl && !imgFailed);
 
-  if (isImage && thumbUrl) {
+  if (showThumb && thumbUrl) {
     return (
       <div className="h-10 w-10 shrink-0 overflow-hidden rounded-[2px] border border-arena-border bg-arena-surface">
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
           src={thumbUrl}
-          alt={block.altText || block.title || block.type}
+          alt={block.altText || presentation.displayTitle}
           referrerPolicy="no-referrer"
           loading="lazy"
+          onError={() => setFailedUrl(thumbUrl)}
           className="h-full w-full object-cover"
         />
       </div>
@@ -83,13 +70,19 @@ function ThumbnailCell({ block }: { block: BlockSummary }) {
 
   return (
     <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[2px] border border-arena-border bg-arena-surface text-arena-fg-muted">
-      {block.type === "Text" && <FileText className="h-4 w-4" aria-hidden="true" />}
-      {block.type === "Link" && <Globe className="h-4 w-4" aria-hidden="true" />}
-      {block.type === "Attachment" && (
+      {presentation.effectiveType === "Text" && (
+        <FileText className="h-4 w-4" aria-hidden="true" />
+      )}
+      {presentation.effectiveType === "Link" && (
+        <Globe className="h-4 w-4" aria-hidden="true" />
+      )}
+      {presentation.effectiveType === "Attachment" && (
         <Paperclip className="h-4 w-4" aria-hidden="true" />
       )}
-      {block.type === "Media" && <Film className="h-4 w-4" aria-hidden="true" />}
-      {block.type === "Channel" && (
+      {presentation.effectiveType === "Media" && (
+        <Film className="h-4 w-4" aria-hidden="true" />
+      )}
+      {presentation.effectiveType === "Channel" && (
         <ArenaIcon
           name={
             block.linkedChannel?.visibility === "open"
@@ -101,7 +94,7 @@ function ThumbnailCell({ block }: { block: BlockSummary }) {
           size={14}
         />
       )}
-      {block.type === "Image" && (
+      {presentation.effectiveType === "Image" && (
         <ImageIcon className="h-4 w-4" aria-hidden="true" />
       )}
     </div>
@@ -279,14 +272,14 @@ export function ChannelTableView({
           <tbody className="divide-y divide-arena-border">
             {sortedConnections.map((conn) => {
               const { block } = conn;
-              const safeSourceUrl = isSafeHttpUrl(block.sourceUrl)
-                ? block.sourceUrl
-                : null;
               const safeArenaUrl = isSafeHttpUrl(block.arenaSourceUrl)
                 ? block.arenaSourceUrl
                 : null;
               const isConnectOpen = connectTargetId === conn.connectionId;
 
+              const presentation = resolveBlockPresentation(block);
+              const rowSafeSourceUrl = presentation.safeSourceUrl;
+              const rowSnippet = presentation.webSnippet;
               return (
                 <tr
                   key={conn.connectionId}
@@ -296,7 +289,7 @@ export function ChannelTableView({
                     <button
                       type="button"
                       onClick={() => onOpenBlock(block)}
-                      aria-label={`Inspect ${getDisplayTitle(block)}`}
+                      aria-label={`Inspect ${presentation.displayTitle}`}
                       className="block cursor-pointer"
                     >
                       <ThumbnailCell block={block} />
@@ -313,12 +306,13 @@ export function ChannelTableView({
                           <ArenaIcon name="Pin" size={11} />
                         </span>
                       )}
-                      {block.type === "Channel" && block.linkedChannel ? (
+                      {presentation.effectiveType === "Channel" &&
+                      block.linkedChannel ? (
                         <Link
                           href={`/${encodeURIComponent(block.linkedChannel.ownerUsername)}/${encodeURIComponent(block.linkedChannel.slug)}`}
                           className="truncate font-medium text-arena-fg hover:underline"
                         >
-                          {getDisplayTitle(block)}
+                          {presentation.displayTitle}
                         </Link>
                       ) : (
                         <button
@@ -326,19 +320,19 @@ export function ChannelTableView({
                           onClick={() => onOpenBlock(block)}
                           className="truncate text-left font-medium text-arena-fg hover:underline cursor-pointer"
                         >
-                          {getDisplayTitle(block)}
+                          {presentation.displayTitle}
                         </button>
                       )}
                     </div>
-                    {block.descriptionMd && (
+                    {rowSnippet && (
                       <p className="mt-0.5 truncate text-[11px] text-arena-fg-muted">
-                        {block.descriptionMd}
+                        {rowSnippet}
                       </p>
                     )}
                   </td>
 
                   <td className="whitespace-nowrap px-3 py-2.5 text-arena-fg-secondary">
-                    {block.type}
+                    {presentation.effectiveType}
                   </td>
 
                   <td className="whitespace-nowrap px-3 py-2.5">
@@ -375,15 +369,15 @@ export function ChannelTableView({
                   </td>
 
                   <td className="max-w-[180px] px-3 py-2.5">
-                    {safeSourceUrl ? (
+                    {rowSafeSourceUrl ? (
                       <a
-                        href={safeSourceUrl}
+                        href={rowSafeSourceUrl}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex max-w-full items-center gap-1 text-arena-fg-muted hover:text-arena-fg hover:underline"
                       >
                         <span className="truncate">
-                          {formatHostname(safeSourceUrl)}
+                          {presentation.hostname || rowSafeSourceUrl}
                         </span>
                         <ExternalLink
                           className="h-3 w-3 shrink-0"

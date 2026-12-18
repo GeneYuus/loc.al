@@ -6,6 +6,7 @@ import {
 } from "@/lib/arena-bridge";
 import { getOptionalSession, resolveArenaTokenForUser } from "@/lib/auth";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
+import { annotateRemoteLocalImports } from "@/lib/local-import-lookup";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -69,6 +70,14 @@ export async function GET(request: NextRequest) {
       actorUserId,
       refresh,
     });
+
+    await annotateRemoteLocalImports({
+      viewerUserId: actorUserId,
+      channel: result.channel,
+      channels: result.channels,
+      blocks: result.blocks,
+    }).catch(() => undefined);
+
     return NextResponse.json(result);
   } catch (error) {
     return arenaBridgeErrorResponse(error);

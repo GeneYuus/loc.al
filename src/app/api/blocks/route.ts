@@ -34,6 +34,8 @@ import {
   listDemoBlocks,
 } from "@/lib/demo-store";
 import { invalidateMediaAuthCache } from "@/lib/media-access";
+import { detectCanonicalMediaFromUrl } from "@/lib/block-media";
+import { triggerBackgroundBlockRepairOnce } from "@/lib/block-repair";
 import { scheduleDebouncedUserPush } from "@/lib/queue";
 import { SsrfBlockedError, scrapeUrl } from "@/lib/scraper";
 import { BLOCK_SUMMARY_COLUMNS } from "@/lib/serializers";
@@ -138,6 +140,7 @@ export async function GET(request: NextRequest) {
     }
 
     await ensureDbAndOwner();
+    triggerBackgroundBlockRepairOnce();
     const session = await getOptionalSession(request);
     const hasValidApiKey = Boolean(request.headers.get("x-local-api-key"));
     const viewerId = session
@@ -466,13 +469,44 @@ export async function POST(request: NextRequest) {
           );
         }
 
-        // In preview demo mode, store a lightweight bookmark block without heavy external scraping
+        let scraped = null;
+        try {
+          scraped = await scrapeUrl(parsedUrl.href);
+        } catch (err) {
+          if (err instanceof SsrfBlockedError) {
+            return NextResponse.json({ error: err.message }, { status: 400 });
+          }
+          // Fall back cleanly if the preview environment cannot reach the target host
+        }
+
+        const canonicalHint = detectCanonicalMediaFromUrl(
+          parsedUrl.href,
+          data.title?.trim() || scraped?.title || null
+        );
+        const resolvedType =
+          scraped?.blockType === "Media" ||
+          Boolean(scraped?.embedHtml) ||
+          canonicalHint?.kind === "embed"
+            ? "Media"
+            : "Link";
+
         const created = await createDemoBlock({
-          type: "Link",
-          title: data.title?.trim() || parsedUrl.hostname,
+          type: resolvedType,
+          title:
+            data.title?.trim() ||
+            scraped?.title ||
+            parsedUrl.hostname.replace(/^www\./, ""),
           descriptionMd:
-            data.descriptionMd?.trim() || `Saved bookmark: ${parsedUrl.href}`,
-          sourceUrl: parsedUrl.href,
+            data.descriptionMd?.trim() || scraped?.description || null,
+          contentMd: scraped?.excerptMd ?? null,
+          sourceUrl: scraped?.finalUrl ?? parsedUrl.href,
+          embedHtml: scraped?.embedHtml ?? canonicalHint?.embedHtml ?? null,
+          localFilePath: scraped?.localFilePath ?? null,
+          thumbFilePath: scraped?.thumbFilePath ?? null,
+          mimeType: scraped?.mimeType ?? null,
+          fileSizeBytes: scraped?.fileSizeBytes ?? null,
+          width: scraped?.width ?? null,
+          height: scraped?.height ?? null,
           channelId: data.channelId ?? null,
         });
         return NextResponse.json(

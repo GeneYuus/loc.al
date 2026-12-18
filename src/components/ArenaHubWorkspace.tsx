@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowRight,
+  Check,
   ChevronDown,
   ChevronUp,
   Download,
@@ -348,9 +349,19 @@ function RemoteBlockTile({
         >
           {displayTitle}
         </button>
-        <span className="arena-mono-axis shrink-0 text-[11px] text-arena-fg-muted">
-          {block.authorSlug ? `@${block.authorSlug}` : block.type}
-        </span>
+        {block.localImport?.imported ? (
+          <span
+            className="inline-flex shrink-0 items-center gap-1 text-[11px] text-arena-fg-muted"
+            title="Already imported to loc.al"
+          >
+            <Check className="h-3 w-3" aria-hidden="true" />
+            <span>Imported</span>
+          </span>
+        ) : (
+          <span className="arena-mono-axis shrink-0 text-[11px] text-arena-fg-muted">
+            {block.authorSlug ? `@${block.authorSlug}` : block.type}
+          </span>
+        )}
       </div>
     </article>
   );
@@ -1265,7 +1276,7 @@ export function ArenaHubWorkspace() {
           {inspectResult?.channel && (
             <section className="flex flex-col justify-between gap-4 border-y border-arena-border py-5 md:flex-row md:items-center">
               <div className="min-w-0 space-y-1">
-                <div className="flex items-center gap-2 text-xs text-arena-fg-muted">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-arena-fg-muted">
                   <span
                     className={VISIBILITY_TEXT[inspectResult.channel.visibility]}
                   >
@@ -1283,6 +1294,26 @@ export function ArenaHubWorkspace() {
                   <span className="arena-mono-axis tabular-nums">
                     {inspectResult.channel.blockCount} blocks
                   </span>
+                  {inspectResult.channel.localImport?.imported && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <Link
+                        href={`/${encodeURIComponent(inspectResult.channel.localImport.localOwnerUsername)}/${encodeURIComponent(inspectResult.channel.localImport.localChannelSlug)}`}
+                        className="inline-flex items-center gap-1 text-arena-fg hover:underline"
+                        title="Open imported local channel"
+                      >
+                        <Check className="h-3 w-3" aria-hidden="true" />
+                        <span>Imported</span>
+                        {inspectResult.channel.localImport.importedBlockCount >
+                          0 && (
+                          <span className="arena-mono-axis tabular-nums text-arena-fg-muted">
+                            ({inspectResult.channel.localImport.importedBlockCount}
+                            /{inspectResult.channel.blockCount})
+                          </span>
+                        )}
+                      </Link>
+                    </>
+                  )}
                 </div>
                 <h2
                   className={cn(
@@ -1342,7 +1373,11 @@ export function ArenaHubWorkspace() {
                     >
                       <Download className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>
-                        {syncingChannel ? "Queueing…" : "Mirror Channel"}
+                        {syncingChannel
+                          ? "Queueing…"
+                          : ch.localImport?.imported
+                            ? "Re-sync Channel"
+                            : "Mirror Channel"}
                       </span>
                     </button>
                     <a
@@ -1404,9 +1439,23 @@ export function ArenaHubWorkspace() {
                         />
                         <span className="truncate">{ch.title}</span>
                       </button>
-                      <p className="arena-mono-axis text-[11px] text-arena-fg-muted">
-                        {ch.ownerSlug ? `@${ch.ownerSlug}` : "Are.na"} ·{" "}
-                        {ch.blockCount} blocks
+                      <p className="arena-mono-axis flex flex-wrap items-center gap-x-1.5 text-[11px] text-arena-fg-muted">
+                        <span>
+                          {ch.ownerSlug ? `@${ch.ownerSlug}` : "Are.na"} ·{" "}
+                          {ch.blockCount} blocks
+                        </span>
+                        {ch.localImport?.imported && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <Link
+                              href={`/${encodeURIComponent(ch.localImport.localOwnerUsername)}/${encodeURIComponent(ch.localImport.localChannelSlug)}`}
+                              className="inline-flex items-center gap-0.5 font-sans text-arena-fg hover:underline"
+                            >
+                              <Check className="h-2.5 w-2.5" aria-hidden="true" />
+                              <span>Imported</span>
+                            </Link>
+                          </>
+                        )}
                       </p>
                     </div>
                     <div className="flex items-center justify-between gap-2 pt-1 text-xs">
@@ -1423,7 +1472,7 @@ export function ArenaHubWorkspace() {
                         onClick={() => void handleMirrorEntireChannel(ch)}
                         className="cursor-pointer font-medium text-arena-fg hover:underline disabled:opacity-50"
                       >
-                        Mirror →
+                        {ch.localImport?.imported ? "Re-sync →" : "Mirror →"}
                       </button>
                     </div>
                   </div>

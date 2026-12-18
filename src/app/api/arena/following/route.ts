@@ -10,14 +10,21 @@ import {
   normalizeArenaGroup,
   normalizeArenaUser,
 } from "@/lib/arena-mirror";
+import {
+  listLocalArenaSocialGraph,
+  syncArenaSocialGraph,
+} from "@/lib/arena-social-sync";
 import { createArenaV3ClientForUser } from "@/lib/arena-v3-client";
 import { getOptionalSession } from "@/lib/auth";
+import { isAllowedCookieOrigin } from "@/lib/auth-policy";
 import { getDemoArenaConnectionSummary } from "@/lib/demo-arena-cred";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
+import { annotateRemoteLocalImports } from "@/lib/local-import-lookup";
 import type {
   ArenaFollowingResponse,
   ArenaGroupSummary,
   ArenaRemoteUserProfile,
+  ArenaSocialRelation,
   BridgeRemoteChannelPreview,
 } from "@/lib/types";
 
@@ -57,11 +64,19 @@ export async function GET(request: NextRequest) {
     Math.max(1, Number(searchParams.get("per") ?? 24) || 24),
     50
   );
+  const rawRelation = searchParams.get("relation")?.trim().toLowerCase();
+  const relation: ArenaSocialRelation =
+    rawRelation === "followers" ? "followers" : "following";
+  const rawSource = searchParams.get("source")?.trim().toLowerCase();
+  const forceLive = rawSource === "live";
+
   const rawType = searchParams.get("type")?.trim();
   const filterType =
-    rawType === "User" || rawType === "Channel" || rawType === "Group"
-      ? rawType
-      : undefined;
+    relation === "followers"
+      ? "User"
+      : rawType === "User" || rawType === "Channel" || rawType === "Group"
+        ? rawType
+        : undefined;
   const requestedUsername = searchParams.get("username")?.trim() || null;
 
   if (requestedUsername && !USERNAME_RE.test(requestedUsername)) {
@@ -75,7 +90,8 @@ export async function GET(request: NextRequest) {
 
   try {
     const session = demoMode ? null : await getOptionalSession(request);
-    const client = await createArenaV3ClientForUser(session?.user.id ?? null, {
+    const viewerUserId = session?.user.id ?? null;
+    const client = await createArenaV3ClientForUser(viewerUserId, {
       mode: "interactive",
     });
 
@@ -83,20 +99,6 @@ export async function GET(request: NextRequest) {
     let targetUsername = requestedUsername;
 
     if (!targetRef) {
-      if (!client.isAuthenticated) {
-        const empty: ArenaFollowingResponse = {
-          connected: false,
-          targetArenaUsername: null,
-          users: [],
-          channels: [],
-          groups: [],
-          meta: { page, per, totalCount: 0, hasMorePages: false },
-          notice:
-            "Connect your Are.na Personal Access Token (or specify an Are.na username) to browse followed users, channels, and groups.",
-        };
-        return NextResponse.json(empty);
-      }
-
       if (demoMode) {
         const demoCred = getDemoArenaConnectionSummary();
         targetRef = demoCred?.arenaUsername ?? demoCred?.arenaUserId ?? null;
@@ -109,6 +111,62 @@ export async function GET(request: NextRequest) {
         targetUsername = session?.arenaConnection?.arenaUsername ?? null;
       }
 
+      // Local-first social graph when browsing own connected account
+      if (!forceLive) {
+        const localGraph = await listLocalArenaSocialGraph({
+          userId: viewerUserId,
+          relation,
+          filterType: relation === "followers" ? "User" : filterType,
+          page,
+          per,
+        });
+
+        if (localGraph.hasSnapshot) {
+          await annotateRemoteLocalImports({
+            viewerUserId,
+            channels: localGraph.channels,
+          }).catch(() => undefined);
+
+          const payload: ArenaFollowingResponse = {
+            connected: client.isAuthenticated,
+            targetArenaUsername:
+              targetUsername ?? (targetRef ? String(targetRef) : null),
+            relation,
+            source: "local_cache",
+            syncedAt: localGraph.syncedAt,
+            counts: localGraph.counts,
+            users: localGraph.users,
+            channels: localGraph.channels,
+            groups: localGraph.groups,
+            meta: {
+              page,
+              per,
+              totalCount: localGraph.totalCount,
+              hasMorePages: localGraph.hasMorePages,
+            },
+            notice: null,
+          };
+          return NextResponse.json(payload);
+        }
+      }
+
+      if (!client.isAuthenticated) {
+        const empty: ArenaFollowingResponse = {
+          connected: false,
+          targetArenaUsername: null,
+          relation,
+          source: "arena_live",
+          syncedAt: null,
+          users: [],
+          channels: [],
+          groups: [],
+          meta: { page, per, totalCount: 0, hasMorePages: false },
+          notice:
+            "Connect your Are.na Personal Access Token (or specify an Are.na username) to browse followed users, followers, channels, and groups.",
+        };
+        return NextResponse.json(empty);
+      }
+
       if (!targetRef) {
         const me = await client.me.get();
         targetRef = me.slug || me.id;
@@ -116,11 +174,17 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    const res = await client.users.following(targetRef, {
-      page,
-      per,
-      ...(filterType ? { type: filterType } : {}),
-    });
+    const res =
+      relation === "followers"
+        ? await client.users.followers(targetRef, {
+            page,
+            per,
+          })
+        : await client.users.following(targetRef, {
+            page,
+            per,
+            ...(filterType ? { type: filterType } : {}),
+          });
 
     const users: ArenaRemoteUserProfile[] = [];
     const channels: BridgeRemoteChannelPreview[] = [];
@@ -136,9 +200,17 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    await annotateRemoteLocalImports({
+      viewerUserId,
+      channels,
+    }).catch(() => undefined);
+
     const payload: ArenaFollowingResponse = {
       connected: client.isAuthenticated,
       targetArenaUsername: targetUsername ?? String(targetRef),
+      relation,
+      source: "arena_live",
+      syncedAt: null,
       users,
       channels,
       groups,
@@ -154,6 +226,77 @@ export async function GET(request: NextRequest) {
     };
 
     return NextResponse.json(payload);
+  } catch (error) {
+    return arenaBridgeErrorResponse(error);
+  }
+}
+
+export async function POST(request: NextRequest) {
+  if (!isAllowedCookieOrigin(request)) {
+    return NextResponse.json(
+      { error: "Cross-origin requests are not permitted." },
+      { status: 403 }
+    );
+  }
+
+  const demoMode = isDemoModeEnabled();
+
+  try {
+    const session = demoMode ? null : await getOptionalSession(request);
+    if (!demoMode && !session?.user) {
+      return NextResponse.json(
+        { error: "Sign in to sync your Are.na following and followers." },
+        { status: 401 }
+      );
+    }
+
+    const viewerUserId = session?.user.id ?? null;
+    const client = await createArenaV3ClientForUser(viewerUserId, {
+      mode: "interactive",
+    });
+
+    if (!client.isAuthenticated) {
+      return NextResponse.json(
+        {
+          error:
+            "Connect your Are.na Personal Access Token before syncing Following & Followers.",
+        },
+        { status: 400 }
+      );
+    }
+
+    let targetRef: string | number | null = null;
+    let targetUsername: string | null = null;
+
+    if (demoMode) {
+      const demoCred = getDemoArenaConnectionSummary();
+      targetRef = demoCred?.arenaUsername ?? demoCred?.arenaUserId ?? null;
+      targetUsername = demoCred?.arenaUsername ?? null;
+    } else {
+      targetRef =
+        session?.arenaConnection?.arenaUsername ??
+        session?.arenaConnection?.arenaUserId ??
+        null;
+      targetUsername = session?.arenaConnection?.arenaUsername ?? null;
+    }
+
+    if (!targetRef) {
+      const me = await client.me.get();
+      targetRef = me.slug || me.id;
+      targetUsername = me.slug || null;
+    }
+
+    const result = await syncArenaSocialGraph({
+      userId: viewerUserId,
+      client,
+      targetRef,
+      targetArenaUsername: targetUsername,
+    });
+
+    return NextResponse.json({
+      ok: true,
+      ...result,
+    });
   } catch (error) {
     return arenaBridgeErrorResponse(error);
   }

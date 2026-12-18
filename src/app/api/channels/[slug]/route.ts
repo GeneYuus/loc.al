@@ -23,8 +23,10 @@ import {
   deleteDemoChannel,
   ensureDemoStoreLoaded,
   getDemoChannelDetail,
+  repairDemoBlocks,
   updateDemoChannel,
 } from "@/lib/demo-store";
+import { triggerBackgroundBlockRepairOnce } from "@/lib/block-repair";
 import { invalidateMediaAuthCache } from "@/lib/media-access";
 import {
   chunkItems,
@@ -93,6 +95,7 @@ export async function GET(
       : null;
 
     if (isDemoModeEnabled()) {
+      await repairDemoBlocks().catch(() => undefined);
       const detail = await getDemoChannelDetail(slug);
       if (!detail) {
         return NextResponse.json(
@@ -117,6 +120,7 @@ export async function GET(
     }
 
     await ensureDbAndOwner();
+    triggerBackgroundBlockRepairOnce();
     const [session, found] = await Promise.all([
       getOptionalSession(request),
       findChannelBySlugOrId(slug),

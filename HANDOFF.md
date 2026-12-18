@@ -1075,5 +1075,33 @@
 - **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled`.
 - **Unresolved Items**: None.
 
+---
+
+## 34. Pass 49 Update — Canonical Block Media & Snippet Auto-Repair, Following/Followers Social Graph Sync & Quiet Imported Inspect Indicators
+
+### Commit Message
+`feat(media,social): canonical block auto-repair, social graph sync and quiet imported badges`
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/block-media.ts`: Isomorphic canonical block classification (`inferCanonicalBlockClassification`), unified view presentation (`resolveBlockPresentation`), expanded safe embed allowlist (YouTube, Vimeo, SoundCloud, Spotify, Bandcamp, Loom, CodePen, Archive.org), and legacy bookmark placeholder cleanup.
+  - `src/lib/block-repair.ts`: Automatic two-stage PostgreSQL block repair (`BLOCK_REPAIR_VERSION = 1`) — deterministic column/snapshot repair plus bounded SSRF-safe web enrichment (`max 12/pass`, concurrency `3`, single-attempt `webEnrichAttemptedAt` guard) via `repairDatabaseBlocks()` and non-blocking `triggerBackgroundBlockRepairOnce()`.
+  - `src/lib/arena-social-sync.ts`: Server-side Are.na `Following` + `Followers` social graph sync (`syncArenaSocialGraph`) and local-first query (`listLocalArenaSocialGraph`) across PostgreSQL `arena_social_connections` and preview demo store (people & graph metadata only; channels mirrored strictly on demand).
+  - `src/lib/local-import-lookup.ts`: Viewer-scoped batched indexed lookup (`annotateRemoteLocalImports`) enforcing `visibleChannelSql` / `visibleBlockSql` to annotate inspected remote Are.na channels and blocks with `localImport` metadata without leaking other users' private vault items.
+  - `src/lib/block-media.test.ts`: 8 `node:test` suites covering canonical media reclassification, Spotify/Loom/YouTube/Vimeo embed generation, placeholder bookmark stripping, snapshot recovery, untrusted iframe host rejection, cross-view `resolveBlockPresentation`, demo block auto-repair, Following/Followers persistence, and local import lookup.
+- **Modified**:
+  - `src/lib/scraper.ts`, `src/lib/sync-dedupe.ts`, `src/lib/arena-bridge-core.ts`, `src/lib/sync-engine.ts`, `src/lib/demo-store.ts`, `src/lib/demo-arena-sync.ts`, `src/app/api/blocks/route.ts`, `src/app/api/channels/[slug]/route.ts`: Normalized `Media`/`Embed`/`Link`/`Attachment` classification on ingest and demo bookmark creation, added `needsMediaRepair` sync fast-path gate, wired automatic non-blocking repair on sync and channel/block reads, and added demo-store social graph persistence + local import lookup.
+  - `src/components/BlockCard.tsx`, `src/components/ChannelTableView.tsx`, `src/components/PresentationMode.tsx`, `src/components/BlockLightbox.tsx`: Unified all 4 views onto `resolveBlockPresentation()` so `Link` web snippets, allowlisted `Media` iframes, PDFs, audio, and video render consistently when switching views.
+  - `src/db/schema.ts`, `src/db/migrate.ts`, `src/lib/types.ts`: Added `arena_social_connections` table + enums + composite/unique indexes and extended shared types with `LocalBlockImportStatus`, `LocalChannelImportStatus`, `ArenaSocialRelation`, and local social graph fields.
+  - `src/app/api/bridge/inspect/route.ts`, `src/app/api/arena/following/route.ts`: Annotated inspected remote channels/blocks and followed channels with `localImport`; added local-first `relation=following|followers` serving and CSRF-protected `POST /api/arena/following` social graph sync.
+  - `src/components/ArenaConnectModal.tsx`, `src/components/FollowingWorkspace.tsx`, `src/components/ArenaHubWorkspace.tsx`: Added default-checked `Sync following & followers` option inside Connect modal, added `Following`/`Followers` rail + one-click `Sync People` + quiet `Imported` channel links inside Following page, and added quiet monochrome `Imported` indicators on inspected channel headers, channel cards, and individual block tiles.
+
+### Exact Verification Outputs (Pass 49)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **306 pass, 0 fail** across 46 files in `9.79s` (all 298 prior tests + 8 new tests in `src/lib/block-media.test.ts`).
+- **ESLint (`npm run lint` / `eslint .`)**: Exit code `0` (`0 errors, 0 warnings`).
+- **Production Build (`NODE_ENV=production npm run build`)**: `Compiled successfully in 41s`, `Generating static pages (24/24)`, exit code `0`.
+- **Unresolved Items**: None.
+
 
 

@@ -27,6 +27,7 @@ export function ArenaConnectModal({
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
+  const [syncSocialGraph, setSyncSocialGraph] = useState(true);
   const dialogRef = useRef<HTMLDivElement>(null);
 
   const isBusy = phase !== "idle";
@@ -62,12 +63,31 @@ export function ArenaConnectModal({
         return false;
       }
 
-      setStatusMessage(
+      let summaryText =
         syncData?.notice ??
-          (syncData?.run
-            ? `Synced ${syncData.run.channelsSynced} channels · ${syncData.run.blocksPulled} blocks.`
-            : "Sync started.")
-      );
+        (syncData?.run
+          ? `Synced ${syncData.run.channelsSynced} channels · ${syncData.run.blocksPulled} blocks.`
+          : "Sync started.");
+
+      if (syncSocialGraph) {
+        setStatusMessage("Syncing Following & Followers...");
+        try {
+          const socialRes = await fetch("/api/arena/following", {
+            method: "POST",
+          });
+          const socialData = (await socialRes.json().catch(() => null)) as {
+            followingCount?: number;
+            followersCount?: number;
+          } | null;
+          if (socialRes.ok && socialData) {
+            summaryText = `${summaryText} ${socialData.followingCount ?? 0} following · ${socialData.followersCount ?? 0} followers.`;
+          }
+        } catch {
+          // Non-fatal: channel sync still succeeded
+        }
+      }
+
+      setStatusMessage(summaryText);
       await refreshAuth();
       onSynced?.();
       return true;
@@ -211,6 +231,17 @@ export function ArenaConnectModal({
                 </p>
               </div>
 
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-arena-fg-secondary">
+                <input
+                  type="checkbox"
+                  checked={syncSocialGraph}
+                  onChange={(e) => setSyncSocialGraph(e.target.checked)}
+                  disabled={isBusy}
+                  className="h-3.5 w-3.5 cursor-pointer accent-[var(--arena-fg)]"
+                />
+                <span>Sync following &amp; followers (people only, channels on demand)</span>
+              </label>
+
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="button"
@@ -282,6 +313,17 @@ export function ArenaConnectModal({
                   className="w-full border border-arena-border bg-arena-bg px-3 py-2 text-sm text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
                 />
               </div>
+
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-arena-fg-secondary">
+                <input
+                  type="checkbox"
+                  checked={syncSocialGraph}
+                  onChange={(e) => setSyncSocialGraph(e.target.checked)}
+                  disabled={isBusy}
+                  className="h-3.5 w-3.5 cursor-pointer accent-[var(--arena-fg)]"
+                />
+                <span>Sync following &amp; followers (people only, channels on demand)</span>
+              </label>
 
               <div className="flex items-center justify-between gap-3 pt-1">
                 <button

@@ -14,6 +14,7 @@ import {
   computeBlockOwnershipAndCapabilities,
   DEFAULT_USER_PREFERENCES,
 } from "@/lib/auth-policy";
+import { inferCanonicalBlockClassification } from "@/lib/block-media";
 import { getDemoArenaConnectionSummary } from "@/lib/demo-arena-cred";
 import {
   DEMO_MAX_BLOCKS,
@@ -36,6 +37,9 @@ import {
 } from "@/lib/storage";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
+  ArenaGroupSummary,
+  ArenaRemoteUserProfile,
+  ArenaSocialRelation,
   BlockConnectionBacklink,
   BlockDetail,
   BlockOrigin,
@@ -58,6 +62,8 @@ import type {
   EphemeralDiscoverySource,
   FeedResponse,
   LinkedChannelSummary,
+  LocalBlockImportStatus,
+  LocalChannelImportStatus,
   OwnershipRepairResult,
   ProfileResponse,
   SearchCommentResult,
@@ -123,6 +129,8 @@ interface DemoBlockRecord {
   arenaBlockId?: number | null;
   arenaSourceUrl?: string | null;
   syncState?: SyncState;
+  repairVersion?: number;
+  webEnrichAttemptedAt?: string | null;
   discoveryLastShownAt: string | null;
   discoverySeenCount: number;
   localAddedAt?: string;
@@ -169,6 +177,26 @@ interface DemoDiscoveryRecord {
   seenCount: number;
 }
 
+export interface DemoSocialConnectionRecord {
+  relation: ArenaSocialRelation;
+  targetType: "User" | "Channel" | "Group";
+  arenaEntityId: number;
+  slug: string;
+  name: string;
+  avatarUrl: string | null;
+  bioPlain: string | null;
+  channelCount: number;
+  followerCount: number;
+  followingCount: number;
+  blockCount: number;
+  memberCount: number;
+  visibility: ChannelVisibility | null;
+  ownerSlug: string | null;
+  ownerName: string | null;
+  arenaUrl: string;
+  syncedAt: string;
+}
+
 interface DemoStoreData {
   version: 1;
   user: DemoUserRecord;
@@ -180,6 +208,8 @@ interface DemoStoreData {
   comments: DemoCommentRecord[];
   discoveryItems: DemoDiscoveryRecord[];
   dismissedFollowedArenaChannelIds?: number[];
+  socialConnections?: DemoSocialConnectionRecord[];
+  socialGraphSyncedAt?: string | null;
 }
 
 export const DEMO_OWNER_ID = "00000000-0000-4000-8000-000000000001";
@@ -1449,6 +1479,9 @@ export async function ensureDemoStoreLoaded(): Promise<DemoStoreData> {
         parsed.comments = Array.isArray(parsed.comments) ? parsed.comments : [];
         parsed.discoveryItems = Array.isArray(parsed.discoveryItems)
           ? parsed.discoveryItems
+          : [];
+        parsed.socialConnections = Array.isArray(parsed.socialConnections)
+          ? parsed.socialConnections
           : [];
         parsed.preferences = {
           ...DEFAULT_USER_PREFERENCES,
@@ -2995,6 +3028,7 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
       if (demoBlock.authorId === store.user.id && blockAuthor.id !== store.user.id) {
         demoBlock.authorId = blockAuthor.id;
       }
+      demoBlock.type = remote.type;
       demoBlock.authorUsername =
         blockAuthor.username || remote.authorSlug || demoBlock.authorUsername;
       demoBlock.authorFullName =
@@ -3010,6 +3044,7 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
       demoBlock.thumbFilePath = demoBlock.thumbFilePath || thumbRef;
       demoBlock.arenaSourceUrl = remote.arenaUrl;
       demoBlock.syncState = "synced";
+      demoBlock.repairVersion = 1;
       demoBlock.localAddedAt = demoBlock.localAddedAt ?? nowIso;
       demoBlock.createdAt = canonicalBlockTimes.createdAt.toISOString();
       demoBlock.updatedAt = canonicalBlockTimes.updatedAt.toISOString();
@@ -3800,4 +3835,260 @@ export async function removeDemoFollowedChannelMirror(
   };
 }
 
+/**
+ * Idempotently repairs misclassified demo-store blocks (e.g. Link/Media saved
+ * as Text, placeholder bookmark descriptions, or missing allowlisted embeds).
+ */
+export async function repairDemoBlocks(): Promise<{
+  scanned: number;
+  fixed: number;
+}> {
+  const store = await ensureDemoStoreLoaded();
+  let fixed = 0;
+  let dirty = false;
 
+  for (const block of store.blocks) {
+    if ((block.repairVersion ?? 0) >= 1 && block.type !== "Text") {
+      continue;
+    }
+    const classified = inferCanonicalBlockClassification({
+      type: block.type,
+      title: block.title,
+      sourceUrl: block.sourceUrl,
+      embedHtml: block.embedHtml,
+      mimeType: block.mimeType,
+      localFilePath: block.localFilePath,
+      thumbFilePath: block.thumbFilePath,
+      contentMd: block.contentMd,
+      descriptionMd: block.descriptionMd,
+      linkedChannelId: block.linkedChannelId,
+    });
+
+    const changed =
+      classified.type !== block.type ||
+      classified.sourceUrl !== block.sourceUrl ||
+      classified.embedHtml !== block.embedHtml ||
+      classified.descriptionMd !== block.descriptionMd ||
+      classified.contentMd !== block.contentMd;
+
+    if (changed) {
+      block.type = classified.type;
+      block.sourceUrl = classified.sourceUrl;
+      block.embedHtml = classified.embedHtml;
+      block.descriptionMd = classified.descriptionMd;
+      block.contentMd = classified.contentMd;
+      fixed += 1;
+      dirty = true;
+    }
+    if ((block.repairVersion ?? 0) < 1) {
+      block.repairVersion = 1;
+      dirty = true;
+    }
+  }
+
+  if (dirty) {
+    await persistDemoStore(store);
+  }
+  return { scanned: store.blocks.length, fixed };
+}
+
+function makeInitialsFromName(name: string): string {
+  const parts = name
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] ?? ""}${parts[parts.length - 1][0] ?? ""}`.toUpperCase();
+}
+
+export async function replaceDemoSocialConnections(
+  relation: ArenaSocialRelation,
+  items: DemoSocialConnectionRecord[],
+  syncedAt: string
+): Promise<number> {
+  const store = await ensureDemoStoreLoaded();
+  const kept = (store.socialConnections ?? []).filter(
+    (entry) => entry.relation !== relation
+  );
+  const seen = new Set<string>();
+  const deduped: DemoSocialConnectionRecord[] = [];
+  for (const item of items) {
+    const key = `${item.relation}:${item.targetType}:${item.arenaEntityId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push({ ...item, relation, syncedAt });
+  }
+  store.socialConnections = [...kept, ...deduped];
+  store.socialGraphSyncedAt = syncedAt;
+  await persistDemoStore(store);
+  return deduped.length;
+}
+
+export async function listDemoSocialConnections(options: {
+  relation: ArenaSocialRelation;
+  filterType?: "User" | "Channel" | "Group";
+  page: number;
+  per: number;
+}): Promise<{
+  hasSnapshot: boolean;
+  users: ArenaRemoteUserProfile[];
+  channels: BridgeRemoteChannelPreview[];
+  groups: ArenaGroupSummary[];
+  totalCount: number;
+  hasMorePages: boolean;
+  syncedAt: string | null;
+  counts: { following: number; followers: number };
+}> {
+  const store = await ensureDemoStoreLoaded();
+  const all = store.socialConnections ?? [];
+  const followingCount = all.filter((i) => i.relation === "following").length;
+  const followersCount = all.filter((i) => i.relation === "followers").length;
+  const syncedAt = store.socialGraphSyncedAt ?? all[0]?.syncedAt ?? null;
+
+  const filtered = all.filter((entry) => {
+    if (entry.relation !== options.relation) return false;
+    if (options.filterType && entry.targetType !== options.filterType) {
+      return false;
+    }
+    return true;
+  });
+
+  const totalCount = filtered.length;
+  const offset = Math.max(0, (options.page - 1) * options.per);
+  const slice = filtered.slice(offset, offset + options.per);
+
+  const users: ArenaRemoteUserProfile[] = [];
+  const channels: BridgeRemoteChannelPreview[] = [];
+  const groups: ArenaGroupSummary[] = [];
+
+  for (const row of slice) {
+    if (row.targetType === "User") {
+      users.push({
+        arenaUserId: row.arenaEntityId,
+        slug: row.slug,
+        name: row.name,
+        initials: makeInitialsFromName(row.name || row.slug),
+        avatarUrl: row.avatarUrl,
+        bioMd: row.bioPlain,
+        bioPlain: row.bioPlain,
+        badge: null,
+        tier: null,
+        channelCount: row.channelCount,
+        followerCount: row.followerCount,
+        followingCount: row.followingCount,
+        arenaUrl: row.arenaUrl,
+      });
+    } else if (row.targetType === "Channel") {
+      channels.push({
+        arenaChannelId: row.arenaEntityId,
+        slug: row.slug,
+        title: row.name,
+        descriptionMd: row.bioPlain,
+        visibility: row.visibility ?? "open",
+        ownerName: row.ownerName ?? row.ownerSlug ?? "Are.na",
+        ownerSlug: row.ownerSlug ?? "arena",
+        blockCount: row.blockCount,
+        totalContents: row.blockCount,
+        arenaUrl: row.arenaUrl,
+        updatedAt: row.syncedAt,
+      });
+    } else {
+      groups.push({
+        id: row.arenaEntityId,
+        name: row.name,
+        slug: row.slug,
+        descriptionMd: row.bioPlain,
+        avatarUrl: row.avatarUrl,
+        initials: makeInitialsFromName(row.name || row.slug),
+        ownerName: row.ownerName ?? row.ownerSlug ?? "Are.na",
+        ownerSlug: row.ownerSlug ?? "arena",
+        channelCount: row.channelCount,
+        memberCount: row.memberCount,
+        defaultRole: "member",
+        canManage: false,
+        canInvite: false,
+        arenaUrl: row.arenaUrl,
+        updatedAt: row.syncedAt,
+      });
+    }
+  }
+
+  return {
+    hasSnapshot: Boolean(syncedAt) || all.length > 0,
+    users,
+    channels,
+    groups,
+    totalCount,
+    hasMorePages: offset + slice.length < totalCount,
+    syncedAt,
+    counts: {
+      following: followingCount,
+      followers: followersCount,
+    },
+  };
+}
+
+export async function lookupDemoLocalImports(params: {
+  arenaChannelIds?: number[];
+  arenaBlockIds?: number[];
+}): Promise<{
+  channelsByArenaId: Map<number, LocalChannelImportStatus>;
+  blocksByArenaId: Map<number, LocalBlockImportStatus>;
+}> {
+  const store = await ensureDemoStoreLoaded();
+  const channelsByArenaId = new Map<number, LocalChannelImportStatus>();
+  const blocksByArenaId = new Map<number, LocalBlockImportStatus>();
+
+  const channelIdSet = new Set(
+    (params.arenaChannelIds ?? []).filter(
+      (id) => Number.isFinite(id) && id > 0
+    )
+  );
+  if (channelIdSet.size > 0) {
+    const blockCountByChannelId = new Map<string, number>();
+    for (const conn of store.connections) {
+      blockCountByChannelId.set(
+        conn.channelId,
+        (blockCountByChannelId.get(conn.channelId) ?? 0) + 1
+      );
+    }
+
+    for (const ch of store.channels) {
+      if (
+        typeof ch.arenaChannelId === "number" &&
+        channelIdSet.has(ch.arenaChannelId)
+      ) {
+        const owner = resolveDemoUserById(store, ch.ownerId);
+        channelsByArenaId.set(ch.arenaChannelId, {
+          imported: true,
+          localChannelId: ch.id,
+          localChannelSlug: ch.slug,
+          localOwnerUsername: owner.username,
+          importedBlockCount: blockCountByChannelId.get(ch.id) ?? 0,
+          lastSyncedAt: ch.lastSyncedAt ?? ch.updatedAt ?? null,
+        });
+      }
+    }
+  }
+
+  const blockIdSet = new Set(
+    (params.arenaBlockIds ?? []).filter((id) => Number.isFinite(id) && id > 0)
+  );
+  if (blockIdSet.size > 0) {
+    for (const block of store.blocks) {
+      if (
+        typeof block.arenaBlockId === "number" &&
+        blockIdSet.has(block.arenaBlockId)
+      ) {
+        blocksByArenaId.set(block.arenaBlockId, {
+          imported: true,
+          localBlockId: block.id,
+          syncState: block.syncState ?? null,
+        });
+      }
+    }
+  }
+
+  return { channelsByArenaId, blocksByArenaId };
+}

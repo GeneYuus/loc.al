@@ -234,6 +234,21 @@ export interface ChannelDetail extends ChannelSummary {
   connections: ConnectionWithBlock[];
 }
 
+export interface LocalBlockImportStatus {
+  imported: true;
+  localBlockId: string;
+  syncState?: SyncState | null;
+}
+
+export interface LocalChannelImportStatus {
+  imported: true;
+  localChannelId: string;
+  localChannelSlug: string;
+  localOwnerUsername: string;
+  importedBlockCount: number;
+  lastSyncedAt: string | null;
+}
+
 export interface BridgeRemoteBlockPreview {
   arenaBlockId: number;
   type: Exclude<BlockType, "Channel">;
@@ -258,6 +273,7 @@ export interface BridgeRemoteBlockPreview {
   createdAt?: string | null;
   connectedAt?: string | null;
   updatedAt: string;
+  localImport?: LocalBlockImportStatus | null;
 }
 
 export interface BridgeRemoteChannelPreview {
@@ -274,6 +290,7 @@ export interface BridgeRemoteChannelPreview {
   arenaUrl: string;
   createdAt?: string | null;
   updatedAt: string;
+  localImport?: LocalChannelImportStatus | null;
 }
 
 export interface ArenaRemoteUserProfile {
@@ -837,9 +854,18 @@ export interface ArenaGroupDetailResponse {
   };
 }
 
+export type ArenaSocialRelation = "following" | "followers";
+
 export interface ArenaFollowingResponse {
   connected: boolean;
   targetArenaUsername: string | null;
+  relation?: ArenaSocialRelation;
+  source?: "local_cache" | "arena_live";
+  syncedAt?: string | null;
+  counts?: {
+    following: number;
+    followers: number;
+  };
   users: ArenaRemoteUserProfile[];
   channels: BridgeRemoteChannelPreview[];
   groups: ArenaGroupSummary[];

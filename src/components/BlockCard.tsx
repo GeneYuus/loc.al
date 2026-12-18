@@ -15,7 +15,7 @@ import { BlockHoverOverlay } from "@/components/BlockHoverOverlay";
 import { ConnectPopover } from "@/components/ConnectPopover";
 import { MarkdownProse } from "@/components/MarkdownProse";
 import { formatRelativeTime } from "@/components/settings/settings-types";
-import { isSafeHttpUrl, toMediaUrl } from "@/lib/media-url";
+import { resolveBlockPresentation } from "@/lib/block-media";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type { BlockSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -37,15 +37,6 @@ function formatFileSize(bytes: number | null): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function getHostname(url: string | null): string | null {
-  if (!url) return null;
-  try {
-    return new URL(url).hostname.replace(/^www\./, "");
-  } catch {
-    return null;
-  }
 }
 
 export interface BlockCardProps {
@@ -92,26 +83,23 @@ function BlockCardInner({
   const activeMenuTriggerRef = useRef<HTMLElement | null>(null);
   const activeConnectTriggerRef = useRef<HTMLElement | null>(null);
 
-  const previewImageUrl = toMediaUrl(block.thumbFilePath || block.localFilePath);
+  const presentation = resolveBlockPresentation(block);
+  const effectiveType = presentation.effectiveType;
+  const previewImageUrl = presentation.previewImageUrl;
   const imgFailed = Boolean(previewImageUrl && failedUrl === previewImageUrl);
-  const safeSourceUrl = isSafeHttpUrl(block.sourceUrl) ? block.sourceUrl : null;
-  const host = getHostname(safeSourceUrl);
-  const displayTitle =
-    block.title ||
-    (block.type === "Channel" && block.linkedChannel?.title) ||
-    host ||
-    `${block.type} block`;
+  const safeSourceUrl = presentation.safeSourceUrl;
+  const host = presentation.hostname;
+  const displayTitle = presentation.displayTitle;
 
   const hasThumb = Boolean(previewImageUrl && !imgFailed);
   const useBorderedFrame =
-    block.type === "Channel" ||
-    block.type === "Text" ||
-    ((block.type === "Attachment" || block.type === "Link") && !hasThumb);
-  const attachmentChip =
-    (block.mimeType?.toLowerCase().includes("pdf")
-      ? "PDF"
-      : block.mimeType?.split("/").pop()?.replace(/^vnd\./i, "").slice(0, 6)?.toUpperCase()) ||
-    "FILE";
+    effectiveType === "Channel" ||
+    effectiveType === "Text" ||
+    ((effectiveType === "Attachment" ||
+      effectiveType === "Link" ||
+      effectiveType === "Media") &&
+      !hasThumb);
+  const attachmentChip = presentation.attachmentChip;
   const hasMenuActions = Boolean(safeSourceUrl || onTogglePin || onDisconnect);
   const authorDisplayName = block.authorFullName || block.authorUsername;
   const relativeAddedLabel = formatRelativeTime(connectedAt || block.createdAt);
@@ -123,7 +111,7 @@ function BlockCardInner({
 
   const handleCardActivate = () => {
     if (connectOpen || menuOpen) return;
-    if (block.type === "Channel" && block.linkedChannel) {
+    if (effectiveType === "Channel" && block.linkedChannel) {
       const href = `/${encodeURIComponent(
         block.linkedChannel.ownerUsername
       )}/${encodeURIComponent(block.linkedChannel.slug)}`;
@@ -175,7 +163,7 @@ function BlockCardInner({
         className={cn(
           "arena-block-cell relative overflow-hidden text-left",
           useBorderedFrame ? "arena-block-frame" : "arena-block-stage",
-          block.type === "Channel" &&
+          effectiveType === "Channel" &&
             block.linkedChannel &&
             VISIBILITY_SURFACE[block.linkedChannel.visibility],
           isDragTarget && "ring-2 ring-arena-focus"
@@ -192,7 +180,7 @@ function BlockCardInner({
         )}
 
         {/* TYPE 1: IMAGE */}
-        {block.type === "Image" && (
+        {effectiveType === "Image" && (
           <div className="flex h-full w-full items-center justify-center bg-transparent">
             {hasThumb && previewImageUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
@@ -218,7 +206,7 @@ function BlockCardInner({
         )}
 
         {/* TYPE 2: TEXT */}
-        {block.type === "Text" && (
+        {effectiveType === "Text" && (
           <div className="relative flex h-full w-full flex-col justify-between overflow-hidden bg-arena-bg p-5">
             <div className="overflow-hidden">
               <MarkdownProse
@@ -235,7 +223,7 @@ function BlockCardInner({
         )}
 
         {/* TYPE 3: LINK */}
-        {block.type === "Link" &&
+        {effectiveType === "Link" &&
           (hasThumb && previewImageUrl ? (
             <div className="relative flex h-full w-full items-center justify-center bg-transparent">
               {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -260,13 +248,20 @@ function BlockCardInner({
             </div>
           ) : (
             <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-5">
-              <Globe
-                className="h-4 w-4 text-arena-fg-muted"
-                aria-hidden="true"
-              />
-              <p className="line-clamp-5 text-xs leading-relaxed text-arena-fg-secondary">
-                {block.descriptionMd || block.contentMd || safeSourceUrl}
-              </p>
+              <div className="flex items-center justify-between gap-2 text-arena-fg-muted">
+                <Globe className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <ExternalLink className="h-3 w-3 shrink-0 opacity-60" aria-hidden="true" />
+              </div>
+              <div className="space-y-1.5 overflow-hidden">
+                {displayTitle && displayTitle !== host && (
+                  <p className="line-clamp-2 text-xs font-medium text-arena-fg">
+                    {displayTitle}
+                  </p>
+                )}
+                <p className="line-clamp-4 text-xs leading-relaxed text-arena-fg-secondary">
+                  {presentation.webSnippet || safeSourceUrl}
+                </p>
+              </div>
               <span className="arena-mono-axis truncate text-[11px] text-arena-fg-muted">
                 {host || "Link"}
               </span>
@@ -274,7 +269,7 @@ function BlockCardInner({
           ))}
 
         {/* TYPE 4: ATTACHMENT */}
-        {block.type === "Attachment" &&
+        {effectiveType === "Attachment" &&
           (hasThumb && previewImageUrl ? (
             <div className="relative flex h-full w-full items-center justify-center bg-transparent">
               {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -322,7 +317,7 @@ function BlockCardInner({
           ))}
 
         {/* TYPE 5: MEDIA */}
-        {block.type === "Media" && (
+        {effectiveType === "Media" && (
           <div className="relative flex h-full w-full items-center justify-center bg-transparent">
             {hasThumb && previewImageUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
@@ -339,8 +334,21 @@ function BlockCardInner({
                 className="max-h-full max-w-full object-contain"
               />
             ) : (
-              <div className="p-5 text-center text-xs text-arena-fg-muted">
-                {displayTitle}
+              <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-5">
+                <Play className="h-4 w-4 text-arena-fg-muted" aria-hidden="true" />
+                <div className="space-y-1 overflow-hidden">
+                  <p className="line-clamp-3 text-xs font-medium text-arena-fg">
+                    {displayTitle}
+                  </p>
+                  {presentation.webSnippet && (
+                    <p className="line-clamp-2 text-[11px] leading-relaxed text-arena-fg-secondary">
+                      {presentation.webSnippet}
+                    </p>
+                  )}
+                </div>
+                <span className="arena-mono-axis truncate text-[11px] text-arena-fg-muted">
+                  {host || "Media"}
+                </span>
               </div>
             )}
             <span

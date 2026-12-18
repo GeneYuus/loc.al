@@ -42,6 +42,7 @@ import {
   resolveInstantBlockDetail,
   setCachedBlockDetail,
 } from "@/lib/block-cache";
+import { resolveBlockPresentation } from "@/lib/block-media";
 import { isSafeHttpUrl, toMediaUrl } from "@/lib/media-url";
 import {
   backdropVariants,
@@ -76,35 +77,6 @@ const VISIBILITY_TEXT: Record<ChannelVisibility, string> = {
   closed: "text-arena-closed-fg",
   private: "text-arena-private-fg",
 };
-
-const ALLOWED_EMBED_HOSTS = new Set([
-  "www.youtube.com",
-  "youtube.com",
-  "www.youtube-nocookie.com",
-  "player.vimeo.com",
-  "w.soundcloud.com",
-]);
-
-function extractSafeIframeProps(
-  embedHtml: string | null
-): { src: string; title: string } | null {
-  if (!embedHtml) return null;
-  const srcMatch = embedHtml.match(/\bsrc\s*=\s*"([^"]+)"/i);
-  if (!srcMatch) return null;
-  const rawSrc = srcMatch[1].replace(/&amp;/g, "&");
-  try {
-    const parsed = new URL(rawSrc);
-    if (parsed.protocol !== "https:") return null;
-    if (!ALLOWED_EMBED_HOSTS.has(parsed.hostname.toLowerCase())) return null;
-    const titleMatch = embedHtml.match(/\btitle\s*=\s*"([^"]+)"/i);
-    return {
-      src: parsed.toString(),
-      title: titleMatch ? titleMatch[1] : "Embedded media",
-    };
-  } catch {
-    return null;
-  }
-}
 
 function formatCompactDate(iso: string): string {
   const date = new Date(iso);
@@ -887,14 +859,26 @@ export function BlockLightbox({
   };
 
   // Unified display view for either local block or ephemeral Discovery item
-  const displayType = isEphemeralDiscovery ? discoveryItem!.type : block?.type ?? "Block";
-  const displayTitle = isEphemeralDiscovery ? discoveryItem!.title : block?.title ?? null;
+  const blockPresentation = useMemo(
+    () => (block ? resolveBlockPresentation(block) : null),
+    [block]
+  );
+
+  const displayType = isEphemeralDiscovery
+    ? discoveryItem!.type
+    : blockPresentation?.effectiveType ?? block?.type ?? "Block";
+  const displayTitle = isEphemeralDiscovery
+    ? discoveryItem!.title
+    : block?.title ?? null;
   const displayDescription = isEphemeralDiscovery
     ? discoveryItem!.descriptionMd
     : block?.descriptionMd ?? null;
   const displayContent = isEphemeralDiscovery
     ? discoveryItem!.contentMd
     : block?.contentMd ?? null;
+  const displayWebSnippet = isEphemeralDiscovery
+    ? discoveryItem!.contentMd || discoveryItem!.descriptionMd || null
+    : blockPresentation?.webSnippet ?? displayContent ?? displayDescription ?? null;
   const displayAuthor = isEphemeralDiscovery
     ? discoveryItem!.authorName || discoveryItem!.authorSlug || "Are.na"
     : block?.authorFullName || block?.authorUsername || "local";
@@ -926,15 +910,16 @@ export function BlockLightbox({
   const originalMediaUrl = isEphemeralDiscovery
     ? toMediaUrl(discoveryItem!.thumbPath) ||
       (isSafeHttpUrl(discoveryItem!.remoteThumbUrl) ? discoveryItem!.remoteThumbUrl : null)
-    : toMediaUrl(block?.localFilePath);
+    : blockPresentation?.originalMediaUrl ?? toMediaUrl(block?.localFilePath);
 
   const previewImageUrl = isEphemeralDiscovery
     ? originalMediaUrl
-    : toMediaUrl(block?.localFilePath || block?.thumbFilePath);
+    : blockPresentation?.previewImageUrl ??
+      toMediaUrl(block?.localFilePath || block?.thumbFilePath);
 
   const rawSourceUrl = isEphemeralDiscovery
     ? discoveryItem!.sourceUrl
-    : block?.sourceUrl;
+    : blockPresentation?.safeSourceUrl ?? block?.sourceUrl;
   const safeSourceUrl = isSafeHttpUrl(rawSourceUrl) ? rawSourceUrl : null;
 
   const rawArenaUrl = isEphemeralDiscovery
@@ -951,10 +936,7 @@ export function BlockLightbox({
       ? rawArenaUrl
       : null;
 
-  const safeIframe = useMemo(
-    () => extractSafeIframeProps(block?.embedHtml ?? null),
-    [block?.embedHtml]
-  );
+  const safeIframe = blockPresentation?.safeIframe ?? null;
 
   const filteredDiscChannels = useMemo(() => {
     const own = discChannels.filter((c) => c.isOwnChannel !== false);
@@ -1124,9 +1106,9 @@ export function BlockLightbox({
                     className="max-[520px]:max-h-[38dvh] w-auto max-w-full object-contain min-[521px]:max-h-[58dvh]"
                   />
                 )}
-                {displayContent && (
-                  <div className="w-full max-w-[58ch]">
-                    <MarkdownProse content={displayContent} />
+                {displayWebSnippet && (
+                  <div className="w-full max-w-[58ch] rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-6 py-5">
+                    <MarkdownProse content={displayWebSnippet} />
                   </div>
                 )}
                 {safeSourceUrl && (
@@ -1187,19 +1169,19 @@ export function BlockLightbox({
             {/* ATTACHMENT */}
             {displayType === "Attachment" && (
               <div className="flex w-full max-w-3xl flex-col items-center gap-4">
-                {originalMediaUrl && block?.mimeType === "application/pdf" ? (
+                {originalMediaUrl && blockPresentation?.isPdfFile ? (
                   <iframe
                     src={originalMediaUrl}
                     title={displayTitle || "PDF Attachment"}
                     className="h-[72dvh] w-full border border-arena-border bg-arena-bg"
                   />
-                ) : originalMediaUrl && block?.mimeType === "video/mp4" ? (
+                ) : originalMediaUrl && blockPresentation?.isVideoFile ? (
                   <video
                     controls
                     src={originalMediaUrl}
                     className="max-h-[72dvh] w-full"
                   />
-                ) : originalMediaUrl && block?.mimeType === "audio/mpeg" ? (
+                ) : originalMediaUrl && blockPresentation?.isAudioFile ? (
                   <div className="w-full max-w-md space-y-4 border border-arena-border bg-arena-bg p-8 text-center">
                     <FileText
                       className="mx-auto h-7 w-7 text-arena-fg-muted"

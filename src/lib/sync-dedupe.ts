@@ -55,8 +55,13 @@ export function isBlockSyncUpToDate(params: {
   hasVerifiedLocalMedia: boolean;
   forceRefresh?: boolean;
   needsOwnerRepair?: boolean;
+  needsMediaRepair?: boolean;
 }): boolean {
-  if (params.forceRefresh || params.needsOwnerRepair) {
+  if (
+    params.forceRefresh ||
+    params.needsOwnerRepair ||
+    params.needsMediaRepair
+  ) {
     return false;
   }
 

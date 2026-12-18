@@ -49,7 +49,8 @@ import {
   type ArenaV3Client,
 } from "@/lib/arena-v3-client";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
-import { sanitizeEmbedHtml, ssrfSafeFetch } from "@/lib/scraper";
+import { inferCanonicalBlockClassification } from "@/lib/block-media";
+import { sanitizeEmbedHtml, scrapeUrl, ssrfSafeFetch } from "@/lib/scraper";
 import {
   readMediaFile,
   storeMediaBuffer,
@@ -223,91 +224,135 @@ export function normalizeRemoteChannelRef(
   };
 }
 
+function readArenaTextField(
+  field: { markdown?: string | null; plain?: string | null } | null | undefined
+): string | null {
+  const md = typeof field?.markdown === "string" ? field.markdown.trim() : "";
+  if (md) return md;
+  const plain = typeof field?.plain === "string" ? field.plain.trim() : "";
+  return plain || null;
+}
+
+function readArenaEmbedPayload(
+  block: ArenaBlock
+): { html?: string | null; thumbnail_url?: string | null; source_url?: string | null; url?: string | null } | null {
+  const raw = (block as unknown as { embed?: unknown }).embed;
+  if (!raw || typeof raw !== "object") return null;
+  return raw as {
+    html?: string | null;
+    thumbnail_url?: string | null;
+    source_url?: string | null;
+    url?: string | null;
+  };
+}
+
+function readArenaImageUrls(block: ArenaBlock): {
+  preview: string | null;
+  thumb: string | null;
+  alt: string | null;
+} {
+  const img = (
+    block as unknown as {
+      image?: {
+        src?: string | null;
+        alt_text?: string | null;
+        large?: { src?: string | null } | null;
+        medium?: { src?: string | null } | null;
+        small?: { src?: string | null } | null;
+        square?: { src?: string | null } | null;
+      } | null;
+    }
+  ).image;
+  const preview =
+    img?.large?.src ?? img?.medium?.src ?? img?.src ?? img?.small?.src ?? null;
+  const thumb =
+    img?.square?.src ?? img?.medium?.src ?? img?.small?.src ?? preview ?? null;
+  return {
+    preview,
+    thumb,
+    alt: img?.alt_text ?? null,
+  };
+}
+
 export function normalizeRemoteBlock(
   block: ArenaBlock
 ): BridgeRemoteBlockPreview {
   const mappedType = mapArenaBlockType(block.type);
+  const rawTypeLower = String(block.type ?? "").toLowerCase();
+  const embed = readArenaEmbedPayload(block);
+  const img = readArenaImageUrls(block);
   const title = block.title ?? block.source?.title ?? null;
-  const descriptionMd = block.description?.markdown ?? null;
-  const sourceUrl =
-    block.source?.url ??
-    (block.type === "Embed" ? block.embed?.source_url ?? block.embed?.url ?? null : null);
+  const rawDescriptionMd = readArenaTextField(block.description);
+  const rawSourceUrl =
+    block.source?.url ?? embed?.source_url ?? embed?.url ?? null;
 
-  let contentMd: string | null = null;
-  let previewImageUrl: string | null = null;
-  let thumbnailUrl: string | null = null;
+  let rawContentMd: string | null = null;
+  let previewImageUrl: string | null = img.preview;
+  let thumbnailUrl: string | null = img.thumb;
   let attachmentFilename: string | null = null;
   let attachmentContentType: string | null = null;
   let attachmentFileSize: number | null = null;
-  let embedHtml: string | null = null;
+  let rawEmbedHtml: string | null = embed?.html
+    ? sanitizeEmbedHtml(embed.html, title ?? "Embedded media")
+    : null;
 
-  if (block.type === "Text") {
-    contentMd = block.content?.markdown ?? null;
-  } else if (block.type === "Image") {
-    previewImageUrl =
-      block.image?.large?.src ??
-      block.image?.medium?.src ??
-      block.image?.src ??
-      null;
-    thumbnailUrl =
-      block.image?.square?.src ??
-      block.image?.medium?.src ??
-      block.image?.small?.src ??
-      previewImageUrl;
-  } else if (block.type === "Link") {
-    contentMd = block.content?.markdown ?? null;
-    previewImageUrl =
-      block.image?.large?.src ??
-      block.image?.medium?.src ??
-      block.image?.src ??
-      null;
-    thumbnailUrl =
-      block.image?.square?.src ??
-      block.image?.medium?.src ??
-      block.image?.small?.src ??
-      previewImageUrl;
-  } else if (block.type === "Attachment") {
+  const contentField = (
+    block as unknown as {
+      content?: { markdown?: string | null; plain?: string | null } | null;
+    }
+  ).content;
+
+  if (
+    rawTypeLower === "text" ||
+    rawTypeLower === "link" ||
+    rawTypeLower === "embed" ||
+    rawTypeLower === "media"
+  ) {
+    rawContentMd = readArenaTextField(contentField);
+  }
+
+  if (block.type === "Attachment") {
     attachmentFilename = block.attachment?.filename ?? null;
     attachmentContentType = block.attachment?.content_type ?? null;
     attachmentFileSize = block.attachment?.file_size ?? null;
-    previewImageUrl =
-      block.image?.large?.src ??
-      block.image?.medium?.src ??
-      block.image?.src ??
-      null;
-    thumbnailUrl =
-      block.image?.square?.src ??
-      block.image?.medium?.src ??
-      block.image?.small?.src ??
-      previewImageUrl;
-  } else if (block.type === "Embed") {
-    embedHtml = block.embed?.html ? sanitizeEmbedHtml(block.embed.html) : null;
-    previewImageUrl =
-      block.image?.large?.src ??
-      block.image?.medium?.src ??
-      block.embed?.thumbnail_url ??
-      null;
-    thumbnailUrl =
-      block.image?.square?.src ??
-      block.image?.medium?.src ??
-      block.embed?.thumbnail_url ??
-      previewImageUrl;
   }
+
+  if (rawTypeLower === "embed" || rawTypeLower === "media") {
+    previewImageUrl = previewImageUrl ?? embed?.thumbnail_url ?? null;
+    thumbnailUrl = thumbnailUrl ?? embed?.thumbnail_url ?? previewImageUrl;
+  }
+
+  const classified = inferCanonicalBlockClassification({
+    type: mappedType,
+    rawArenaType: String(block.type ?? ""),
+    title,
+    sourceUrl: rawSourceUrl,
+    embedHtml: rawEmbedHtml,
+    mimeType: attachmentContentType,
+    localFilePath: previewImageUrl,
+    thumbFilePath: thumbnailUrl,
+    contentMd: rawContentMd,
+    descriptionMd: rawDescriptionMd,
+  });
+
+  const finalType: Exclude<BridgeRemoteBlockPreview["type"], never> =
+    classified.type === "Channel" ? mappedType : classified.type;
+  rawEmbedHtml = classified.embedHtml;
 
   return {
     arenaBlockId: block.id,
-    type: mappedType,
+    type: finalType,
     rawArenaType: block.type,
     title,
-    descriptionMd,
-    contentMd,
-    sourceUrl,
+    descriptionMd: classified.descriptionMd,
+    contentMd: classified.contentMd,
+    sourceUrl: classified.sourceUrl,
     previewImageUrl,
     thumbnailUrl,
     attachmentFilename,
     attachmentContentType,
     attachmentFileSize,
-    embedHtml,
+    embedHtml: rawEmbedHtml,
     authorName: block.user?.name || block.user?.slug || "Are.na",
     authorSlug: block.user?.slug || "arena",
     arenaAuthorId: typeof block.user?.id === "number" ? block.user.id : null,
@@ -1450,21 +1495,34 @@ export async function mirrorAndUpsertArenaBlock(
       ? await fetchRemoteBlockConnectionsSafe(client, remoteBlock.id)
       : [];
 
+  const rawTypeLower = String(remoteBlock.type ?? "").toLowerCase();
+  const embedPayload = readArenaEmbedPayload(remoteBlock);
+  const remoteImg = readArenaImageUrls(remoteBlock);
+  const contentField = (
+    remoteBlock as unknown as {
+      content?: { markdown?: string | null; plain?: string | null } | null;
+    }
+  ).content;
+
   let localFilePath: string | null = null;
   let thumbFilePath: string | null = null;
   let mimeType: string | null = null;
   let fileSizeBytes: number | null = null;
   let width: number | null = null;
   let height: number | null = null;
-  let altText: string | null = null;
-  let contentMd: string | null = null;
-  let embedHtml: string | null = null;
-  let sourceUrl: string | null = remoteBlock.source?.url ?? null;
+  let altText: string | null = remoteImg.alt;
+  let contentMd: string | null = readArenaTextField(contentField);
+  let embedHtml: string | null = embedPayload?.html
+    ? sanitizeEmbedHtml(embedPayload.html, remoteBlock.title ?? "Embedded media")
+    : null;
+  let sourceUrl: string | null =
+    remoteBlock.source?.url ??
+    embedPayload?.source_url ??
+    embedPayload?.url ??
+    null;
 
-  if (remoteBlock.type === "Text") {
-    contentMd = remoteBlock.content?.markdown ?? null;
-  } else if (remoteBlock.type === "Image") {
-    altText = remoteBlock.image?.alt_text ?? null;
+  if (remoteBlock.type === "Image") {
+    altText = remoteBlock.image?.alt_text ?? altText;
     const candidateUrl =
       remoteBlock.image?.src ||
       remoteBlock.image?.large?.src ||
@@ -1485,7 +1543,6 @@ export async function mirrorAndUpsertArenaBlock(
         width = stored.width ?? remoteBlock.image?.width ?? null;
         height = stored.height ?? remoteBlock.image?.height ?? null;
       } catch {
-        // Fallback to medium/large variant if original URL failed
         const fallbackUrl =
           remoteBlock.image?.large?.src || remoteBlock.image?.medium?.src;
         if (fallbackUrl && fallbackUrl !== candidateUrl) {
@@ -1508,7 +1565,7 @@ export async function mirrorAndUpsertArenaBlock(
       }
     }
   } else if (remoteBlock.type === "Attachment") {
-    altText = remoteBlock.image?.alt_text ?? null;
+    altText = remoteBlock.image?.alt_text ?? altText;
     const attachmentUrl = remoteBlock.attachment?.url;
     if (attachmentUrl) {
       try {
@@ -1523,18 +1580,17 @@ export async function mirrorAndUpsertArenaBlock(
         width = stored.width;
         height = stored.height;
       } catch {
-        // Keep remote metadata if attachment cannot be mirrored (e.g. unsupported binary signature)
         mimeType = remoteBlock.attachment?.content_type ?? null;
         fileSizeBytes = remoteBlock.attachment?.file_size ?? null;
       }
     }
 
-    // Mirror preview image for PDFs / non-image attachments so grid tiles stay offline-safe
     if (!thumbFilePath) {
       const previewUrl =
         remoteBlock.image?.large?.src ||
         remoteBlock.image?.medium?.src ||
-        remoteBlock.image?.small?.src;
+        remoteBlock.image?.small?.src ||
+        remoteBlock.image?.src;
       if (previewUrl) {
         try {
           const previewStored = await mirrorRemoteAsset(previewUrl, {
@@ -1552,13 +1608,13 @@ export async function mirrorAndUpsertArenaBlock(
         }
       }
     }
-  } else if (remoteBlock.type === "Link") {
-    contentMd = remoteBlock.content?.markdown ?? null;
-    altText = remoteBlock.image?.alt_text ?? null;
+  } else if (
+    rawTypeLower === "link" ||
+    rawTypeLower === "embed" ||
+    rawTypeLower === "media"
+  ) {
     const previewUrl =
-      remoteBlock.image?.large?.src ||
-      remoteBlock.image?.medium?.src ||
-      remoteBlock.image?.small?.src;
+      remoteImg.preview || embedPayload?.thumbnail_url || null;
     if (previewUrl) {
       try {
         const stored = await mirrorRemoteAsset(previewUrl, {
@@ -1572,35 +1628,56 @@ export async function mirrorAndUpsertArenaBlock(
         width = stored.width;
         height = stored.height;
       } catch {
-        // Non-fatal link thumbnail mirror failure
+        // Non-fatal link/embed thumbnail mirror failure
       }
     }
-  } else if (remoteBlock.type === "Embed") {
-    sourceUrl =
-      sourceUrl ?? remoteBlock.embed?.source_url ?? remoteBlock.embed?.url ?? null;
-    embedHtml = remoteBlock.embed?.html
-      ? sanitizeEmbedHtml(remoteBlock.embed.html)
-      : null;
-    altText = remoteBlock.image?.alt_text ?? null;
-    const previewUrl =
-      remoteBlock.image?.large?.src ||
-      remoteBlock.image?.medium?.src ||
-      remoteBlock.embed?.thumbnail_url;
-    if (previewUrl) {
-      try {
-        const stored = await mirrorRemoteAsset(previewUrl, {
-          maxBytes: MAX_IMAGE_MIRROR_BYTES,
-          accept: "image/*,*/*;q=0.8",
-        });
-        localFilePath = stored.localFilePath;
-        thumbFilePath = stored.thumbFilePath;
-        mimeType = stored.mimeType;
-        fileSizeBytes = stored.fileSizeBytes;
-        width = stored.width;
-        height = stored.height;
-      } catch {
-        // Non-fatal embed thumbnail mirror failure
+  }
+
+  let title =
+    remoteBlock.title ??
+    remoteBlock.source?.title ??
+    (remoteBlock.type === "Attachment" ? remoteBlock.attachment?.filename ?? null : null);
+  let descriptionMd = readArenaTextField(remoteBlock.description);
+
+  const classified = inferCanonicalBlockClassification({
+    type: mappedType,
+    rawArenaType: String(remoteBlock.type ?? ""),
+    title,
+    sourceUrl,
+    embedHtml,
+    mimeType,
+    localFilePath,
+    thumbFilePath,
+    contentMd,
+    descriptionMd,
+  });
+
+  let finalType = classified.type;
+  sourceUrl = classified.sourceUrl;
+  embedHtml = classified.embedHtml;
+  descriptionMd = classified.descriptionMd;
+  contentMd = classified.contentMd;
+
+  let webEnrichAttemptedAt: string | null = null;
+  if (classified.needsWebEnrichment && sourceUrl) {
+    webEnrichAttemptedAt = new Date().toISOString();
+    try {
+      const scraped = await scrapeUrl(sourceUrl);
+      if (scraped.blockType === "Media" || scraped.embedHtml) {
+        finalType = "Media";
       }
+      title = title || scraped.title;
+      descriptionMd = descriptionMd || scraped.description;
+      contentMd = contentMd || scraped.excerptMd;
+      embedHtml = embedHtml || scraped.embedHtml;
+      localFilePath = localFilePath || scraped.localFilePath;
+      thumbFilePath = thumbFilePath || scraped.thumbFilePath;
+      mimeType = mimeType || scraped.mimeType;
+      fileSizeBytes = fileSizeBytes ?? scraped.fileSizeBytes;
+      width = width ?? scraped.width;
+      height = height ?? scraped.height;
+    } catch {
+      // Non-fatal: keep Are.na metadata when target site blocks or times out
     }
   }
 
@@ -1620,15 +1697,12 @@ export async function mirrorAndUpsertArenaBlock(
         }
       : null,
     source: remoteBlock.source ?? null,
+    embed: embedPayload,
     remoteConnections,
+    blockRepairVersion: 1,
+    ...(webEnrichAttemptedAt ? { webEnrichAttemptedAt } : {}),
     mirroredAt: new Date().toISOString(),
   };
-
-  const title =
-    remoteBlock.title ??
-    remoteBlock.source?.title ??
-    (remoteBlock.type === "Attachment" ? remoteBlock.attachment?.filename ?? null : null);
-  const descriptionMd = remoteBlock.description?.markdown ?? null;
 
   // Preserve existing local media paths if a re-sync could not re-download
   const existing = await db
@@ -1664,7 +1738,7 @@ export async function mirrorAndUpsertArenaBlock(
         ...(existing[0].authorId === connectedById && authorId !== connectedById
           ? { authorId }
           : {}),
-        type: mappedType,
+        type: finalType,
         title: title ?? existing[0].title,
         descriptionMd: descriptionMd ?? existing[0].descriptionMd,
         contentMd: contentMd ?? existing[0].contentMd,
@@ -1693,7 +1767,7 @@ export async function mirrorAndUpsertArenaBlock(
       .insert(blocks)
       .values({
         authorId,
-        type: mappedType,
+        type: finalType,
         origin: "arena_bridged",
         title,
         descriptionMd,

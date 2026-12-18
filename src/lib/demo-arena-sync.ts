@@ -16,6 +16,7 @@ import {
 import {
   cacheDemoDiscoveryBlocks,
   getDemoChannelSyncMap,
+  repairDemoBlocks,
   repairDemoSyncedOwnership,
   repairDemoSyncedTimestamps,
   upsertDemoArenaChannelAndBlocks,
@@ -352,9 +353,10 @@ export async function runDemoArenaSync(
         // Non-fatal: feed caching is opportunistic
       }
 
-      // Run idempotent ownership & timestamp repairs so legacy synced records stay canonical
+      // Run idempotent ownership, timestamp & media-type repairs so legacy synced records stay canonical
       await repairDemoSyncedOwnership().catch(() => undefined);
       await repairDemoSyncedTimestamps().catch(() => undefined);
+      await repairDemoBlocks().catch(() => undefined);
 
       run.status = "completed";
       run.finishedAt = new Date().toISOString();

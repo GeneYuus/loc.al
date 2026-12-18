@@ -1,6 +1,14 @@
 import dns from "node:dns/promises";
 import net from "node:net";
 import * as cheerio from "cheerio";
+import {
+  extractLoomVideoId,
+  extractSpotifyEmbedPath,
+  extractVimeoVideoId,
+  extractYouTubeVideoId,
+  isAllowedEmbedUrl,
+  isSoundCloudTrackUrl,
+} from "@/lib/block-media";
 import { storeMediaBuffer } from "@/lib/storage";
 
 export class SsrfBlockedError extends Error {
@@ -40,14 +48,6 @@ const MAX_REDIRECTS = 5;
 const MAX_HTML_BYTES = 4 * 1024 * 1024;
 const MAX_THUMBNAIL_BYTES = 12 * 1024 * 1024;
 const USER_AGENT = "loc.al/1.0 (+http://100.78.162.22:3080)";
-
-const ALLOWED_EMBED_HOSTS = new Set([
-  "www.youtube.com",
-  "youtube.com",
-  "www.youtube-nocookie.com",
-  "player.vimeo.com",
-  "w.soundcloud.com",
-]);
 
 function parseIpv4Octets(ip: string): [number, number, number, number] | null {
   const parts = ip.split(".");
@@ -418,33 +418,7 @@ export async function ssrfSafeFetch(
 }
 
 function isAllowedEmbedSrc(rawSrc: string): URL | null {
-  try {
-    const parsed = new URL(rawSrc);
-    if (parsed.protocol !== "https:") return null;
-    const host = parsed.hostname.toLowerCase();
-    if (!ALLOWED_EMBED_HOSTS.has(host)) return null;
-
-    if (
-      (host === "www.youtube.com" ||
-        host === "youtube.com" ||
-        host === "www.youtube-nocookie.com") &&
-      !parsed.pathname.startsWith("/embed/")
-    ) {
-      return null;
-    }
-
-    if (host === "player.vimeo.com" && !parsed.pathname.startsWith("/video/")) {
-      return null;
-    }
-
-    if (host === "w.soundcloud.com" && !parsed.pathname.startsWith("/player")) {
-      return null;
-    }
-
-    return parsed;
-  } catch {
-    return null;
-  }
+  return isAllowedEmbedUrl(rawSrc);
 }
 
 function escapeHtmlAttr(value: string): string {
@@ -483,52 +457,8 @@ export function sanitizeEmbedHtml(
   )}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen referrerpolicy="no-referrer" loading="lazy"></iframe>`;
 }
 
-function extractYouTubeVideoId(url: URL): string | null {
-  const host = url.hostname.toLowerCase();
-  if (host === "youtu.be") {
-    const seg = url.pathname.split("/").filter(Boolean)[0];
-    return seg && /^[a-zA-Z0-9_-]{11}$/.test(seg) ? seg : null;
-  }
-  if (
-    host === "www.youtube.com" ||
-    host === "youtube.com" ||
-    host === "m.youtube.com"
-  ) {
-    if (url.pathname === "/watch") {
-      const v = url.searchParams.get("v");
-      return v && /^[a-zA-Z0-9_-]{11}$/.test(v) ? v : null;
-    }
-    const shortsOrEmbed = url.pathname.match(/^\/(?:embed|shorts)\/([a-zA-Z0-9_-]{11})/);
-    if (shortsOrEmbed) return shortsOrEmbed[1];
-  }
-  return null;
-}
-
-function extractVimeoVideoId(url: URL): string | null {
-  const host = url.hostname.toLowerCase();
-  if (host === "vimeo.com" || host === "www.vimeo.com") {
-    const match = url.pathname.match(/^\/(\d{4,15})(?:\/|$)/);
-    return match ? match[1] : null;
-  }
-  if (host === "player.vimeo.com") {
-    const match = url.pathname.match(/^\/video\/(\d{4,15})(?:\/|$)/);
-    return match ? match[1] : null;
-  }
-  return null;
-}
-
-function isSoundCloudUrl(url: URL): boolean {
-  const host = url.hostname.toLowerCase();
-  return (
-    (host === "soundcloud.com" ||
-      host === "www.soundcloud.com" ||
-      host === "m.soundcloud.com") &&
-    url.pathname.split("/").filter(Boolean).length >= 2
-  );
-}
-
 interface OEmbedDetection {
-  providerName: "YouTube" | "Vimeo" | "SoundCloud";
+  providerName: "YouTube" | "Vimeo" | "SoundCloud" | "Spotify" | "Loom";
   oembedEndpoint: string;
   fallbackEmbedUrl: string | null;
 }
@@ -556,7 +486,7 @@ function detectMediaProvider(url: URL): OEmbedDetection | null {
     };
   }
 
-  if (isSoundCloudUrl(url)) {
+  if (isSoundCloudTrackUrl(url)) {
     return {
       providerName: "SoundCloud",
       oembedEndpoint: `https://soundcloud.com/oembed?format=json&url=${encodeURIComponent(
@@ -565,6 +495,28 @@ function detectMediaProvider(url: URL): OEmbedDetection | null {
       fallbackEmbedUrl: `https://w.soundcloud.com/player/?url=${encodeURIComponent(
         url.toString()
       )}&visual=true`,
+    };
+  }
+
+  const spotifyPath = extractSpotifyEmbedPath(url);
+  if (spotifyPath) {
+    return {
+      providerName: "Spotify",
+      oembedEndpoint: `https://open.spotify.com/oembed?url=${encodeURIComponent(
+        url.toString()
+      )}`,
+      fallbackEmbedUrl: `https://open.spotify.com${spotifyPath}`,
+    };
+  }
+
+  const loomId = extractLoomVideoId(url);
+  if (loomId) {
+    return {
+      providerName: "Loom",
+      oembedEndpoint: `https://www.loom.com/v1/oembed?url=${encodeURIComponent(
+        url.toString()
+      )}`,
+      fallbackEmbedUrl: `https://www.loom.com/embed/${loomId}`,
     };
   }
 

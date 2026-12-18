@@ -116,6 +116,17 @@ export const discoverySourceEnum = pgEnum("discovery_source", [
   "local_folder",
 ]);
 
+export const arenaSocialRelationEnum = pgEnum("arena_social_relation", [
+  "following",
+  "followers",
+]);
+
+export const arenaSocialTargetTypeEnum = pgEnum("arena_social_target_type", [
+  "User",
+  "Channel",
+  "Group",
+]);
+
 export const users = pgTable(
   "users",
   {
@@ -491,6 +502,53 @@ export const dismissedFollowedChannels = pgTable(
 );
 
 /**
+ * Local snapshot of a user's Are.na social graph (`following` and `followers`).
+ * Syncs people, followed channels, and groups as lightweight index records so
+ * channels are mirrored locally strictly on demand.
+ */
+export const arenaSocialConnections = pgTable(
+  "arena_social_connections",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    relation: arenaSocialRelationEnum("relation").notNull(),
+    targetType: arenaSocialTargetTypeEnum("target_type").notNull(),
+    arenaEntityId: bigint("arena_entity_id", { mode: "number" }).notNull(),
+    slug: text("slug").notNull(),
+    name: text("name").notNull(),
+    avatarUrl: text("avatar_url"),
+    bioPlain: text("bio_plain"),
+    channelCount: integer("channel_count").notNull().default(0),
+    followerCount: integer("follower_count").notNull().default(0),
+    followingCount: integer("following_count").notNull().default(0),
+    blockCount: integer("block_count").notNull().default(0),
+    memberCount: integer("member_count").notNull().default(0),
+    visibility: channelVisibilityEnum("visibility"),
+    ownerSlug: text("owner_slug"),
+    ownerName: text("owner_name"),
+    arenaUrl: text("arena_url").notNull(),
+    syncedAt: timestamp("synced_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("arena_social_conn_unique_idx").on(
+      table.userId,
+      table.relation,
+      table.targetType,
+      table.arenaEntityId
+    ),
+    index("arena_social_conn_user_rel_type_idx").on(
+      table.userId,
+      table.relation,
+      table.targetType
+    ),
+  ]
+);
+
+/**
  * Ephemeral Discovery cache table (strictly isolated from permanent user vault `blocks`).
  * Thumbnails live exclusively under `<MEDIA_ROOT>/discovery-cache/` and may be LRU-evicted
  * or cleared at any time without ever touching user vault assets.
@@ -677,3 +735,7 @@ export type DismissedFollowedChannel =
   typeof dismissedFollowedChannels.$inferSelect;
 export type NewDismissedFollowedChannel =
   typeof dismissedFollowedChannels.$inferInsert;
+export type ArenaSocialConnectionRow =
+  typeof arenaSocialConnections.$inferSelect;
+export type NewArenaSocialConnectionRow =
+  typeof arenaSocialConnections.$inferInsert;

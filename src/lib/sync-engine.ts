@@ -55,6 +55,8 @@ import {
   DEFAULT_PRUNE_INTERVAL_MINUTES,
   DEFAULT_SYNC_INTERVAL_MINUTES,
 } from "@/lib/autopilot";
+import { inferCanonicalBlockClassification } from "@/lib/block-media";
+import { BLOCK_REPAIR_VERSION, repairDatabaseBlocks } from "@/lib/block-repair";
 import { sanitizeEmbedHtml, ssrfSafeFetch } from "@/lib/scraper";
 import {
   mediaFileExistsAndNonEmpty,
@@ -657,17 +659,48 @@ async function finalizeSyncRun(
     .where(eq(syncRuns.id, syncRunId));
 }
 
+function readRemoteTextValue(
+  field: { markdown?: string | null; plain?: string | null } | null | undefined
+): string | null {
+  const md = typeof field?.markdown === "string" ? field.markdown.trim() : "";
+  if (md) return md;
+  const plain = typeof field?.plain === "string" ? field.plain.trim() : "";
+  return plain || null;
+}
+
+function readRemoteEmbedValue(
+  block: ArenaBlock
+): { html?: string | null; thumbnail_url?: string | null; source_url?: string | null; url?: string | null } | null {
+  const raw = (block as unknown as { embed?: unknown }).embed;
+  if (!raw || typeof raw !== "object") return null;
+  return raw as {
+    html?: string | null;
+    thumbnail_url?: string | null;
+    source_url?: string | null;
+    url?: string | null;
+  };
+}
+
 function extractRemoteBlockMetadata(remoteBlock: ArenaBlock) {
+  const rawTypeLower = String(remoteBlock.type ?? "").toLowerCase();
   const title =
     remoteBlock.title ??
     remoteBlock.source?.title ??
     (remoteBlock.type === "Attachment"
       ? (remoteBlock.attachment?.filename ?? null)
       : null);
-  const descriptionMd = remoteBlock.description?.markdown ?? null;
+  const descriptionMd = readRemoteTextValue(remoteBlock.description);
+  const contentField = (
+    remoteBlock as unknown as {
+      content?: { markdown?: string | null; plain?: string | null } | null;
+    }
+  ).content;
   const contentMd =
-    remoteBlock.type === "Text" || remoteBlock.type === "Link"
-      ? (remoteBlock.content?.markdown ?? null)
+    rawTypeLower === "text" ||
+    rawTypeLower === "link" ||
+    rawTypeLower === "embed" ||
+    rawTypeLower === "media"
+      ? readRemoteTextValue(contentField)
       : null;
 
   return {
@@ -766,6 +799,18 @@ async function pullSingleRemoteBlock(params: {
     existing!.authorId === actorUserId &&
     authorId !== actorUserId;
 
+  const existingRepairVersion =
+    typeof existingSnapshot?.blockRepairVersion === "number"
+      ? existingSnapshot.blockRepairVersion
+      : 0;
+  const needsMediaRepair =
+    Boolean(existing) &&
+    (existing!.type !== mappedType ||
+      (existingRepairVersion < BLOCK_REPAIR_VERSION &&
+        (mappedType === "Link" ||
+          mappedType === "Media" ||
+          existing!.type === "Text")));
+
   const fastPathMetadataCandidate =
     Boolean(existing) &&
     existing!.syncState === "synced" &&
@@ -776,6 +821,7 @@ async function pullSingleRemoteBlock(params: {
       hasVerifiedLocalMedia: Boolean(localFilePath && verifiedSha256),
       forceRefresh: params.forceFull,
       needsOwnerRepair,
+      needsMediaRepair,
     });
 
   if (localFilePath) {
@@ -819,6 +865,7 @@ async function pullSingleRemoteBlock(params: {
       hasVerifiedLocalMedia: Boolean(localFilePath && verifiedSha256),
       forceRefresh: params.forceFull,
       needsOwnerRepair,
+      needsMediaRepair,
     })
   ) {
     // Quietly repair block timestamps on synced fast-path without re-downloading media
@@ -990,13 +1037,29 @@ async function pullSingleRemoteBlock(params: {
           }
         }
       }
-    } else if (remoteBlock.type === "Link" || remoteBlock.type === "Embed") {
+    } else if (
+      remoteBlock.type === "Link" ||
+      remoteBlock.type === "Embed" ||
+      String(remoteBlock.type ?? "").toLowerCase() === "media"
+    ) {
+      const remoteEmbed = readRemoteEmbedValue(remoteBlock);
+      const remoteImg = (
+        remoteBlock as unknown as {
+          image?: {
+            src?: string | null;
+            large?: { src?: string | null } | null;
+            medium?: { src?: string | null } | null;
+            small?: { src?: string | null } | null;
+          } | null;
+        }
+      ).image;
       const previewUrl =
-        remoteBlock.image?.large?.src ||
-        remoteBlock.image?.medium?.src ||
-        (remoteBlock.type === "Embed"
-          ? remoteBlock.embed?.thumbnail_url
-          : null);
+        remoteImg?.large?.src ||
+        remoteImg?.medium?.src ||
+        remoteImg?.src ||
+        remoteImg?.small?.src ||
+        remoteEmbed?.thumbnail_url ||
+        null;
       if (previewUrl) {
         try {
           const stored = await mirrorAndVerifyMediaUrl(previewUrl, {
@@ -1018,21 +1081,37 @@ async function pullSingleRemoteBlock(params: {
     }
   }
 
+  const remoteEmbed = readRemoteEmbedValue(remoteBlock);
   const altText =
     remoteBlock.type !== "Text" && "image" in remoteBlock
       ? (remoteBlock.image?.alt_text ?? existing?.altText ?? null)
       : (existing?.altText ?? null);
-  const embedHtml =
-    remoteBlock.type === "Embed" && remoteBlock.embed?.html
-      ? sanitizeEmbedHtml(remoteBlock.embed.html)
-      : (existing?.embedHtml ?? null);
-  const sourceUrl =
+  const rawEmbedHtml = remoteEmbed?.html
+    ? sanitizeEmbedHtml(remoteEmbed.html, remoteMeta.title ?? "Embedded media")
+    : (existing?.embedHtml ?? null);
+  const rawSourceUrl =
     remoteBlock.source?.url ??
-    (remoteBlock.type === "Embed"
-      ? (remoteBlock.embed?.source_url ?? remoteBlock.embed?.url ?? null)
-      : null) ??
+    remoteEmbed?.source_url ??
+    remoteEmbed?.url ??
     existing?.sourceUrl ??
     null;
+
+  const classified = inferCanonicalBlockClassification({
+    type: mappedType,
+    rawArenaType: String(remoteBlock.type ?? ""),
+    title: remoteMeta.title ?? existing?.title ?? null,
+    sourceUrl: rawSourceUrl,
+    embedHtml: rawEmbedHtml,
+    mimeType,
+    localFilePath,
+    thumbFilePath,
+    contentMd: remoteMeta.contentMd ?? existing?.contentMd ?? null,
+    descriptionMd: remoteMeta.descriptionMd ?? existing?.descriptionMd ?? null,
+  });
+
+  const finalMappedType = classified.type;
+  const embedHtml = classified.embedHtml;
+  const sourceUrl = classified.sourceUrl;
 
   const arenaSourceUrl = buildArenaBlockUrl(remoteBlock.id);
   const now = new Date();
@@ -1053,6 +1132,8 @@ async function pullSingleRemoteBlock(params: {
     created_at: remoteBlock.created_at ?? null,
     updated_at: remoteBlock.updated_at ?? null,
     source: remoteBlock.source ?? null,
+    embed: remoteEmbed,
+    blockRepairVersion: BLOCK_REPAIR_VERSION,
     user: remoteBlock.user
       ? {
           id: remoteBlock.user.id,
@@ -1152,10 +1233,10 @@ async function pullSingleRemoteBlock(params: {
           ...(existing.authorId === actorUserId && authorId !== actorUserId
             ? { authorId }
             : {}),
-          type: mappedType,
+          type: finalMappedType,
           title: remoteMeta.title ?? existing.title,
-          descriptionMd: remoteMeta.descriptionMd ?? existing.descriptionMd,
-          contentMd: remoteMeta.contentMd ?? existing.contentMd,
+          descriptionMd: classified.descriptionMd ?? existing.descriptionMd,
+          contentMd: classified.contentMd ?? existing.contentMd,
           sourceUrl,
           embedHtml,
           altText,
@@ -1193,11 +1274,11 @@ async function pullSingleRemoteBlock(params: {
       .insert(blocks)
       .values({
         authorId,
-        type: mappedType,
+        type: finalMappedType,
         origin: "arena_bridged",
         title: remoteMeta.title,
-        descriptionMd: remoteMeta.descriptionMd,
-        contentMd: remoteMeta.contentMd,
+        descriptionMd: classified.descriptionMd,
+        contentMd: classified.contentMd,
         sourceUrl,
         embedHtml,
         altText,
@@ -1904,6 +1985,12 @@ export async function runUserPullSync(params: {
         await repairSyncedTimestamps();
       } catch {
         // Non-fatal timestamp repair pass
+      }
+
+      try {
+        await repairDatabaseBlocks({ maxWebEnrich: 12 });
+      } catch {
+        // Non-fatal block media/snippet repair pass
       }
     }
 

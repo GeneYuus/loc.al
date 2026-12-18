@@ -383,6 +383,42 @@ const STARTUP_DDL_STATEMENTS: readonly string[] = [
   );`,
   `CREATE INDEX IF NOT EXISTS dismissed_followed_channels_user_idx ON dismissed_followed_channels(user_id);`,
   `CREATE INDEX IF NOT EXISTS connections_channel_pin_pos_idx ON connections(channel_id, is_pinned DESC, position ASC, connected_at DESC);`,
+
+  `DO $$ BEGIN
+    CREATE TYPE arena_social_relation AS ENUM ('following', 'followers');
+  EXCEPTION
+    WHEN duplicate_object THEN NULL;
+  END $$;`,
+
+  `DO $$ BEGIN
+    CREATE TYPE arena_social_target_type AS ENUM ('User', 'Channel', 'Group');
+  EXCEPTION
+    WHEN duplicate_object THEN NULL;
+  END $$;`,
+
+  `CREATE TABLE IF NOT EXISTS arena_social_connections (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    relation arena_social_relation NOT NULL,
+    target_type arena_social_target_type NOT NULL,
+    arena_entity_id bigint NOT NULL,
+    slug text NOT NULL,
+    name text NOT NULL,
+    avatar_url text,
+    bio_plain text,
+    channel_count integer NOT NULL DEFAULT 0,
+    follower_count integer NOT NULL DEFAULT 0,
+    following_count integer NOT NULL DEFAULT 0,
+    block_count integer NOT NULL DEFAULT 0,
+    member_count integer NOT NULL DEFAULT 0,
+    visibility channel_visibility,
+    owner_slug text,
+    owner_name text,
+    arena_url text NOT NULL,
+    synced_at timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS arena_social_conn_unique_idx ON arena_social_connections(user_id, relation, target_type, arena_entity_id);`,
+  `CREATE INDEX IF NOT EXISTS arena_social_conn_user_rel_type_idx ON arena_social_connections(user_id, relation, target_type);`,
 ];
 
 /**
