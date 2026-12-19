@@ -9,6 +9,7 @@ import {
   isValidUuid,
   parseJsonBody,
 } from "@/lib/api-helpers";
+import { evaluateArenaPushEligibility } from "@/lib/arena-sync-policy";
 import {
   canConnectToChannel,
   canViewChannel,
@@ -391,9 +392,11 @@ export async function POST(request: NextRequest) {
             { status: 400 }
           );
         }
-        const blockType: BlockType = stored.mimeType.startsWith("image/")
-          ? "Image"
-          : "Attachment";
+        const blockType: BlockType =
+          stored.mimeType.startsWith("image/") &&
+          stored.mimeType !== "image/vnd.adobe.photoshop"
+            ? "Image"
+            : "Attachment";
         const title =
           typeof titleField === "string" && titleField.trim()
             ? titleField.trim()
@@ -483,12 +486,22 @@ export async function POST(request: NextRequest) {
           parsedUrl.href,
           data.title?.trim() || scraped?.title || null
         );
-        const resolvedType =
-          scraped?.blockType === "Media" ||
-          Boolean(scraped?.embedHtml) ||
-          canonicalHint?.kind === "embed"
-            ? "Media"
-            : "Link";
+        const resolvedType: BlockType =
+          scraped?.blockType === "Image"
+            ? "Image"
+            : scraped?.blockType === "Attachment"
+              ? "Attachment"
+              : scraped?.blockType === "Media" ||
+                  Boolean(scraped?.embedHtml) ||
+                  canonicalHint?.kind === "embed"
+                ? "Media"
+                : canonicalHint?.kind === "image"
+                  ? "Image"
+                  : canonicalHint?.kind === "video" ||
+                      canonicalHint?.kind === "audio" ||
+                      canonicalHint?.kind === "pdf"
+                    ? "Attachment"
+                    : "Link";
 
         const created = await createDemoBlock({
           type: resolvedType,
@@ -501,7 +514,11 @@ export async function POST(request: NextRequest) {
           contentMd: scraped?.excerptMd ?? null,
           sourceUrl: scraped?.finalUrl ?? parsedUrl.href,
           embedHtml: scraped?.embedHtml ?? canonicalHint?.embedHtml ?? null,
-          localFilePath: scraped?.localFilePath ?? null,
+          localFilePath:
+            scraped?.localFilePath ??
+            (resolvedType === "Image" || resolvedType === "Attachment"
+              ? parsedUrl.href
+              : null),
           thumbFilePath: scraped?.thumbFilePath ?? null,
           mimeType: scraped?.mimeType ?? null,
           fileSizeBytes: scraped?.fileSizeBytes ?? null,
@@ -693,9 +710,26 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const blockType: BlockType = stored.mimeType.startsWith("image/")
-        ? "Image"
-        : "Attachment";
+      const blockType: BlockType =
+        stored.mimeType.startsWith("image/") &&
+        stored.mimeType !== "image/vnd.adobe.photoshop"
+          ? "Image"
+          : "Attachment";
+
+      const pushEligibility = evaluateArenaPushEligibility({
+        blockType,
+        fileSizeBytes: stored.fileSizeBytes,
+        mimeType: stored.mimeType,
+        localFilePath: stored.localFilePath,
+      });
+
+      const localMediaMeta: Record<string, unknown> = {};
+      if (stored.imageSpecs) {
+        localMediaMeta.imageSpecs = stored.imageSpecs;
+      }
+      if (!pushEligibility.eligible && pushEligibility.reason) {
+        localMediaMeta.localOnlyReason = pushEligibility.reason;
+      }
 
       const title =
         typeof titleField === "string" && titleField.trim()
@@ -724,6 +758,10 @@ export async function POST(request: NextRequest) {
           width: stored.width,
           height: stored.height,
           localVerifiedSha256: stored.sha256,
+          arenaSnapshotJson:
+            Object.keys(localMediaMeta).length > 0
+              ? { localMediaMeta }
+              : null,
         })
         .returning();
 
@@ -880,8 +918,15 @@ export async function POST(request: NextRequest) {
 
     if (targetChannelId) {
       const targetSyncInfo = targetChannelSyncRef.current;
+      const pushEligibility = evaluateArenaPushEligibility({
+        blockType: createdBlock.type,
+        fileSizeBytes: createdBlock.fileSizeBytes,
+        mimeType: createdBlock.mimeType,
+        localFilePath: createdBlock.localFilePath,
+      });
       const isBidirectionalTarget =
-        targetSyncInfo?.bridgeSyncMode === "bidirectional";
+        targetSyncInfo?.bridgeSyncMode === "bidirectional" &&
+        pushEligibility.eligible;
       const position = await computeNextTopPosition(targetChannelId);
       let [conn] = await db
         .insert(connections)
@@ -908,46 +953,55 @@ export async function POST(request: NextRequest) {
 
       let arenaSync;
       if (targetSyncInfo && targetSyncInfo.ownerId === owner.id) {
-        const writeThrough = await writeThroughCreateBlockToArena({
-          userId: owner.id,
-          block: {
-            id: createdBlock.id,
-            type: createdBlock.type,
-            title: createdBlock.title,
-            descriptionMd: createdBlock.descriptionMd,
-            contentMd: createdBlock.contentMd,
-            sourceUrl: createdBlock.sourceUrl,
-            localFilePath: createdBlock.localFilePath,
-            linkedChannelId: createdBlock.linkedChannelId,
-            arenaSnapshotJson: createdBlock.arenaSnapshotJson,
-          },
-          connectionId: conn.id,
-          channel: {
-            id: targetSyncInfo.id,
-            title: targetSyncInfo.title,
-            bridgeSyncMode: targetSyncInfo.bridgeSyncMode,
-            arenaChannelId: targetSyncInfo.arenaChannelId,
-          },
-          linkedArenaChannelId,
-        });
-        arenaSync = writeThrough.feedback;
+        if (!pushEligibility.eligible) {
+          arenaSync = {
+            status: "local_only" as const,
+            action: "create_block" as const,
+            channelTitle: targetSyncInfo.title,
+            reason: pushEligibility.reason ?? undefined,
+          };
+        } else {
+          const writeThrough = await writeThroughCreateBlockToArena({
+            userId: owner.id,
+            block: {
+              id: createdBlock.id,
+              type: createdBlock.type,
+              title: createdBlock.title,
+              descriptionMd: createdBlock.descriptionMd,
+              contentMd: createdBlock.contentMd,
+              sourceUrl: createdBlock.sourceUrl,
+              localFilePath: createdBlock.localFilePath,
+              linkedChannelId: createdBlock.linkedChannelId,
+              arenaSnapshotJson: createdBlock.arenaSnapshotJson,
+            },
+            connectionId: conn.id,
+            channel: {
+              id: targetSyncInfo.id,
+              title: targetSyncInfo.title,
+              bridgeSyncMode: targetSyncInfo.bridgeSyncMode,
+              arenaChannelId: targetSyncInfo.arenaChannelId,
+            },
+            linkedArenaChannelId,
+          });
+          arenaSync = writeThrough.feedback;
 
-        if (writeThrough.synced) {
-          createdBlock = {
-            ...createdBlock,
-            syncState: "synced",
-            arenaBlockId: writeThrough.arenaBlockId ?? createdBlock.arenaBlockId,
-            arenaSourceUrl:
-              writeThrough.arenaSourceUrl ?? createdBlock.arenaSourceUrl,
-          };
-          conn = {
-            ...conn,
-            syncState: "synced",
-            arenaConnectionId:
-              writeThrough.arenaConnectionId ?? conn.arenaConnectionId,
-          };
-        } else if (writeThrough.needsQueue) {
-          void scheduleDebouncedUserPush(targetSyncInfo.ownerId);
+          if (writeThrough.synced) {
+            createdBlock = {
+              ...createdBlock,
+              syncState: "synced",
+              arenaBlockId: writeThrough.arenaBlockId ?? createdBlock.arenaBlockId,
+              arenaSourceUrl:
+                writeThrough.arenaSourceUrl ?? createdBlock.arenaSourceUrl,
+            };
+            conn = {
+              ...conn,
+              syncState: "synced",
+              arenaConnectionId:
+                writeThrough.arenaConnectionId ?? conn.arenaConnectionId,
+            };
+          } else if (writeThrough.needsQueue) {
+            void scheduleDebouncedUserPush(targetSyncInfo.ownerId);
+          }
         }
       }
 

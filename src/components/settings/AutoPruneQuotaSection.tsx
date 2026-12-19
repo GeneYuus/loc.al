@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { AnimatePresence, motion } from "motion/react";
 import { ArrowRight, RotateCcw, ShieldCheck, X } from "lucide-react";
@@ -11,6 +12,10 @@ import {
   formatRelativeTime,
   formatUpcomingTime,
 } from "@/components/settings/settings-types";
+import {
+  useDismissFloatingLayersOnOpen,
+  useIsClient,
+} from "@/hooks/use-floating-layer";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import {
   AUTOPILOT_INTERVAL_OPTIONS,
@@ -40,6 +45,7 @@ export function AutoPruneQuotaSection({
   onRefreshStatus,
 }: AutoPruneQuotaSectionProps) {
   const { authenticated } = useAuth();
+  const isClient = useIsClient();
   const isReadOnly = Boolean(status && !status.writeEnabled);
 
   // Draft overrides (null means derive from loaded quota)
@@ -67,6 +73,8 @@ export function AutoPruneQuotaSection({
   const [dryRunError, setDryRunError] = useState<string | null>(null);
   const [pruneRunning, setPruneRunning] = useState(false);
   const dryRunDialogRef = useRef<HTMLDivElement>(null);
+
+  useDismissFloatingLayersOnOpen(dryRunOpen);
 
   useModalAccessibility({
     open: dryRunOpen,
@@ -538,9 +546,11 @@ export function AutoPruneQuotaSection({
         </>
       )}
 
-      {/* Dry-Run Preview & Confirmed Prune Modal */}
-      <AnimatePresence>
-        {dryRunOpen && (
+      {/* Dry-Run Preview & Confirmed Prune Modal — Portaled to document.body at z-[60] */}
+      {isClient &&
+        createPortal(
+          <AnimatePresence>
+            {dryRunOpen && (
           <motion.div
             key="dry-run-prune-modal"
             role="dialog"
@@ -645,8 +655,10 @@ export function AutoPruneQuotaSection({
               </div>
             </LiquidGlassSurface>
           </motion.div>
+            )}
+          </AnimatePresence>,
+          document.body
         )}
-      </AnimatePresence>
     </div>
   );
 }

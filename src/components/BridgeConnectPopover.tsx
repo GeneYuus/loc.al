@@ -8,6 +8,7 @@ import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
 import { useClampedPopoverPosition } from "@/hooks/use-clamped-popover-position";
+import { useExclusiveFloatingLayer } from "@/hooks/use-floating-layer";
 import { useKeyboardListNavigation } from "@/hooks/use-keyboard-list-navigation";
 import { glassPopoverVariants } from "@/lib/motion";
 import { emitArenaSyncToast } from "@/lib/sync-toast";
@@ -71,6 +72,8 @@ export function BridgeConnectPopover({
   const [vaultRevision, setVaultRevision] = useState(0);
 
   const usePortal = triggerRef !== undefined && typeof document !== "undefined";
+
+  useExclusiveFloatingLayer(open, onClose);
 
   const clampedPos = useClampedPopoverPosition({
     open,
@@ -305,7 +308,7 @@ export function BridgeConnectPopover({
             "w-72 max-w-full box-border overflow-hidden rounded-xl text-left text-arena-fg"
           )}
         >
-          <div className="flex items-center justify-between border-b border-arena-border px-3 py-2">
+          <div className="flex items-center justify-between border-b border-[var(--arena-glass-border)] px-3 py-2">
             <span className="truncate text-xs font-medium text-arena-fg">
               Connect to local board
             </span>
@@ -319,7 +322,7 @@ export function BridgeConnectPopover({
             </button>
           </div>
 
-          <div className="border-b border-arena-border p-2">
+          <div className="border-b border-[var(--arena-glass-border)] p-2">
             <div className="relative">
               <Search
                 className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-arena-fg-muted"
@@ -404,7 +407,7 @@ export function BridgeConnectPopover({
                 type="button"
                 disabled={creatingChannel}
                 onClick={() => void handleQuickCreateChannel()}
-                className="flex w-full cursor-pointer items-center gap-2 border-t border-arena-border px-3 py-2 text-left text-xs font-medium text-arena-fg hover:bg-arena-surface disabled:opacity-50"
+                className="flex w-full cursor-pointer items-center gap-2 border-t border-[var(--arena-glass-border)] px-3 py-2 text-left text-xs font-medium text-arena-fg hover:bg-arena-surface disabled:opacity-50"
               >
                 <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span className="truncate">
@@ -417,12 +420,12 @@ export function BridgeConnectPopover({
           </div>
 
           {error && (
-            <div className="border-t border-arena-border px-3 py-2 text-[11px] text-arena-private-fg">
+            <div className="border-t border-[var(--arena-glass-border)] px-3 py-2 text-[11px] text-arena-private-fg">
               {error}
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-2 border-t border-arena-border px-3 py-2">
+          <div className="flex items-center justify-between gap-2 border-t border-[var(--arena-glass-border)] px-3 py-2">
             <span className="arena-mono-axis text-[11px] text-arena-fg-muted">
               {selectedIds.size} selected
             </span>

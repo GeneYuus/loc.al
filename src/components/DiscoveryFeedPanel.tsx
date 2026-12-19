@@ -1,12 +1,13 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Check, Plus, X } from "lucide-react";
+import { Check } from "lucide-react";
 import { useAppChrome } from "@/components/AppChrome";
 import { ArenaFilterRail } from "@/components/ArenaFilterRail";
 import { useAuth } from "@/components/AuthProvider";
+import { DiscoveryConnectPopover } from "@/components/DiscoveryConnectPopover";
 import {
   InfiniteScrollSentinel,
   useInfiniteScrollBatch,
@@ -110,195 +111,6 @@ type ExploreGridEntry =
       item: DiscoveryFeedItem;
     };
 
-interface PromotePopoverProps {
-  item: DiscoveryFeedItem;
-  channels: ChannelSummary[];
-  onClose: () => void;
-  onPromoted: (result: {
-    localBlockId: string;
-    channelTitle: string;
-    channelSlug: string;
-    ownerUsername: string;
-  }) => void;
-  onChannelCreated?: (channel: ChannelSummary) => void;
-}
-
-function DiscoveryPromotePopover({
-  item,
-  channels,
-  onClose,
-  onPromoted,
-  onChannelCreated,
-}: PromotePopoverProps) {
-  const [query, setQuery] = useState("");
-  const [newTitle, setNewTitle] = useState("");
-  const [busyChannelId, setBusyChannelId] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const ownChannels = useMemo(
-    () => channels.filter((c) => c.isOwnChannel !== false),
-    [channels]
-  );
-
-  const filteredChannels = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return ownChannels.slice(0, 12);
-    return ownChannels
-      .filter(
-        (c) =>
-          c.title.toLowerCase().includes(q) || c.slug.toLowerCase().includes(q)
-      )
-      .slice(0, 12);
-  }, [ownChannels, query]);
-
-  const promoteToChannel = async (channel: ChannelSummary) => {
-    if (!item.discoveryItemId) return;
-    setBusyChannelId(channel.id);
-    setError(null);
-    try {
-      const res = await fetch("/api/discovery/connect", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          discoveryItemId: item.discoveryItemId,
-          channelIds: [channel.id],
-        }),
-      });
-      const data = (await res.json().catch(() => null)) as {
-        blockId?: string;
-        error?: string;
-      } | null;
-      if (!res.ok || !data?.blockId) {
-        setError(data?.error ?? "Unable to save item.");
-        return;
-      }
-      onPromoted({
-        localBlockId: data.blockId,
-        channelTitle: channel.title,
-        channelSlug: channel.slug,
-        ownerUsername: channel.ownerUsername,
-      });
-    } catch {
-      setError("Network error while saving.");
-    } finally {
-      setBusyChannelId(null);
-    }
-  };
-
-  const handleCreateAndPromote = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const title = newTitle.trim();
-    if (!title || creating || !item.discoveryItemId) return;
-    setCreating(true);
-    setError(null);
-    try {
-      const createRes = await fetch("/api/channels", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title, visibility: "closed" }),
-      });
-      const created = (await createRes.json().catch(() => null)) as {
-        channel?: ChannelSummary;
-        error?: string;
-      } | null;
-      if (!createRes.ok || !created?.channel) {
-        setError(created?.error ?? "Unable to create channel.");
-        return;
-      }
-      onChannelCreated?.(created.channel);
-      await promoteToChannel(created.channel);
-    } catch {
-      setError("Network error while creating channel.");
-    } finally {
-      setCreating(false);
-    }
-  };
-
-  return (
-    <div
-      role="dialog"
-      aria-label="Connect item to channel"
-      className="absolute inset-x-2 bottom-2 z-30 rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg p-3 shadow-[var(--arena-shadow-1)]"
-      onClick={(e) => e.stopPropagation()}
-    >
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <span className="text-[11px] font-medium text-arena-fg">
-          Connect to channel
-        </span>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close"
-          className="cursor-pointer text-arena-fg-muted hover:text-arena-fg"
-        >
-          <X className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
-      </div>
-
-      <input
-        type="text"
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-        placeholder="Filter channels..."
-        aria-label="Filter channels"
-        className="mb-2 w-full rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
-      />
-
-      <div className="max-h-36 divide-y divide-arena-border overflow-y-auto">
-        {filteredChannels.length === 0 ? (
-          <p className="py-2 text-center text-[11px] text-arena-fg-muted">
-            No matching channels.
-          </p>
-        ) : (
-          filteredChannels.map((channel) => (
-            <button
-              key={channel.id}
-              type="button"
-              disabled={busyChannelId !== null || creating}
-              onClick={() => void promoteToChannel(channel)}
-              className="flex w-full cursor-pointer items-center justify-between gap-2 px-1.5 py-1.5 text-left text-xs text-arena-fg transition-colors hover:bg-arena-surface disabled:opacity-50"
-            >
-              <span className="truncate">{channel.title}</span>
-              <span className="shrink-0 text-[11px] text-arena-fg-muted">
-                {busyChannelId === channel.id ? "Saving..." : "Connect"}
-              </span>
-            </button>
-          ))
-        )}
-      </div>
-
-      <form
-        onSubmit={handleCreateAndPromote}
-        className="mt-2 flex items-center gap-1.5 border-t border-arena-border pt-2"
-      >
-        <input
-          type="text"
-          value={newTitle}
-          onChange={(e) => setNewTitle(e.target.value)}
-          placeholder="New channel..."
-          aria-label="New channel name"
-          className="min-w-0 flex-1 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2 py-1 text-[11px] text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
-        />
-        <button
-          type="submit"
-          disabled={!newTitle.trim() || creating || busyChannelId !== null}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-2 py-1 text-[11px] font-medium text-arena-bg disabled:opacity-40"
-        >
-          <Plus className="h-3 w-3" aria-hidden="true" />
-          <span>{creating ? "..." : "Add"}</span>
-        </button>
-      </form>
-
-      {error && (
-        <p role="alert" className="mt-1.5 text-[11px] text-arena-private-fg">
-          {error}
-        </p>
-      )}
-    </div>
-  );
-}
-
 const VIEW_OPTIONS: ReadonlyArray<{ id: ExploreViewFilter; label: string }> = [
   { id: "all", label: "All" },
   { id: "channels", label: "Channels" },
@@ -388,9 +200,25 @@ export function DiscoveryFeedPanel({
   const [error, setError] = useState<string | null>(null);
 
   const [openPromoteId, setOpenPromoteId] = useState<string | null>(null);
+  const promoteTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [promotedMap, setPromotedMap] = useState<
     Record<string, { localBlockId: string; channelTitle?: string }>
   >({});
+
+  const activePromoteItem = useMemo(
+    () =>
+      openPromoteId
+        ? items.find(
+            (candidate) =>
+              candidate.id === openPromoteId && Boolean(candidate.discoveryItemId)
+          ) ?? null
+        : null,
+    [items, openPromoteId]
+  );
+
+  const handleClosePromote = useCallback(() => {
+    setOpenPromoteId(null);
+  }, []);
 
   const arenaConnected = Boolean(authenticated && arenaConnection?.connected);
   const discoveryScope = includeMyBlocks ? "all" : "network";
@@ -961,7 +789,10 @@ export function DiscoveryFeedPanel({
               return (
                 <article
                   key={entry.key}
-                  className="group relative flex min-w-0 flex-col"
+                  className={cn(
+                    "group relative flex min-w-0 flex-col",
+                    isPromoteOpen && "z-30"
+                  )}
                 >
                   {/* Borderless 1:1 square artwork stage with natural uncropped aspect ratio */}
                   <div
@@ -1002,17 +833,29 @@ export function DiscoveryFeedPanel({
                     </button>
 
                     {/* Quiet hover-only Connect action for ephemeral items */}
-                    {!isLocalVault && item.discoveryItemId && !isPromoteOpen && (
-                      <div className="pointer-events-none absolute inset-x-2 bottom-2 flex justify-end opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+                    {!isLocalVault && item.discoveryItemId && (
+                      <div
+                        className={cn(
+                          "pointer-events-none absolute inset-x-2 bottom-2 flex justify-end transition-opacity",
+                          isPromoteOpen
+                            ? "opacity-100"
+                            : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
+                        )}
+                      >
                         <button
                           type="button"
+                          aria-expanded={isPromoteOpen}
+                          aria-haspopup="dialog"
                           onClick={(e) => {
                             e.stopPropagation();
                             if (!authenticated) {
                               promptSignIn("connect items to a channel");
                               return;
                             }
-                            setOpenPromoteId(item.id);
+                            promoteTriggerRef.current = e.currentTarget;
+                            setOpenPromoteId((prev) =>
+                              prev === item.id ? null : item.id
+                            );
                           }}
                           className="pointer-events-auto cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-2.5 py-1 text-[11px] font-medium text-arena-bg transition-opacity hover:opacity-90"
                         >
@@ -1030,27 +873,6 @@ export function DiscoveryFeedPanel({
                           </span>
                         </span>
                       </div>
-                    )}
-
-                    {isPromoteOpen && item.discoveryItemId && (
-                      <DiscoveryPromotePopover
-                        item={item}
-                        channels={channels}
-                        onClose={() => setOpenPromoteId(null)}
-                        onChannelCreated={onChannelCreated}
-                        onPromoted={(res) => {
-                          setPromotedMap((prev) => ({
-                            ...prev,
-                            [item.id]: {
-                              localBlockId: res.localBlockId,
-                              channelTitle: res.channelTitle,
-                            },
-                          }));
-                          setOpenPromoteId(null);
-                          setNotice(`Connected to “${res.channelTitle}”.`);
-                          onVaultUpdated?.();
-                        }}
-                      />
                     )}
                   </div>
 
@@ -1117,6 +939,28 @@ export function DiscoveryFeedPanel({
             </div>
           )}
         </>
+      )}
+      {activePromoteItem && (
+        <DiscoveryConnectPopover
+          open={Boolean(activePromoteItem)}
+          item={activePromoteItem}
+          channels={channels}
+          triggerRef={promoteTriggerRef}
+          onClose={handleClosePromote}
+          onChannelCreated={onChannelCreated}
+          onPromoted={(res) => {
+            setPromotedMap((prev) => ({
+              ...prev,
+              [activePromoteItem.id]: {
+                localBlockId: res.localBlockId,
+                channelTitle: res.channelTitle,
+              },
+            }));
+            setOpenPromoteId(null);
+            setNotice(`Connected to “${res.channelTitle}”.`);
+            onVaultUpdated?.();
+          }}
+        />
       )}
     </div>
   );

@@ -35,6 +35,18 @@ import {
   type EditToggleModalSection,
 } from "@/components/EditToggleModal";
 import { MarkdownProse } from "@/components/MarkdownProse";
+import { ArchiveTreeViewer } from "@/components/viewers/ArchiveTreeViewer";
+import { DataDocumentViewer } from "@/components/viewers/DataDocumentViewer";
+import { EnhancedMediaPlayer } from "@/components/viewers/EnhancedMediaPlayer";
+import { FontSpecimenViewer } from "@/components/viewers/FontSpecimenViewer";
+import { InlinePdfViewer } from "@/components/viewers/InlinePdfViewer";
+import { Model3DOrbitViewer } from "@/components/viewers/Model3DOrbitViewer";
+import { ZoomPanImageStage } from "@/components/viewers/ZoomPanImageStage";
+import type { BlockMediaInspectionResponse } from "@/app/api/blocks/[id]/inspect/route";
+import {
+  useDismissFloatingLayersOnOpen,
+  useFullscreenOverlayRegistration,
+} from "@/hooks/use-floating-layer";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import {
   fetchAndCacheBlockDetail,
@@ -121,6 +133,15 @@ function formatSourceDisplay(url: string): string {
   } catch {
     return "Source";
   }
+}
+
+function formatFileSize(bytes: number | null): string {
+  if (bytes === null || !Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`;
+  const mb = kb / 1024;
+  return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
 }
 
 const SIDEBAR_WIDTH_STORAGE_KEY = "loc-al-block-sidebar-width";
@@ -232,6 +253,8 @@ export function BlockLightbox({
   onBlockDeleted,
   onDiscoveryPromoted,
 }: BlockLightboxProps) {
+  useDismissFloatingLayersOnOpen(mode === "modal");
+  useFullscreenOverlayRegistration(mode === "modal", "block-lightbox-modal");
   const { authenticated, arenaConnection, promptSignIn } = useAuth();
   const isEphemeralDiscovery = Boolean(!blockId && discoveryItem);
 
@@ -282,6 +305,11 @@ export function BlockLightbox({
 
   const bridgeWriteEnabled = arenaConnection?.scope === "write";
   const [pushJob, setPushJob] = useState<BridgeJobStatus | null>(null);
+  const [inspectionState, setInspectionState] = useState<{
+    key: string;
+    data: BlockMediaInspectionResponse | null;
+  } | null>(null);
+  const [stageZoomed, setStageZoomed] = useState(false);
 
   useEffect(() => {
     return () => {
@@ -468,6 +496,8 @@ export function BlockLightbox({
     setDiscConnectErr(null);
     setDiscSelectedIds([]);
     setDiscQuery("");
+    setInspectionState(null);
+    setStageZoomed(false);
   }
 
   useEffect(() => {
@@ -605,6 +635,53 @@ export function BlockLightbox({
       cancelled = true;
     };
   }, [blockId, isEphemeralDiscovery, reloadTick]);
+
+  // Fetch deep inspection metadata (EXIF/ICC/megapixels, archive tree, CSV/JSON preview, local-only reason)
+  const inspectableBlockId =
+    !isEphemeralDiscovery &&
+    block &&
+    block.localFilePath &&
+    (block.type === "Image" ||
+      block.type === "Attachment" ||
+      block.type === "Media")
+      ? block.id
+      : null;
+  const inspectionKey = inspectableBlockId
+    ? `${inspectableBlockId}:${reloadTick}`
+    : null;
+  const inspection =
+    inspectionKey && inspectionState?.key === inspectionKey
+      ? inspectionState.data
+      : null;
+  const inspectionLoading = Boolean(
+    inspectionKey && inspectionState?.key !== inspectionKey
+  );
+
+  useEffect(() => {
+    if (!inspectableBlockId || !inspectionKey) return;
+
+    const controller = new AbortController();
+
+    fetch(`/api/blocks/${encodeURIComponent(inspectableBlockId)}/inspect`, {
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: BlockMediaInspectionResponse | null) => {
+        if (!controller.signal.aborted) {
+          setInspectionState({ key: inspectionKey, data });
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setInspectionState({ key: inspectionKey, data: null });
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [inspectableBlockId, inspectionKey]);
 
   useEffect(() => {
     if (mode !== "modal") return;
@@ -917,6 +994,10 @@ export function BlockLightbox({
     : blockPresentation?.previewImageUrl ??
       toMediaUrl(block?.localFilePath || block?.thumbFilePath);
 
+  const lightboxImageUrl = isEphemeralDiscovery
+    ? originalMediaUrl
+    : blockPresentation?.lightboxImageUrl ?? previewImageUrl;
+
   const rawSourceUrl = isEphemeralDiscovery
     ? discoveryItem!.sourceUrl
     : blockPresentation?.safeSourceUrl ?? block?.sourceUrl;
@@ -975,6 +1056,8 @@ export function BlockLightbox({
   const statusItems: Array<{ label: string; tone?: "open" | "default" }> = [];
   if (block?.syncState === "archived_local_only") {
     statusItems.push({ label: "Archived locally" });
+  } else if (block?.syncState === "local_only") {
+    statusItems.push({ label: "Local master" });
   }
   if (block?.protectFromPrune) {
     statusItems.push({ label: "Shielded" });
@@ -983,8 +1066,19 @@ export function BlockLightbox({
     statusItems.push({ label: "Saved", tone: "open" });
   }
 
+  const resolvedWidth = inspection?.imageSpecs?.width ?? block?.width ?? null;
+  const resolvedHeight = inspection?.imageSpecs?.height ?? block?.height ?? null;
+  const resolvedMp =
+    inspection?.imageSpecs?.megapixels ??
+    (resolvedWidth && resolvedHeight
+      ? Number(((resolvedWidth * resolvedHeight) / 1_000_000).toFixed(2))
+      : null);
   const dimensionsLabel =
-    block?.width && block?.height ? `${block.width} × ${block.height}` : null;
+    resolvedWidth && resolvedHeight
+      ? `${resolvedWidth} × ${resolvedHeight}${
+          resolvedMp && resolvedMp >= 0.1 ? ` · ${resolvedMp} MP` : ""
+        }`
+      : null;
 
   const latestConnectionMonth =
     block && block.connections.length > 0
@@ -1039,6 +1133,7 @@ export function BlockLightbox({
       {/* Left / Top Stage: Borderless Are.na Gallery Canvas */}
       <div
         onTouchStart={(e) => {
+          if (stageZoomed || blockPresentation?.isModel3dFile) return;
           const touch = e.touches[0];
           if (touch) {
             touchStartRef.current = { x: touch.clientX, y: touch.clientY };
@@ -1047,7 +1142,7 @@ export function BlockLightbox({
         onTouchEnd={(e) => {
           const start = touchStartRef.current;
           touchStartRef.current = null;
-          if (!start || mode !== "modal") return;
+          if (!start || mode !== "modal" || stageZoomed || blockPresentation?.isModel3dFile) return;
           const touch = e.changedTouches[0];
           if (!touch) return;
           const dx = touch.clientX - start.x;
@@ -1072,18 +1167,50 @@ export function BlockLightbox({
           </p>
         ) : (
           <div className="flex w-full min-w-0 max-w-4xl flex-col items-center justify-center gap-3 min-[521px]:gap-4">
-            {/* IMAGE — completely borderless like Are.na (edge-to-edge on mobile) */}
-            {displayType === "Image" && previewImageUrl && (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={previewImageUrl}
-                alt={block?.altText || displayTitle || "Image block"}
-                decoding="async"
-                fetchPriority="high"
-                referrerPolicy="no-referrer"
-                className="max-[520px]:max-h-[calc(50dvh-2.5rem)] w-auto max-w-full object-contain min-[521px]:max-h-[calc(100dvh-7.5rem)]"
-              />
-            )}
+            {/* IMAGE — lossless zoom/pan loupe with borderless Fit resting state */}
+            {displayType === "Image" &&
+              (lightboxImageUrl || previewImageUrl ? (
+                <ZoomPanImageStage
+                  src={lightboxImageUrl || previewImageUrl!}
+                  fallbackSrc={
+                    previewImageUrl && previewImageUrl !== lightboxImageUrl
+                      ? previewImageUrl
+                      : null
+                  }
+                  downloadUrl={originalMediaUrl}
+                  alt={block?.altText || displayTitle || "Image block"}
+                  title={displayTitle}
+                  mimeType={block?.mimeType}
+                  knownWidth={resolvedWidth}
+                  knownHeight={resolvedHeight}
+                  megapixels={resolvedMp}
+                  isAnimated={blockPresentation?.isAnimatedImage}
+                  chipLabel={blockPresentation?.attachmentChip}
+                  onZoomStateChange={setStageZoomed}
+                />
+              ) : (
+                <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-8 py-12 text-center">
+                  <ArenaIcon name="Asterisk" size={18} />
+                  <p className="text-sm font-medium text-arena-fg">
+                    {displayTitle || "Image block"}
+                  </p>
+                  {block?.mimeType && (
+                    <p className="arena-mono-axis text-xs text-arena-fg-muted">
+                      {block.mimeType}
+                    </p>
+                  )}
+                  {originalMediaUrl && (
+                    <a
+                      href={originalMediaUrl}
+                      download={displayTitle || undefined}
+                      className="mt-1 inline-flex items-center gap-1.5 text-xs text-arena-fg-muted hover:text-arena-fg hover:underline"
+                    >
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Download original</span>
+                    </a>
+                  )}
+                </div>
+              ))}
 
             {/* TEXT — archival reading sheet */}
             {displayType === "Text" && (
@@ -1140,15 +1267,42 @@ export function BlockLightbox({
                       loading="lazy"
                     />
                   </div>
+                ) : originalMediaUrl && blockPresentation?.isVideoFile ? (
+                  <EnhancedMediaPlayer
+                    kind="video"
+                    url={originalMediaUrl}
+                    title={displayTitle || "Video"}
+                    fileSizeBytes={block?.fileSizeBytes}
+                    mimeType={block?.mimeType}
+                    posterUrl={
+                      previewImageUrl && previewImageUrl !== originalMediaUrl
+                        ? previewImageUrl
+                        : null
+                    }
+                  />
+                ) : originalMediaUrl && blockPresentation?.isAudioFile ? (
+                  <EnhancedMediaPlayer
+                    kind="audio"
+                    url={originalMediaUrl}
+                    title={displayTitle || "Audio"}
+                    fileSizeBytes={block?.fileSizeBytes}
+                    mimeType={block?.mimeType}
+                  />
                 ) : previewImageUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={previewImageUrl}
+                  <ZoomPanImageStage
+                    src={lightboxImageUrl || previewImageUrl}
+                    fallbackSrc={
+                      previewImageUrl !== lightboxImageUrl ? previewImageUrl : null
+                    }
+                    downloadUrl={originalMediaUrl}
                     alt={block?.altText || displayTitle || "Media preview"}
-                    decoding="async"
-                    fetchPriority="high"
-                    referrerPolicy="no-referrer"
-                    className="max-h-[72dvh] w-auto max-w-full object-contain"
+                    title={displayTitle}
+                    mimeType={block?.mimeType}
+                    knownWidth={resolvedWidth}
+                    knownHeight={resolvedHeight}
+                    megapixels={resolvedMp}
+                    chipLabel={blockPresentation?.attachmentChip}
+                    onZoomStateChange={setStageZoomed}
                   />
                 ) : null}
 
@@ -1166,47 +1320,100 @@ export function BlockLightbox({
               </div>
             )}
 
-            {/* ATTACHMENT */}
+            {/* ATTACHMENT — Specialized Native Viewers + Archival Fallback */}
             {displayType === "Attachment" && (
-              <div className="flex w-full max-w-3xl flex-col items-center gap-4">
+              <div className="flex w-full max-w-4xl flex-col items-center gap-4 px-4 min-[521px]:px-0">
                 {originalMediaUrl && blockPresentation?.isPdfFile ? (
-                  <iframe
-                    src={originalMediaUrl}
+                  <InlinePdfViewer
+                    url={originalMediaUrl}
                     title={displayTitle || "PDF Attachment"}
-                    className="h-[72dvh] w-full border border-arena-border bg-arena-bg"
+                    fileSizeBytes={block?.fileSizeBytes}
                   />
                 ) : originalMediaUrl && blockPresentation?.isVideoFile ? (
-                  <video
-                    controls
-                    src={originalMediaUrl}
-                    className="max-h-[72dvh] w-full"
+                  <EnhancedMediaPlayer
+                    kind="video"
+                    url={originalMediaUrl}
+                    title={displayTitle || "Video attachment"}
+                    fileSizeBytes={block?.fileSizeBytes}
+                    mimeType={block?.mimeType}
                   />
                 ) : originalMediaUrl && blockPresentation?.isAudioFile ? (
-                  <div className="w-full max-w-md space-y-4 border border-arena-border bg-arena-bg p-8 text-center">
-                    <FileText
-                      className="mx-auto h-7 w-7 text-arena-fg-muted"
-                      aria-hidden="true"
-                    />
-                    <audio controls src={originalMediaUrl} className="w-full" />
-                  </div>
+                  <EnhancedMediaPlayer
+                    kind="audio"
+                    url={originalMediaUrl}
+                    title={displayTitle || "Audio attachment"}
+                    fileSizeBytes={block?.fileSizeBytes}
+                    mimeType={block?.mimeType}
+                  />
+                ) : originalMediaUrl && blockPresentation?.isFontFile ? (
+                  <FontSpecimenViewer
+                    url={originalMediaUrl}
+                    title={displayTitle || "Font"}
+                    mimeType={block?.mimeType}
+                    fileSizeBytes={block?.fileSizeBytes}
+                  />
+                ) : originalMediaUrl && blockPresentation?.isModel3dFile ? (
+                  <Model3DOrbitViewer
+                    url={originalMediaUrl}
+                    title={displayTitle || "3D Model"}
+                    fileName={block?.localFilePath ?? displayTitle}
+                  />
+                ) : blockPresentation?.isArchiveFile ? (
+                  <ArchiveTreeViewer
+                    archive={inspection?.archive ?? null}
+                    loading={inspectionLoading}
+                    title={displayTitle || "Archive"}
+                  />
+                ) : blockPresentation?.isStructuredDataFile ? (
+                  <DataDocumentViewer
+                    data={inspection?.structuredData ?? null}
+                    loading={inspectionLoading}
+                    title={displayTitle || "Document"}
+                    mimeType={block?.mimeType}
+                  />
+                ) : previewImageUrl ? (
+                  <ZoomPanImageStage
+                    src={lightboxImageUrl || previewImageUrl}
+                    fallbackSrc={
+                      previewImageUrl !== lightboxImageUrl ? previewImageUrl : null
+                    }
+                    downloadUrl={originalMediaUrl}
+                    alt={block?.altText || displayTitle || "Attachment preview"}
+                    title={displayTitle}
+                    mimeType={block?.mimeType}
+                    knownWidth={resolvedWidth}
+                    knownHeight={resolvedHeight}
+                    megapixels={resolvedMp}
+                    chipLabel={blockPresentation?.attachmentChip}
+                    onZoomStateChange={setStageZoomed}
+                  />
                 ) : (
-                  <div className="flex w-full max-w-md flex-col items-center gap-3 border border-arena-border bg-arena-bg px-8 py-12 text-center">
-                    <FileText
-                      className="h-7 w-7 text-arena-fg-muted"
-                      aria-hidden="true"
-                    />
-                    <p className="text-sm font-medium text-arena-fg">
+                  <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-8 py-12 text-center">
+                    <div className="flex items-center gap-2 text-arena-fg-muted">
+                      <FileText className="h-5 w-5" aria-hidden="true" />
+                      <span className="arena-mono-axis rounded-[2px] border border-arena-border px-1.5 py-0.5 text-[10px] font-medium uppercase text-arena-fg">
+                        {blockPresentation?.attachmentChip || "FILE"}
+                      </span>
+                    </div>
+                    <p className="arena-wrap-anywhere text-sm font-medium text-arena-fg">
                       {displayTitle || "Attachment"}
                     </p>
-                    {block?.mimeType && (
-                      <p className="arena-mono-axis text-xs text-arena-fg-muted">
-                        {block.mimeType}
-                      </p>
-                    )}
+                    <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs text-arena-fg-muted">
+                      {block?.fileSizeBytes ? (
+                        <span className="arena-mono-axis">
+                          {formatFileSize(block.fileSizeBytes)}
+                        </span>
+                      ) : null}
+                      {block?.mimeType && (
+                        <span className="arena-mono-axis text-arena-fg-subtle">
+                          {block.mimeType}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 )}
 
-                {originalMediaUrl && (
+                {originalMediaUrl && !blockPresentation?.isPdfFile && (
                   <a
                     href={originalMediaUrl}
                     download={displayTitle || undefined}
@@ -1262,9 +1469,7 @@ export function BlockLightbox({
                 {[
                   dimensionsLabel,
                   block.mimeType,
-                  block.fileSizeBytes
-                    ? `${(block.fileSizeBytes / 1024).toFixed(1)} KB`
-                    : null,
+                  block.fileSizeBytes ? formatFileSize(block.fileSizeBytes) : null,
                 ]
                   .filter(Boolean)
                   .join(" · ")}
@@ -1520,6 +1725,103 @@ export function BlockLightbox({
                       </div>
                     )}
 
+                    {block?.fileSizeBytes && (
+                      <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                        <dt className="shrink-0">Size</dt>
+                        <dd className="arena-mono-axis min-w-0 truncate text-right text-arena-fg-secondary">
+                          {formatFileSize(block.fileSizeBytes)}
+                        </dd>
+                      </div>
+                    )}
+
+                    {/* EXIF, Color Profile & Technical Specs (hairline <dl> rows, zero pills) */}
+                    {inspection?.imageSpecs && (() => {
+                      const specs = inspection.imageSpecs;
+                      const colorLabel = [
+                        specs.iccProfile || specs.colorSpace,
+                        specs.bitDepth ? `${specs.bitDepth}-bit` : null,
+                        specs.channels ? `${specs.channels}ch` : null,
+                        specs.densityDpi ? `${Math.round(specs.densityDpi)} DPI` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ");
+                      const cameraLabel = [specs.cameraMake, specs.cameraModel]
+                        .filter(Boolean)
+                        .reduce<string[]>((acc, part) => {
+                          if (
+                            acc.length > 0 &&
+                            part!.toLowerCase().startsWith(acc[0].toLowerCase())
+                          ) {
+                            return [part!];
+                          }
+                          acc.push(part!);
+                          return acc;
+                        }, [])
+                        .join(" ");
+                      const exposureLabel = [
+                        specs.focalLength,
+                        specs.aperture,
+                        specs.exposureTime,
+                        specs.iso ? `ISO ${specs.iso}` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ");
+
+                      return (
+                        <>
+                          {colorLabel && (
+                            <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                              <dt className="shrink-0">Color</dt>
+                              <dd
+                                title={colorLabel}
+                                className="arena-mono-axis min-w-0 truncate text-right text-arena-fg-secondary"
+                              >
+                                {colorLabel}
+                              </dd>
+                            </div>
+                          )}
+                          {cameraLabel && (
+                            <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                              <dt className="shrink-0">Camera</dt>
+                              <dd
+                                title={cameraLabel}
+                                className="min-w-0 truncate text-right text-arena-fg-secondary"
+                              >
+                                {cameraLabel}
+                              </dd>
+                            </div>
+                          )}
+                          {specs.lensModel && (
+                            <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                              <dt className="shrink-0">Lens</dt>
+                              <dd
+                                title={specs.lensModel}
+                                className="min-w-0 truncate text-right text-arena-fg-secondary"
+                              >
+                                {specs.lensModel}
+                              </dd>
+                            </div>
+                          )}
+                          {exposureLabel && (
+                            <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                              <dt className="shrink-0">Exposure</dt>
+                              <dd className="arena-mono-axis min-w-0 truncate text-right text-arena-fg-secondary">
+                                {exposureLabel}
+                              </dd>
+                            </div>
+                          )}
+                          {specs.capturedAt && (
+                            <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                              <dt className="shrink-0">Captured</dt>
+                              <dd className="arena-mono-axis min-w-0 truncate text-right text-arena-fg-secondary">
+                                {specs.capturedAt}
+                              </dd>
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
+
                     {arenaProvenanceUrl && (
                       <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
                         <dt className="shrink-0">Are.na</dt>
@@ -1562,6 +1864,12 @@ export function BlockLightbox({
                       </div>
                     )}
                   </dl>
+
+                  {inspection?.localOnlyReason && (
+                    <p className="pt-1 text-[11px] leading-snug text-arena-fg-muted">
+                      Local master · Not synced to Are.na ({inspection.localOnlyReason})
+                    </p>
+                  )}
 
                   {isExternalArenaBlock && block && (
                     <p className="pt-1 text-xs text-arena-fg-muted">

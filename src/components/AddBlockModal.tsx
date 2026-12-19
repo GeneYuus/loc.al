@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { usePathname } from "next/navigation";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -16,6 +17,10 @@ import {
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
+import {
+  useDismissFloatingLayersOnOpen,
+  useIsClient,
+} from "@/hooks/use-floating-layer";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import {
   backdropVariants,
@@ -43,6 +48,7 @@ import {
   DEFAULT_UPLOAD_CONCURRENCY,
   parseApiJsonSafe,
   runBoundedQueue,
+  streamUploadFileWithProgress,
   validateUploadFile,
 } from "@/lib/upload-queue";
 import {
@@ -427,6 +433,17 @@ export function AddBlockModal({
       // 1. Upload queued files/photos concurrently (up to 3 at a time)
       if (queuedFiles.length > 0) {
         const snapshot = [...queuedFiles];
+        const totalBytes = snapshot.reduce(
+          (sum, item) => sum + Math.max(0, item.file.size),
+          0
+        );
+        const bytesLoadedById = new Map<string, number>();
+        const sumLoaded = () => {
+          let sum = 0;
+          for (const v of bytesLoadedById.values()) sum += v;
+          return sum;
+        };
+        let lastToastEmitAt = 0;
         let settledCount = 0;
         let completedFiles = 0;
         let failedFiles = 0;
@@ -440,6 +457,8 @@ export function AddBlockModal({
           total: snapshot.length,
           completed: 0,
           failed: 0,
+          bytesLoaded: 0,
+          bytesTotal: totalBytes,
           currentFileName: snapshot[0]?.file.name ?? null,
           errorMessage: null,
         });
@@ -452,12 +471,15 @@ export function AddBlockModal({
             if (validationError) {
               settledCount += 1;
               failedFiles += 1;
+              bytesLoadedById.set(item.id, Math.max(0, item.file.size));
               if (!firstFileError) firstFileError = validationError;
               publishUploadToast((prev) =>
                 prev
                   ? {
                       ...prev,
                       failed: failedFiles,
+                      bytesLoaded: sumLoaded(),
+                      bytesTotal: totalBytes,
                       currentFileName: item.file.name,
                       errorMessage: firstFileError,
                     }
@@ -466,37 +488,61 @@ export function AddBlockModal({
               return;
             }
 
-            const formData = new FormData();
-            formData.append("file", item.file);
-            if (primaryChannelId) {
-              formData.append("channelId", primaryChannelId);
-            }
-            if (
+            const explicitTitle =
               snapshot.length === 1 &&
               detected.kind === "empty" &&
               title.trim()
-            ) {
-              formData.append("title", title.trim());
-            }
+                ? title.trim()
+                : null;
 
             try {
-              const res = await fetch("/api/blocks", {
-                method: "POST",
-                body: formData,
-              });
-              if (res.status === 401) {
-                authRequired = true;
-                failedFiles += 1;
-                return;
-              }
-              const parsed = await parseApiJsonSafe<{
+              const parsed = await streamUploadFileWithProgress<{
                 block?: BlockSummary;
                 connection?: ConnectionWithBlock;
                 arenaSync?: ArenaSyncFeedback;
                 error?: string;
-              }>(res);
+              }>({
+                file: item.file,
+                channelId: primaryChannelId,
+                title: explicitTitle,
+                onProgress: (loaded) => {
+                  bytesLoadedById.set(item.id, loaded);
+                  const now = Date.now();
+                  if (now - lastToastEmitAt >= 90) {
+                    lastToastEmitAt = now;
+                    const loadedTotal = sumLoaded();
+                    if (totalBytes > 0) {
+                      const pct = Math.min(
+                        96,
+                        Math.round((loadedTotal / totalBytes) * 96)
+                      );
+                      setStatusLabel(
+                        snapshot.length === 1
+                          ? `Uploading ${item.file.name} · ${pct}%`
+                          : `Uploading ${Math.min(settledCount + 1, snapshot.length)} of ${snapshot.length} · ${pct}%`
+                      );
+                    }
+                    publishUploadToast((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            bytesLoaded: loadedTotal,
+                            bytesTotal: totalBytes,
+                            currentFileName: item.file.name,
+                          }
+                        : prev
+                    );
+                  }
+                },
+              });
+              if (parsed.status === 401) {
+                authRequired = true;
+                failedFiles += 1;
+                return;
+              }
               if (!parsed.ok || !parsed.data?.block) {
                 failedFiles += 1;
+                bytesLoadedById.set(item.id, Math.max(0, item.file.size));
                 if (!firstFileError) {
                   firstFileError =
                     parsed.error ?? `Failed to upload ${item.file.name}.`;
@@ -506,6 +552,8 @@ export function AddBlockModal({
                     ? {
                         ...prev,
                         failed: failedFiles,
+                        bytesLoaded: sumLoaded(),
+                        bytesTotal: totalBytes,
                         currentFileName: item.file.name,
                         errorMessage: firstFileError,
                       }
@@ -521,6 +569,7 @@ export function AddBlockModal({
               // Record upload success immediately so extra-channel errors never re-queue or duplicate the file
               succeededFileIds.add(item.id);
               completedFiles += 1;
+              bytesLoadedById.set(item.id, Math.max(0, item.file.size));
               seedBlockPreviews([createdBlock]);
               const detail: BlockCreatedEventDetail = {
                 block: createdBlock,
@@ -534,6 +583,8 @@ export function AddBlockModal({
                   ? {
                       ...prev,
                       completed: completedFiles,
+                      bytesLoaded: sumLoaded(),
+                      bytesTotal: totalBytes,
                       currentFileName: item.file.name,
                     }
                   : prev
@@ -556,6 +607,7 @@ export function AddBlockModal({
               }
             } catch {
               failedFiles += 1;
+              bytesLoadedById.set(item.id, Math.max(0, item.file.size));
               if (!firstFileError) {
                 firstFileError = `Network error uploading ${item.file.name}.`;
               }
@@ -564,6 +616,8 @@ export function AddBlockModal({
                   ? {
                       ...prev,
                       failed: failedFiles,
+                      bytesLoaded: sumLoaded(),
+                      bytesTotal: totalBytes,
                       currentFileName: item.file.name,
                       errorMessage: firstFileError,
                     }
@@ -765,7 +819,12 @@ export function AddBlockModal({
     return `Add ${itemNoun} to ${selectedChannelIds.length} channels`;
   })();
 
-  return (
+  const isClient = useIsClient();
+  useDismissFloatingLayersOnOpen(open);
+
+  if (!isClient) return null;
+
+  return createPortal(
     <AnimatePresence>
       {open && (
         <motion.div
@@ -813,7 +872,7 @@ export function AddBlockModal({
             )}
           >
         {/* Header */}
-        <div className="flex shrink-0 items-center justify-between gap-4 border-b border-arena-border px-5 py-3.5">
+        <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--arena-glass-border)] px-5 py-3.5">
           <div className="min-w-0">
             <h2
               id="add-block-modal-title"
@@ -1153,7 +1212,7 @@ export function AddBlockModal({
         </form>
 
         {/* Pinned Footer CTA Bar */}
-        <div className="flex shrink-0 items-center justify-end gap-2.5 border-t border-arena-border bg-transparent px-5 py-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] min-[521px]:pb-3.5">
+        <div className="flex shrink-0 items-center justify-end gap-2.5 border-t border-[var(--arena-glass-border)] bg-transparent px-5 py-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] min-[521px]:pb-3.5">
           <button
             type="button"
             onClick={handleClose}
@@ -1174,6 +1233,7 @@ export function AddBlockModal({
           </LiquidGlassSurface>
         </motion.div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 }

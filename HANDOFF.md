@@ -1124,3 +1124,91 @@
 - **ESLint (`npm run lint` / `eslint .`)**: Exit code `0` (`0 errors, 0 warnings`).
 - **Production Build (`NODE_ENV=production npm run build`)**: `Compiled successfully in 34.6s`, `Generating static pages (24/24)`, exit code `0`.
 - **Unresolved Items**: None.
+
+---
+
+## 36. Pass 51 Update — Universal Non-Executable Media Preservation, Live Animated GIFs, Are.na Sync Fidelity & Cross-App Visual Cohesion
+
+### Commit Message
+`feat(media,ui): preserve non-executable obscure media, animate GIFs directly and unify visual cohesion`
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/pass51.test.ts`: 11 `node:test` suites covering executable/script/HTML blocking + verbatim storage of obscure non-executable formats (PSD, TIFF, WOFF2, GLB, EPUB, ZIP, JSON, unknown `.syx`), animated WebP detection + GIF `thumbFilePath === null` byte preservation, hardened `Content-Disposition: attachment` + sandbox CSP headers for obscure downloads, Are.na GIF `image.src` normalization and `Attachment` URL retention, `resolveBlockPresentation` GIF animation priority & format chips, snapshot media recovery + `BLOCK_REPAIR_VERSION >= 2`, expanded embed allowlist hosts (Giphy, Streamable, Sketchfab, Figma, Dailymotion), direct GIF/archive `scrapeUrl` storage without HTML parsing, and visual cohesion across `HomeWorkspace`, `ArenaHubWorkspace`, `SearchWorkspace`, `FollowingWorkspace`, and frosted-glass modals/popovers.
+- **Modified**:
+  - `src/lib/storage.ts`, `src/lib/media-access.ts`, `src/app/api/media/[...key]/route.ts`, `src/lib/upload-queue.ts`: Widened `AllowedMimeType` and `MIME_BY_EXT` for creative/archive/font/3D/office/data formats; blocked native executables (PE/ELF/Mach-O/Wasm), shebang scripts, active script extensions, and raw HTML while preserving any other non-executable file verbatim (`application/octet-stream` fallback with sanitized alphanumeric extensions); skipped static `.webp` thumbnailing for animated GIFs and animated WebPs (`isAnimatedWebpBuffer`); served non-inline obscure files with `Content-Disposition: attachment`, `Content-Security-Policy: default-src 'none'; sandbox`, and `X-Content-Type-Options: nosniff`.
+  - `src/lib/arena-bridge-core.ts`, `src/lib/sync-engine.ts`, `src/lib/quota-pruner.ts`, `src/lib/arena-mirror.ts`, `src/lib/demo-store.ts`, `src/lib/scraper.ts`, `src/app/api/blocks/route.ts`, `src/lib/types.ts`: Raised Are.na media mirror ceiling to 50 MB; updated `readArenaImageUrls()` to prioritize animated `image.src` for GIFs; preserved ordered CDN fallbacks and safe remote CDN URLs on transient mirror failures; stopped overwriting `Attachment` `localFilePath` with preview JPEGs; persisted `image`/`attachment` snapshot metadata with `blockRepairVersion`; added `"Media"` to `isArenaBlockSubject()`; updated `scrapeUrl()` to store direct browser-renderable images/GIFs as `"Image"` and direct non-HTML files/archives/PSD/TIFF as `"Attachment"` (gracefully returning safe `Link` metadata on blocked executables) without feeding binary responses to `cheerio`.
+  - `src/lib/block-media.ts`, `src/lib/block-repair.ts`: Bumped `BLOCK_REPAIR_VERSION = 2` to recover missing media paths from `arenaSnapshotJson` and clear legacy static `.webp` thumbnails on animated GIFs; expanded strict HTTPS embed allowlist & canonical URL detection (Giphy, Tenor, Streamable, Wistia, Mixcloud, Figma, Observable, Sketchfab, Dailymotion); updated `resolveBlockPresentation()` to expose `isAnimatedImage`, prefer original animated media over `.webp` thumbnails, and emit crisp format chips (`GIF`, `PSD`, `TIFF`, `EPUB`, `ZIP`, `3D`, `FONT`, etc.).
+  - `src/components/HomeWorkspace.tsx`, `src/components/ArenaHubWorkspace.tsx`, `src/components/BlockLightbox.tsx`, `src/components/SearchWorkspace.tsx`, `src/components/FollowingWorkspace.tsx`, `src/components/AddBlockModal.tsx`, `src/components/NewChannelModal.tsx`, `src/components/ArenaConnectModal.tsx`, `src/components/ConnectPopover.tsx`, `src/components/BridgeConnectPopover.tsx`: Unified Home feed cards and Bridge remote tiles onto `resolveBlockPresentation()`, borderless `arena-block-stage`, consistent micro-chips, and centered muted captions; added `<video>`/`<audio>` playback, obscure `Attachment` format/size/MIME metadata card, and missing-image fallback tile in `BlockLightbox`; removed heavy header `border-b` dividers across Search, Following, and Bridge; aligned frosted-glass internal dividers to `border-[var(--arena-glass-border)]` while preserving pure matte Tier 0 inside `BlockLightbox` (`surface="matte"`).
+
+### Exact Verification Outputs (Pass 51)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **320 pass, 0 fail** across 48 files in `9.22s` (all 309 prior tests + 11 new tests in `src/lib/pass51.test.ts`).
+- **ESLint (`npm run lint` / `eslint .`)**: Exit code `0` (`0 errors, 0 warnings`).
+- **Production Build (`NODE_ENV=production npm run build`)**: `Compiled successfully in 36.4s`, `Generating static pages (24/24)`, exit code `0`.
+- **Unresolved Items**: None.
+
+---
+
+## 37. Pass 52 Update — 500 MB Streaming Uploads, Ultra-High-Res Imaging (TIFF/PSD/BMP/HEIC/JPEG XL), Local-Only Sync Boundaries & Six Interactive Lightbox Viewers
+
+### Commit Message
+`feat(media,lightbox): add 500 MB streaming uploads, ultra-high-res & JXL imaging, local-only sync boundaries and native Lightbox viewers`
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/media-decoders.ts`: Pure Node/TypeScript decoders and inspectors — 24/32/8-bit Windows BMP decoder (`decodeBmpToRgba`), Adobe Photoshop 8BPS v1 flattened composite decoder (`decodePsdCompositeToRgba`, Raw & PackBits RLE across RGB/Grayscale/CMYK), JPEG XL naked codestream (`FF 0A`) & ISOBMFF (`JXL ` / `jxlc` / `jxlp` / `colr`) SizeHeader parser (`parseJxlHeaderSpecs`), TIFF IFD0/ExifIFD EXIF metadata & ICC color profile parsers (`parseExifBuffer`, `parseIccProfileName`, `extractImageSpecsFromSharpMetadata`), zip-bomb-safe zero-decompression ZIP/EPUB central-directory reader (`readZipCentralDirectory`), and bounded RFC-4180 CSV/TSV/JSON/code parser (`parseDelimitedTable`, `parseStructuredTextPreview`).
+  - `src/lib/arena-sync-policy.ts`: Explicit Are.na push eligibility boundary (`ARENA_MAX_PUSH_BYTES = 15 MB` + MIME allowlist) marking oversized or unsupported local masters `local_only` with clear reasons instead of compressing or failing sync.
+  - `src/app/api/blocks/upload/route.ts`: Constant-memory raw binary streaming upload route (`POST /api/blocks/upload`) supporting up to 500 MB (25 MB in preview demo mode) with CSRF/auth guards, channel ownership enforcement, fast-fail `Content-Length`, `storeMediaStream`, `evaluateArenaPushEligibility`, `localMediaMeta` persistence, and media auth cache invalidation.
+  - `src/app/api/blocks/[id]/inspect/route.ts`: Viewer-gated (`visibleBlockSql` / demo lookup) deep inspection API returning EXIF/ICC/megapixel specs, sanitized zero-decompression archive trees (plus EPUB book metadata), bounded 512 KB structured data previews, and `localOnlyReason`.
+  - `src/components/viewers/ZoomPanImageStage.tsx`: Interactive Lightbox zoom/pan loupe (`Fit`, `100%`, `200%`, `400%`, wheel/double-click zoom, pointer drag-pan, crisp pixel-grid toggle, natural megapixel readout, and graceful fallback for unsupported formats like JXL).
+  - `src/components/viewers/FontSpecimenViewer.tsx`: Live editable Font Type Specimen Playground via browser `FontFace` API (size, tracking, leading sliders + Specimen/Alphabet/Paragraph/Glyphs presets).
+  - `src/components/viewers/DataDocumentViewer.tsx`: Sortable/searchable CSV/TSV data table, formatted/tree/raw JSON viewer, Markdown prose + raw toggle, and line-numbered monospace code/text reader.
+  - `src/components/viewers/ArchiveTreeViewer.tsx`: Searchable monochrome file-tree browser for ZIP, EPUB, CBZ, Office, Sketch, and Figma archives with EPUB book metadata and compression savings summary.
+  - `src/components/viewers/EnhancedMediaPlayer.tsx`: Monochrome editorial video/audio player with timeline scrubber, buffered progress, playback speed (`0.5×–2×`), loop, volume/mute, fullscreen, and Web Audio decoded waveform bar preview (capped at 30 MB).
+  - `src/components/viewers/Model3DOrbitViewer.tsx`: Dynamically imported Three.js interactive 3D orbit viewer (`.glb`, `.gltf`, `.obj`, `.stl`) with `RoomEnvironment` IBL, 3-point studio lighting, software-WebGL detection, on-demand coalesced rendering, `webglcontextlost` recovery, full resource disposal, and collapsible pure-matte bottom control dock (zero `backdrop-filter` over WebGL).
+  - `src/components/viewers/InlinePdfViewer.tsx`: Inline PDF viewer with page-jump navigation (`#page=N`), open-in-tab, and download actions.
+  - `src/lib/pass52.test.ts`: 9 `node:test` suites covering BMP/PSD/JXL decoders & previews, EXIF/ICC parsing, zero-decompression ZIP/EPUB inspection, RFC-4180 CSV & JSON previewing, streaming disk uploads with mid-stream byte caps & executable rejection, Are.na local-only sync boundaries, `resolveBlockPresentation` viewer flags, and route/Three.js architectural invariants.
+- **Modified**:
+  - `package.json`, `next.config.ts`: Added `three` and `@types/three`; added `blob:` to `font-src` and `connect-src` CSP directives.
+  - `src/lib/storage.ts`, `src/lib/demo-mode.ts`, `src/lib/scraper.ts`, `src/lib/block-media.ts`, `src/lib/sync-engine.ts`, `src/app/api/blocks/route.ts`: Raised default local upload limit to 500 MB (25 MB in demo mode), upgraded WebP grid previews to 1200px (`quality: 84`), raised Sharp `limitInputPixels` to 500 MP, added `storeMediaStream` + `UploadTooLargeError`, enabled previews & specs for TIFF/PSD/BMP/HEIC/JXL, exposed `lightboxImageUrl` and specialized viewer flags, and guarded Are.na background push sync to cleanly mark ineligible files `local_only`.
+  - `src/lib/upload-queue.ts`, `src/lib/upload-toast.ts`, `src/components/UploadProgressToast.tsx`, `src/components/ChannelWorkspace.tsx`, `src/components/AddBlockCard.tsx`, `src/components/AddBlockModal.tsx`, `src/components/BlockLightbox.tsx`: Wired `streamUploadFileWithProgress` with real-time byte-weighted upload progress across workspaces and integrated all 7 Lightbox viewers plus hairline EXIF/ICC/megapixel/local-only `<dl>` metadata rows.
+  - `src/lib/pass43.test.ts`: Updated default `resolveMaxUploadBytes` expectations from 50 MB to 500 MB.
+
+### Exact Verification Outputs (Pass 52)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **329 pass, 0 fail** across 49 files in `9.36s` (all 320 prior tests + 9 new tests in `src/lib/pass52.test.ts`).
+- **ESLint (`npm run lint` / `eslint .`)**: Exit code `0` (`0 errors, 0 warnings`).
+- **Dependency Audit (`npm audit --omit=dev`)**: `0` vulnerabilities introduced by `three` (pre-existing upstream transitive advisories in `cheerio`/`drizzle-kit`/`next` require breaking major upgrades).
+- **Production Build (`NODE_ENV=production npm run build`)**: `Compiled successfully in 41s`, `Generating static pages (24/24)`, exit code `0`, First Load JS shared `103 kB`.
+- **Unresolved Items**: None.
+
+---
+
+## 38. Pass 53 Update — Overlapping-Layer Coordinator, Universal Portaling & Adaptive Toast Cohesion
+
+### Commit Message
+`fix(ui,layers): unify floating-layer coordinator, portal all nav/popover/modal overlays, and add adaptive mobile toast clearance`
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/floating-layer.ts`: Canonical `Z_INDEX_LADDER` (`10` sticky table header -> `20` hover scrims -> `30` desktop header / active card -> `40` mobile pill dock -> `50` portaled nav menus & dock sheets -> `55` portaled floating popovers -> `58` drag-and-drop upload veil -> `60` portaled modals -> `70` fullscreen viewers -> `75` nested edit modal -> `77` unified toast stack -> `80` vault splash -> `85` command palette), exclusive single-popover coordinator (`activateFloatingLayer`, `releaseFloatingLayer`, `dismissAllFloatingLayers`), and fullscreen overlay registry (`registerFullscreenOverlay`, `hasActiveFullscreenOverlay`, `subscribeFullscreenOverlay`).
+  - `src/hooks/use-floating-layer.ts`: Client React hooks (`useIsClient`, `useExclusiveFloatingLayer`, `useDismissFloatingLayersOnOpen`, `useFullscreenOverlayRegistration`, `useHasFullscreenOverlay`).
+  - `src/components/DiscoveryConnectPopover.tsx`: Extracted portaled `z-[55]` monochrome frosted-glass (`LiquidGlassSurface variant="popover"`) connect picker for ephemeral Explore/Discovery items with `AnimatePresence`, `glassPopoverVariants`, viewport clamping, and exclusive popover coordination, preserving pure Tier 0 matte separation in `DiscoveryFeedPanel.tsx`.
+  - `src/lib/pass53.test.ts`: 9 `node:test` suites verifying `Z_INDEX_LADDER` monotonicity, single-active popover exclusivity, safe throwing-callback cleanup, fullscreen overlay toast clearance tracking, `align: "center"` + `preferPlacement: "top"` viewport clamping, universal `document.body` portaling across all 5 TopBar menus, 5 floating popovers, and 6 modals, `z-[58]` drag veil header clearance, and unified adaptive `z-[77]` toast stack invariants.
+- **Modified**:
+  - `src/lib/popover-position.ts`, `src/hooks/use-clamped-popover-position.ts`: Added backwards-compatible `align: "center"`, `preferPlacement: "top" | "bottom"`, and `matchTriggerWidth` measurement support for portaled navigation dropdowns and upward mobile dock sheets.
+  - `src/components/TopBar.tsx`: Portaled all 5 desktop dropdowns and mobile dock sheets (`topbar-search-dropdown`, `desktop-create-menu`, `topbar-profile-menu`, `mobile-create-sheet`, `mobile-profile-sheet`) to `document.body` at `fixed z-[50]` (eliminating `z-[30]` header and `z-[40]` dock stacking-context traps) with viewport-clamped anchor math, cross-portal outside-click checks, and exclusive single-popover coordination.
+  - `src/components/BlockCardActionMenu.tsx`, `src/components/ConnectPopover.tsx`, `src/components/BridgeConnectPopover.tsx`, `src/components/QuietInfoPopover.tsx`, `src/components/DiscoveryFeedPanel.tsx`: Wired all floating popovers to `useExclusiveFloatingLayer`, portaled `QuietInfoPopover` and `DiscoveryConnectPopover` to `document.body` at `fixed z-[55]` with viewport clamping.
+  - `src/components/AddBlockModal.tsx`, `src/components/NewChannelModal.tsx`, `src/components/ArenaConnectModal.tsx`, `src/components/GuestAuthPromptModal.tsx`, `src/components/EditToggleModal.tsx`, `src/components/settings/AutoPruneQuotaSection.tsx`: Portaled every `z-[60]` application modal to `document.body` and wired `useDismissFloatingLayersOnOpen` so opening any modal dismisses stray popovers underneath.
+  - `src/components/BlockLightbox.tsx`, `src/components/PresentationMode.tsx`, `src/components/VaultOverlayProvider.tsx`, `src/components/ChannelWorkspace.tsx`: Dismissed floating popovers when fullscreen viewers, vault splash, or file dragging activate; registered `BlockLightbox` modal and portaled `PresentationMode` (`z-[70]`, animated `AnimatePresence` caption bar) in the fullscreen overlay store; portaled `ChannelWorkspace`'s drag-and-drop upload veil to `z-[58]` with `AnimatePresence` opacity fade, desktop header clearance (`min-[521px]:top-[67px]`), and updated 500 MB format hints.
+  - `src/components/AppChrome.tsx`, `src/components/SyncToastProvider.tsx`, `src/components/UploadProgressToast.tsx`: Dismissed floating layers on route navigation; extracted memoized `UnifiedToastStack` (`data-toast-stack="true"`, `z-[77]`) with adaptive mobile top clearance (`safe-area-inset-top + 60px` while Lightbox or Presentation Mode is open, `+12px` otherwise) and harmonized width/typography bounds across upload and sync pills.
+
+### Exact Verification Outputs (Pass 53)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **338 pass, 0 fail** across 50 files in `9.66s` (all 329 prior tests + 9 new tests in `src/lib/pass53.test.ts`).
+- **ESLint (`lint_applet` / `eslint .`)**: Exit code `0` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: Build succeeded cleanly (`0 errors`).
+- **Unresolved Items**: None.
+
+

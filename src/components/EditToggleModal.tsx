@@ -12,6 +12,7 @@ import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { AlertTriangle, X } from "lucide-react";
 import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
+import { useDismissFloatingLayersOnOpen } from "@/hooks/use-floating-layer";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import {
   backdropVariants,
@@ -174,6 +175,8 @@ export function EditToggleModal({
     getMobileSheetSnapshot,
     () => false
   );
+
+  useDismissFloatingLayersOnOpen(open);
 
   useModalAccessibility({
     open,

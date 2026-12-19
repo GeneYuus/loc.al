@@ -3,6 +3,7 @@
 import React, { useSyncExternalStore } from "react";
 import { X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
+import { useHasFullscreenOverlay } from "@/hooks/use-floating-layer";
 import { glassToastVariants } from "@/lib/motion";
 import { computeUploadProgress } from "@/lib/upload-queue";
 import {
@@ -23,16 +24,24 @@ export interface UploadProgressToastProps {
   embedded?: boolean;
 }
 
-function formatUploadStatusLabel(state: UploadToastState): string {
+function formatUploadStatusLabel(
+  state: UploadToastState,
+  progressPct: number
+): string {
   if (state.active) {
+    const showPct =
+      typeof state.bytesTotal === "number" &&
+      state.bytesTotal > 0 &&
+      progressPct > 0;
+    const pctSuffix = showPct ? ` · ${progressPct}%` : "…";
     if (state.total === 1 && state.currentFileName) {
-      return `Uploading ${state.currentFileName}…`;
+      return `Uploading ${state.currentFileName}${pctSuffix}`;
     }
     const currentStep = Math.min(
       state.completed + state.failed + 1,
       Math.max(1, state.total)
     );
-    return `Uploading ${currentStep} of ${state.total}…`;
+    return `Uploading ${currentStep} of ${state.total}${pctSuffix}`;
   }
 
   if (state.failed > 0 && state.completed > 0) {
@@ -54,6 +63,7 @@ export function UploadProgressToast({
   embedded = false,
 }: UploadProgressToastProps) {
   const isControlled = controlledState !== undefined;
+  const hasFullscreenOverlay = useHasFullscreenOverlay();
   const globalState = useSyncExternalStore(
     subscribeUploadToast,
     getUploadToastState,
@@ -66,7 +76,7 @@ export function UploadProgressToast({
   const visible = Boolean(state && state.total > 0);
   const progress = state ? computeUploadProgress(state) : 0;
   const progressScale = Math.max(0, Math.min(1, progress / 100));
-  const label = state ? formatUploadStatusLabel(state) : "";
+  const label = state ? formatUploadStatusLabel(state, progress) : "";
   const isComplete = Boolean(state && !state.active && state.failed === 0);
   const hasError = Boolean(state && !state.active && state.failed > 0);
   const canDismiss = Boolean(state && (!state.active || state.failed > 0));
@@ -82,7 +92,7 @@ export function UploadProgressToast({
           initial="hidden"
           animate="visible"
           exit="exit"
-          className="arena-spec-surface arena-spec-pill pointer-events-auto min-w-[220px] max-w-[300px] rounded-[14px] px-3.5 py-2.5 text-arena-fg select-none"
+          className="arena-spec-surface arena-spec-pill pointer-events-auto min-w-[220px] max-w-[300px] max-[520px]:w-full max-[520px]:max-w-[320px] rounded-[14px] px-3.5 py-2.5 text-arena-fg select-none"
         >
           <div className="flex items-center justify-between gap-2.5">
             <span
@@ -138,7 +148,14 @@ export function UploadProgressToast({
   }
 
   return (
-    <div className="pointer-events-none fixed z-[77] flex flex-col gap-2 min-[521px]:bottom-5 min-[521px]:right-5 min-[521px]:items-end max-[520px]:inset-x-4 max-[520px]:top-[calc(env(safe-area-inset-top)+12px)] max-[520px]:items-center">
+    <div
+      className={cn(
+        "pointer-events-none fixed z-[77] flex flex-col gap-2 min-[521px]:bottom-5 min-[521px]:right-5 min-[521px]:items-end max-[520px]:inset-x-4 max-[520px]:items-center",
+        hasFullscreenOverlay
+          ? "max-[520px]:top-[calc(env(safe-area-inset-top)+60px)]"
+          : "max-[520px]:top-[calc(env(safe-area-inset-top)+12px)]"
+      )}
+    >
       {toastNode}
     </div>
   );

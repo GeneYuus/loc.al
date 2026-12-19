@@ -25,6 +25,7 @@ import {
   sanitizeWriteThroughErrorReason,
   withArenaConnectionRetry,
 } from "@/lib/arena-deadlock-retry";
+import { evaluateArenaPushEligibility } from "@/lib/arena-sync-policy";
 import { slugifyTitle } from "@/lib/db-bootstrap";
 import {
   buildArenaBlockUrl,
@@ -81,11 +82,13 @@ import type {
   SyncState,
 } from "@/lib/types";
 
+import { isSafeHttpUrl } from "@/lib/media-url";
+
 if (typeof window !== "undefined") {
   throw new Error("sync-engine must never be imported in client code.");
 }
 
-const MAX_IMAGE_MIRROR_BYTES = 25 * 1024 * 1024;
+const MAX_IMAGE_MIRROR_BYTES = 50 * 1024 * 1024;
 const MAX_ATTACHMENT_MIRROR_BYTES = 50 * 1024 * 1024;
 const PULL_PAGE_PACING_MS = 180;
 const LEGACY_REPAIR_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -809,7 +812,11 @@ async function pullSingleRemoteBlock(params: {
       (existingRepairVersion < BLOCK_REPAIR_VERSION &&
         (mappedType === "Link" ||
           mappedType === "Media" ||
-          existing!.type === "Text")));
+          mappedType === "Image" ||
+          mappedType === "Attachment" ||
+          existing!.type === "Text")) ||
+      ((mappedType === "Image" || mappedType === "Attachment") &&
+        !existing!.localFilePath));
 
   const fastPathMetadataCandidate =
     Boolean(existing) &&
@@ -969,12 +976,25 @@ async function pullSingleRemoteBlock(params: {
 
   if (!localFilePath) {
     if (remoteBlock.type === "Image") {
-      const candidateUrl =
-        remoteBlock.image?.src ||
-        remoteBlock.image?.large?.src ||
-        remoteBlock.image?.medium?.src ||
-        remoteBlock.image?.small?.src;
-      if (candidateUrl) {
+      const imgContentType =
+        (remoteBlock.image as { content_type?: string | null } | null)
+          ?.content_type ?? null;
+      const isGif = Boolean(
+        imgContentType?.toLowerCase().includes("image/gif") ||
+          /\.gif(?:$|\?|#)/i.test(remoteBlock.image?.filename ?? "") ||
+          /\.gif(?:$|\?|#)/i.test(remoteBlock.image?.src ?? "")
+      );
+      const imageCandidates = Array.from(
+        new Set(
+          [
+            remoteBlock.image?.src,
+            remoteBlock.image?.large?.src,
+            remoteBlock.image?.medium?.src,
+            remoteBlock.image?.small?.src,
+          ].filter((u): u is string => typeof u === "string" && isSafeHttpUrl(u))
+        )
+      );
+      for (const candidateUrl of imageCandidates) {
         try {
           const stored = await mirrorAndVerifyMediaUrl(candidateUrl, {
             originalFilename: remoteBlock.image?.filename ?? undefined,
@@ -989,9 +1009,22 @@ async function pullSingleRemoteBlock(params: {
           height = stored.height ?? remoteBlock.image?.height ?? null;
           verifiedSha256 = stored.verifiedSha256;
           mediaArchived = true;
+          break;
         } catch {
-          // Keep metadata even if CDN temporarily errors
+          // Try next resolution candidate
         }
+      }
+      if (!localFilePath && imageCandidates[0]) {
+        // Keep safe remote CDN fallback so the block renders media instead of plaintext
+        localFilePath = imageCandidates[0];
+        thumbFilePath = isGif
+          ? null
+          : (remoteBlock.image?.medium?.src ??
+            remoteBlock.image?.small?.src ??
+            null);
+        mimeType = imgContentType ?? mimeType;
+        width = width ?? remoteBlock.image?.width ?? null;
+        height = height ?? remoteBlock.image?.height ?? null;
       }
     } else if (remoteBlock.type === "Attachment") {
       const attachmentUrl = remoteBlock.attachment?.url;
@@ -1010,16 +1043,28 @@ async function pullSingleRemoteBlock(params: {
           verifiedSha256 = stored.verifiedSha256;
           mediaArchived = true;
         } catch {
+          // Preserve safe remote attachment URL + metadata without overwriting with a thumbnail JPEG
+          if (isSafeHttpUrl(attachmentUrl)) {
+            localFilePath = attachmentUrl;
+          }
           mimeType = remoteBlock.attachment?.content_type ?? mimeType;
           fileSizeBytes = remoteBlock.attachment?.file_size ?? fileSizeBytes;
         }
       }
       if (!thumbFilePath) {
-        const previewUrl =
-          remoteBlock.image?.large?.src ||
-          remoteBlock.image?.medium?.src ||
-          remoteBlock.image?.small?.src;
-        if (previewUrl) {
+        const previewCandidates = Array.from(
+          new Set(
+            [
+              remoteBlock.image?.large?.src,
+              remoteBlock.image?.medium?.src,
+              remoteBlock.image?.small?.src,
+              remoteBlock.image?.src,
+            ].filter(
+              (u): u is string => typeof u === "string" && isSafeHttpUrl(u)
+            )
+          )
+        );
+        for (const previewUrl of previewCandidates) {
           try {
             const previewStored = await mirrorAndVerifyMediaUrl(previewUrl, {
               maxBytes: MAX_IMAGE_MIRROR_BYTES,
@@ -1027,14 +1072,15 @@ async function pullSingleRemoteBlock(params: {
             });
             thumbFilePath =
               previewStored.thumbFilePath ?? previewStored.localFilePath;
-            if (!localFilePath) {
-              localFilePath = previewStored.localFilePath;
-              verifiedSha256 = previewStored.verifiedSha256;
-              mediaArchived = true;
-            }
+            width = width ?? previewStored.width;
+            height = height ?? previewStored.height;
+            break;
           } catch {
-            // Non-fatal preview mirror error
+            // Try next preview candidate
           }
+        }
+        if (!thumbFilePath && previewCandidates[0]) {
+          thumbFilePath = previewCandidates[0];
         }
       }
     } else if (
@@ -1053,14 +1099,18 @@ async function pullSingleRemoteBlock(params: {
           } | null;
         }
       ).image;
-      const previewUrl =
-        remoteImg?.large?.src ||
-        remoteImg?.medium?.src ||
-        remoteImg?.src ||
-        remoteImg?.small?.src ||
-        remoteEmbed?.thumbnail_url ||
-        null;
-      if (previewUrl) {
+      const previewCandidates = Array.from(
+        new Set(
+          [
+            remoteImg?.large?.src,
+            remoteImg?.medium?.src,
+            remoteImg?.src,
+            remoteImg?.small?.src,
+            remoteEmbed?.thumbnail_url,
+          ].filter((u): u is string => typeof u === "string" && isSafeHttpUrl(u))
+        )
+      );
+      for (const previewUrl of previewCandidates) {
         try {
           const stored = await mirrorAndVerifyMediaUrl(previewUrl, {
             maxBytes: MAX_IMAGE_MIRROR_BYTES,
@@ -1074,11 +1124,25 @@ async function pullSingleRemoteBlock(params: {
           height = stored.height;
           verifiedSha256 = stored.verifiedSha256;
           mediaArchived = true;
+          break;
         } catch {
-          // Non-fatal preview error
+          // Try next preview candidate
         }
       }
+      if (!localFilePath && !thumbFilePath && previewCandidates[0]) {
+        thumbFilePath = previewCandidates[0];
+      }
     }
+  }
+
+  // Clear static .webp thumbnails on animated GIFs so they animate directly
+  if (
+    (mimeType?.toLowerCase() === "image/gif" ||
+      /\.gif(?:$|\?|#)/i.test(localFilePath ?? "")) &&
+    thumbFilePath &&
+    /\.webp(?:$|\?|#)/i.test(thumbFilePath)
+  ) {
+    thumbFilePath = null;
   }
 
   const remoteEmbed = readRemoteEmbedValue(remoteBlock);
@@ -1123,6 +1187,33 @@ async function pullSingleRemoteBlock(params: {
     fallbackNow: now,
   });
   const parsedRemoteCreatedAt = parseArenaTimestamp(remoteBlock.created_at);
+  const snapshotImage =
+    remoteBlock.type !== "Text" && "image" in remoteBlock && remoteBlock.image
+      ? {
+          src: remoteBlock.image.src ?? null,
+          content_type:
+            (remoteBlock.image as { content_type?: string | null }).content_type ??
+            null,
+          filename: remoteBlock.image.filename ?? null,
+          width: remoteBlock.image.width ?? null,
+          height: remoteBlock.image.height ?? null,
+          large: remoteBlock.image.large?.src
+            ? { src: remoteBlock.image.large.src }
+            : null,
+          medium: remoteBlock.image.medium?.src
+            ? { src: remoteBlock.image.medium.src }
+            : null,
+        }
+      : null;
+  const snapshotAttachment =
+    remoteBlock.type === "Attachment" && remoteBlock.attachment
+      ? {
+          url: remoteBlock.attachment.url ?? null,
+          filename: remoteBlock.attachment.filename ?? null,
+          content_type: remoteBlock.attachment.content_type ?? null,
+          file_size: remoteBlock.attachment.file_size ?? null,
+        }
+      : null;
   const baseSnapshot: Record<string, unknown> = {
     ...(existing?.arenaSnapshotJson ?? {}),
     id: remoteBlock.id,
@@ -1132,6 +1223,8 @@ async function pullSingleRemoteBlock(params: {
     created_at: remoteBlock.created_at ?? null,
     updated_at: remoteBlock.updated_at ?? null,
     source: remoteBlock.source ?? null,
+    image: snapshotImage,
+    attachment: snapshotAttachment,
     embed: remoteEmbed,
     blockRepairVersion: BLOCK_REPAIR_VERSION,
     user: remoteBlock.user
@@ -2332,6 +2425,45 @@ export async function runUserPushSync(params: {
                 block.localFilePath &&
                 (block.type === "Image" || block.type === "Attachment")
               ) {
+                const pushCheck = evaluateArenaPushEligibility({
+                  blockType: block.type,
+                  fileSizeBytes: block.fileSizeBytes,
+                  mimeType: block.mimeType,
+                  localFilePath: block.localFilePath,
+                });
+                if (!pushCheck.eligible) {
+                  const prevSnapshot =
+                    block.arenaSnapshotJson &&
+                    typeof block.arenaSnapshotJson === "object"
+                      ? (block.arenaSnapshotJson as Record<string, unknown>)
+                      : {};
+                  const prevLocalMeta =
+                    prevSnapshot.localMediaMeta &&
+                    typeof prevSnapshot.localMediaMeta === "object"
+                      ? (prevSnapshot.localMediaMeta as Record<string, unknown>)
+                      : {};
+                  await db
+                    .update(blocks)
+                    .set({
+                      syncState: "local_only",
+                      arenaSnapshotJson: {
+                        ...prevSnapshot,
+                        localMediaMeta: {
+                          ...prevLocalMeta,
+                          localOnlyReason: pushCheck.reason,
+                        },
+                      },
+                      updatedAt: new Date(),
+                    })
+                    .where(eq(blocks.id, block.id));
+                  await db
+                    .update(connections)
+                    .set({ syncState: "local_only" })
+                    .where(eq(connections.id, connection.id));
+                  skippedArchivedOrPruned += 1;
+                  continue;
+                }
+
                 const fileBuffer = await readMediaFile(block.localFilePath);
                 if (!verifiedSha256 && fileBuffer.byteLength > 0) {
                   verifiedSha256 = createHash("sha256")

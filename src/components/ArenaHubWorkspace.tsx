@@ -29,6 +29,7 @@ import {
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { MarkdownProse } from "@/components/MarkdownProse";
 import { formatRelativeTime } from "@/components/settings/settings-types";
+import { resolveBlockPresentation } from "@/lib/block-media";
 import { isSafeHttpUrl } from "@/lib/media-url";
 import { buildUrlWithParams } from "@/lib/pagination";
 import { safeReadJson } from "@/lib/route-cache";
@@ -53,15 +54,6 @@ const VISIBILITY_TEXT: Record<ChannelVisibility, string> = {
   closed: "text-arena-closed-fg",
   private: "text-arena-private-fg",
 };
-
-function getHostname(url: string | null): string | null {
-  if (!url) return null;
-  try {
-    return new URL(url).hostname.replace(/^www\./, "");
-  } catch {
-    return null;
-  }
-}
 
 function formatFileSize(bytes: number | null): string {
   if (!bytes || bytes <= 0) return "";
@@ -95,6 +87,20 @@ function toRemotePreviewBlockSummary(
       .toLowerCase()
       .replace(/[^a-z0-9._-]+/g, "-")
       .replace(/^-+|-+$/g, "") || "arena";
+  const resolvedMime =
+    block.attachmentContentType || block.imageContentType || null;
+  const isGif = Boolean(
+    resolvedMime?.toLowerCase().includes("image/gif") ||
+      /\.gif(?:$|\?|#)/i.test(block.previewImageUrl ?? "")
+  );
+  const localFilePath =
+    block.type === "Attachment"
+      ? block.attachmentUrl || block.previewImageUrl || block.thumbnailUrl
+      : block.previewImageUrl || block.thumbnailUrl;
+  const thumbFilePath = isGif
+    ? null
+    : block.thumbnailUrl || block.previewImageUrl;
+
   return {
     id: `arena-${block.arenaBlockId}`,
     authorId: `arena-remote-${authorHandle}`,
@@ -102,15 +108,15 @@ function toRemotePreviewBlockSummary(
     authorFullName: block.authorName || authorHandle,
     type: block.type,
     origin: "arena_bridged",
-    title: block.title,
+    title: block.title || block.attachmentFilename,
     descriptionMd: block.descriptionMd,
     contentMd: block.contentMd,
     sourceUrl: block.sourceUrl,
     embedHtml: block.embedHtml,
     altText: null,
-    localFilePath: block.previewImageUrl || block.thumbnailUrl,
-    thumbFilePath: block.thumbnailUrl || block.previewImageUrl,
-    mimeType: block.attachmentContentType,
+    localFilePath,
+    thumbFilePath,
+    mimeType: resolvedMime,
     fileSizeBytes: block.attachmentFileSize,
     width: null,
     height: null,
@@ -150,21 +156,31 @@ function RemoteBlockTile({
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const connectTriggerRef = useRef<HTMLButtonElement | null>(null);
 
-  const imageUrl = isSafeHttpUrl(block.thumbnailUrl || block.previewImageUrl)
-    ? block.thumbnailUrl || block.previewImageUrl
-    : null;
-  const imgFailed = Boolean(imageUrl && failedUrl === imageUrl);
-  const safeSourceUrl = isSafeHttpUrl(block.sourceUrl) ? block.sourceUrl : null;
-  const host = getHostname(safeSourceUrl);
+  const summary = toRemotePreviewBlockSummary(block);
+  const presentation = resolveBlockPresentation(summary);
+  const effectiveType = presentation.effectiveType;
+  const previewImageUrl = presentation.previewImageUrl;
+  const imgFailed = Boolean(previewImageUrl && failedUrl === previewImageUrl);
+  const hasThumb = Boolean(previewImageUrl && !imgFailed);
+  const safeSourceUrl = presentation.safeSourceUrl;
+  const host = presentation.hostname;
   const displayTitle =
     block.title ||
     block.attachmentFilename ||
     host ||
-    `Are.na ${block.type} #${block.arenaBlockId}`;
-  const authorLabel = block.authorName || (block.authorSlug ? `@${block.authorSlug}` : null);
+    `Are.na ${effectiveType} #${block.arenaBlockId}`;
+  const attachmentChip = presentation.attachmentChip;
+  const authorLabel =
+    block.authorName || (block.authorSlug ? `@${block.authorSlug}` : null);
   const relativeAddedLabel = block.updatedAt
     ? formatRelativeTime(block.updatedAt)
     : null;
+  const useBorderedFrame =
+    effectiveType === "Text" ||
+    ((effectiveType === "Attachment" ||
+      effectiveType === "Link" ||
+      effectiveType === "Media") &&
+      !hasThumb);
 
   const handleInspectClick = () => {
     if (connectOpen) return;
@@ -172,39 +188,44 @@ function RemoteBlockTile({
       `arena-${block.arenaBlockId}`,
       siblingIds,
       undefined,
-      toRemotePreviewBlockSummary(block)
+      summary
     );
   };
 
   return (
     <article
       className={cn(
-        "group relative flex flex-col",
+        "group relative flex min-w-0 flex-col",
         connectOpen && "z-30"
       )}
     >
-      <div className="arena-block-cell relative overflow-hidden text-left">
+      <div
+        className={cn(
+          "arena-block-cell relative overflow-hidden text-left",
+          useBorderedFrame ? "arena-block-frame" : "arena-block-stage"
+        )}
+      >
         <button
           type="button"
           onClick={handleInspectClick}
           aria-label={`Open ${displayTitle}`}
           className="block h-full w-full cursor-pointer text-left focus:outline-none"
         >
-          {block.type === "Image" && (
-            <div className="flex h-full w-full items-center justify-center bg-arena-surface p-3">
-              {imageUrl && !imgFailed ? (
+          {effectiveType === "Image" && (
+            <div className="flex h-full w-full items-center justify-center bg-transparent">
+              {hasThumb && previewImageUrl ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
-                  src={imageUrl}
+                  src={previewImageUrl}
                   alt={displayTitle}
                   loading="lazy"
                   decoding="async"
                   referrerPolicy="no-referrer"
-                  onError={() => setFailedUrl(imageUrl)}
+                  onError={() => setFailedUrl(previewImageUrl)}
                   className="max-h-full max-w-full object-contain"
                 />
               ) : (
-                <div className="flex flex-col items-center gap-2 text-center text-xs text-arena-fg-muted">
+                <div className="flex flex-col items-center gap-2 p-4 text-center text-xs text-arena-fg-muted">
                   <ArenaIcon name="Asterisk" size={16} />
                   <span className="max-w-[160px] truncate">{displayTitle}</span>
                 </div>
@@ -212,7 +233,7 @@ function RemoteBlockTile({
             </div>
           )}
 
-          {block.type === "Text" && (
+          {effectiveType === "Text" && (
             <div className="relative flex h-full w-full flex-col justify-between overflow-hidden bg-arena-bg p-5">
               <div className="overflow-hidden">
                 <MarkdownProse
@@ -228,89 +249,129 @@ function RemoteBlockTile({
             </div>
           )}
 
-          {block.type === "Link" && (
-            <div className="flex h-full w-full flex-col bg-arena-bg">
-              {imageUrl && !imgFailed ? (
-                <div className="relative flex-1 overflow-hidden bg-arena-surface">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={imageUrl}
-                    alt={displayTitle}
-                    loading="lazy"
-                    decoding="async"
-                    referrerPolicy="no-referrer"
-                    onError={() => setFailedUrl(imageUrl)}
-                    className="h-full w-full object-cover"
-                  />
-                </div>
-              ) : (
-                <div className="flex flex-1 flex-col justify-between p-5">
-                  <Globe
-                    className="h-4 w-4 text-arena-fg-muted"
-                    aria-hidden="true"
-                  />
-                  <p className="line-clamp-5 text-xs leading-relaxed text-arena-fg-secondary">
-                    {block.descriptionMd || block.contentMd || safeSourceUrl}
-                  </p>
-                </div>
-              )}
-              <div className="flex items-center justify-between gap-2 border-t border-arena-border bg-arena-bg px-3 py-2 text-[11px] text-arena-fg-muted">
-                <span className="arena-mono-axis truncate">
-                  {host || "Link"}
-                </span>
-                <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
-              </div>
-            </div>
-          )}
-
-          {block.type === "Attachment" && (
-            <div className="flex h-full w-full flex-col justify-between bg-arena-surface p-5">
-              <div className="flex items-center justify-between text-xs text-arena-fg-muted">
-                <FileText className="h-4 w-4" aria-hidden="true" />
-                <span className="arena-mono-axis uppercase">
-                  {block.attachmentContentType?.split("/").pop()?.slice(0, 8) ||
-                    "FILE"}
-                </span>
-              </div>
-              <div className="space-y-1">
-                <p className="line-clamp-3 text-sm font-medium text-arena-fg">
-                  {displayTitle}
-                </p>
-                {block.attachmentFileSize ? (
-                  <p className="arena-mono-axis text-xs text-arena-fg-muted">
-                    {formatFileSize(block.attachmentFileSize)}
-                  </p>
-                ) : null}
-              </div>
-              <p className="arena-mono-axis truncate text-[11px] text-arena-fg-subtle">
-                {block.attachmentContentType || "Attachment"}
-              </p>
-            </div>
-          )}
-
-          {block.type === "Media" && (
-            <div className="relative flex h-full w-full items-center justify-center bg-arena-surface">
-              {imageUrl && !imgFailed ? (
-                // eslint-disable-next-line @next/next/no-img-element
+          {effectiveType === "Link" &&
+            (hasThumb && previewImageUrl ? (
+              <div className="relative flex h-full w-full items-center justify-center bg-transparent">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
-                  src={imageUrl}
+                  src={previewImageUrl}
                   alt={displayTitle}
                   loading="lazy"
                   decoding="async"
                   referrerPolicy="no-referrer"
-                  onError={() => setFailedUrl(imageUrl)}
-                  className="h-full w-full object-cover"
+                  onError={() => setFailedUrl(previewImageUrl)}
+                  className="max-h-full max-w-full object-contain"
                 />
-              ) : (
-                <div className="p-5 text-center text-xs text-arena-fg-muted">
-                  {displayTitle}
-                </div>
-              )}
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-arena-fg/20">
-                <span className="flex h-10 w-10 items-center justify-center rounded-full border border-arena-bg/80 bg-arena-bg/90 text-arena-fg">
-                  <Play className="ml-0.5 h-4 w-4" aria-hidden="true" />
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center justify-center rounded-[2px] bg-black/75 px-1.5 text-white"
+                >
+                  <ExternalLink className="h-3 w-3" />
                 </span>
               </div>
+            ) : (
+              <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-5">
+                <div className="flex items-center justify-between gap-2 text-arena-fg-muted">
+                  <Globe className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <ExternalLink className="h-3 w-3 shrink-0 opacity-60" aria-hidden="true" />
+                </div>
+                <div className="space-y-1.5 overflow-hidden">
+                  {displayTitle && displayTitle !== host && (
+                    <p className="line-clamp-2 text-xs font-medium text-arena-fg">
+                      {displayTitle}
+                    </p>
+                  )}
+                  <p className="line-clamp-4 text-xs leading-relaxed text-arena-fg-secondary">
+                    {presentation.webSnippet || safeSourceUrl}
+                  </p>
+                </div>
+                <span className="arena-mono-axis truncate text-[11px] text-arena-fg-muted">
+                  {host || "Link"}
+                </span>
+              </div>
+            ))}
+
+          {effectiveType === "Attachment" &&
+            (hasThumb && previewImageUrl ? (
+              <div className="relative flex h-full w-full items-center justify-center bg-transparent">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={previewImageUrl}
+                  alt={displayTitle}
+                  loading="lazy"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  onError={() => setFailedUrl(previewImageUrl)}
+                  className="max-h-full max-w-full object-contain"
+                />
+                <span
+                  aria-hidden="true"
+                  className="arena-mono-axis pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center rounded-[2px] bg-black/75 px-1.5 text-[10px] font-medium tracking-wide text-white uppercase"
+                >
+                  {attachmentChip}
+                </span>
+              </div>
+            ) : (
+              <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-5">
+                <div className="flex items-center justify-between text-xs text-arena-fg-muted">
+                  <FileText className="h-4 w-4" aria-hidden="true" />
+                  <span className="arena-mono-axis uppercase">
+                    {attachmentChip}
+                  </span>
+                </div>
+                <div className="space-y-1">
+                  <p className="line-clamp-3 text-sm font-medium text-arena-fg">
+                    {displayTitle}
+                  </p>
+                  {block.attachmentFileSize ? (
+                    <p className="arena-mono-axis text-xs text-arena-fg-muted">
+                      {formatFileSize(block.attachmentFileSize)}
+                    </p>
+                  ) : null}
+                </div>
+                <p className="arena-mono-axis truncate text-[11px] text-arena-fg-subtle">
+                  {block.attachmentContentType || "Attachment"}
+                </p>
+              </div>
+            ))}
+
+          {effectiveType === "Media" && (
+            <div className="relative flex h-full w-full items-center justify-center bg-transparent">
+              {hasThumb && previewImageUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={previewImageUrl}
+                  alt={displayTitle}
+                  loading="lazy"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  onError={() => setFailedUrl(previewImageUrl)}
+                  className="max-h-full max-w-full object-contain"
+                />
+              ) : (
+                <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-5">
+                  <Play className="h-4 w-4 text-arena-fg-muted" aria-hidden="true" />
+                  <div className="space-y-1 overflow-hidden">
+                    <p className="line-clamp-3 text-xs font-medium text-arena-fg">
+                      {displayTitle}
+                    </p>
+                    {presentation.webSnippet && (
+                      <p className="line-clamp-2 text-[11px] leading-relaxed text-arena-fg-secondary">
+                        {presentation.webSnippet}
+                      </p>
+                    )}
+                  </div>
+                  <span className="arena-mono-axis truncate text-[11px] text-arena-fg-muted">
+                    {host || "Media"}
+                  </span>
+                </div>
+              )}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center justify-center rounded-[2px] bg-black/75 px-1.5 text-white"
+              >
+                <Play className="h-3 w-3 fill-current" />
+              </span>
             </div>
           )}
         </button>
@@ -341,26 +402,23 @@ function RemoteBlockTile({
         onJobQueued={onJobQueued}
       />
 
-      <div className="mt-2 flex items-baseline justify-between gap-2">
+      {/* Centered muted Are.na caption matching BlockCard */}
+      <div className="mt-[10px] px-1 text-center">
         <button
           type="button"
           onClick={handleInspectClick}
-          className="min-w-0 flex-1 cursor-pointer truncate text-left text-xs font-medium text-arena-fg hover:underline"
+          className="block w-full cursor-pointer truncate text-center text-xs text-arena-fg-muted transition-colors hover:text-arena-fg hover:underline"
         >
           {displayTitle}
         </button>
-        {block.localImport?.imported ? (
-          <span
-            className="inline-flex shrink-0 items-center gap-1 text-[11px] text-arena-fg-muted"
+        {block.localImport?.imported && (
+          <p
+            className="mt-0.5 inline-flex items-center justify-center gap-1 text-[11px] text-arena-fg-subtle"
             title="Already imported to loc.al"
           >
             <Check className="h-3 w-3" aria-hidden="true" />
             <span>Imported</span>
-          </span>
-        ) : (
-          <span className="arena-mono-axis shrink-0 text-[11px] text-arena-fg-muted">
-            {block.authorSlug ? `@${block.authorSlug}` : block.type}
-          </span>
+          </p>
         )}
       </div>
     </article>
@@ -946,8 +1004,8 @@ export function ArenaHubWorkspace() {
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
       <main className="arena-page-shell">
-        {/* Compact Browse & Mirror Header */}
-        <header className="flex flex-col justify-between gap-4 border-b border-arena-border pb-5 md:flex-row md:items-end">
+        {/* Compact Seamless Browse & Mirror Header */}
+        <header className="flex flex-col justify-between gap-4 pb-2 md:flex-row md:items-end">
           <div className="min-w-0 space-y-1.5">
             <h1 className="flex items-center gap-1.5 text-lg font-medium tracking-tight text-arena-fg">
               <Link

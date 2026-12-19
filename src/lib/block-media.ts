@@ -18,6 +18,18 @@ export const ALLOWED_EMBED_HOSTS = new Set([
   "www.loom.com",
   "codepen.io",
   "archive.org",
+  "giphy.com",
+  "tenor.com",
+  "streamable.com",
+  "fast.wistia.net",
+  "www.mixcloud.com",
+  "player-widget.mixcloud.com",
+  "www.figma.com",
+  "embed.figma.com",
+  "observablehq.com",
+  "sketchfab.com",
+  "www.dailymotion.com",
+  "geo.dailymotion.com",
 ]);
 
 export interface SafeIframeProps {
@@ -82,6 +94,74 @@ export function isAllowedEmbedUrl(rawSrc: string): URL | null {
     }
 
     if (host === "archive.org" && !parsed.pathname.startsWith("/embed/")) {
+      return null;
+    }
+
+    if (
+      (host === "giphy.com" || host === "tenor.com") &&
+      !parsed.pathname.startsWith("/embed/")
+    ) {
+      return null;
+    }
+
+    if (
+      host === "streamable.com" &&
+      !parsed.pathname.startsWith("/e/") &&
+      !parsed.pathname.startsWith("/o/")
+    ) {
+      return null;
+    }
+
+    if (
+      host === "fast.wistia.net" &&
+      !parsed.pathname.startsWith("/embed/iframe/")
+    ) {
+      return null;
+    }
+
+    if (
+      (host === "www.mixcloud.com" || host === "player-widget.mixcloud.com") &&
+      !parsed.pathname.startsWith("/widget/iframe")
+    ) {
+      return null;
+    }
+
+    if (host === "www.figma.com" && parsed.pathname !== "/embed") {
+      return null;
+    }
+
+    if (
+      host === "embed.figma.com" &&
+      !/^\/(?:design|file|proto|board|slides|deck)\//.test(parsed.pathname)
+    ) {
+      return null;
+    }
+
+    if (
+      host === "observablehq.com" &&
+      !parsed.pathname.startsWith("/embed/")
+    ) {
+      return null;
+    }
+
+    if (
+      host === "sketchfab.com" &&
+      !/^\/models\/[a-zA-Z0-9_-]+\/embed\/?$/.test(parsed.pathname)
+    ) {
+      return null;
+    }
+
+    if (
+      host === "www.dailymotion.com" &&
+      !parsed.pathname.startsWith("/embed/video/")
+    ) {
+      return null;
+    }
+
+    if (
+      host === "geo.dailymotion.com" &&
+      parsed.pathname !== "/player.html"
+    ) {
       return null;
     }
 
@@ -256,14 +336,76 @@ export function detectCanonicalMediaFromUrl(
     };
   }
 
+  const hostLower = parsed.hostname.toLowerCase();
+  if (hostLower === "giphy.com" || hostLower === "www.giphy.com") {
+    const giphyMatch =
+      parsed.pathname.match(/^\/embed\/([a-zA-Z0-9]+)/) ??
+      parsed.pathname.match(/^\/gifs\/(?:.*-)?([a-zA-Z0-9]{8,32})(?:\/|$)/);
+    if (giphyMatch) {
+      const embedSrc = `https://giphy.com/embed/${giphyMatch[1]}`;
+      return {
+        kind: "embed",
+        providerName: "Giphy",
+        embedSrc,
+        embedHtml: buildSafeIframeHtml(embedSrc, title || "Giphy GIF") ?? undefined,
+      };
+    }
+  }
+
+  if (hostLower === "streamable.com" || hostLower === "www.streamable.com") {
+    const streamMatch = parsed.pathname.match(
+      /^\/(?:e\/|o\/)?([a-zA-Z0-9]{4,16})(?:\/|$)/
+    );
+    if (streamMatch) {
+      const embedSrc = `https://streamable.com/e/${streamMatch[1]}`;
+      return {
+        kind: "embed",
+        providerName: "Streamable",
+        embedSrc,
+        embedHtml: buildSafeIframeHtml(embedSrc, title || "Streamable video") ?? undefined,
+      };
+    }
+  }
+
+  if (hostLower === "www.dailymotion.com" || hostLower === "dailymotion.com" || hostLower === "dai.ly") {
+    const dmMatch =
+      hostLower === "dai.ly"
+        ? parsed.pathname.match(/^\/([a-zA-Z0-9]{5,12})(?:\/|$)/)
+        : parsed.pathname.match(/^\/(?:embed\/)?video\/([a-zA-Z0-9]{5,12})(?:\/|$)/);
+    if (dmMatch) {
+      const embedSrc = `https://www.dailymotion.com/embed/video/${dmMatch[1]}`;
+      return {
+        kind: "embed",
+        providerName: "Dailymotion",
+        embedSrc,
+        embedHtml: buildSafeIframeHtml(embedSrc, title || "Dailymotion video") ?? undefined,
+      };
+    }
+  }
+
+  if (hostLower === "sketchfab.com" || hostLower === "www.sketchfab.com") {
+    const sfMatch = parsed.pathname.match(
+      /^\/(?:3d-models\/(?:.*-)?|models\/)([a-f0-9]{20,40})(?:\/embed)?\/?$/i
+    );
+    if (sfMatch) {
+      const embedSrc = `https://sketchfab.com/models/${sfMatch[1]}/embed`;
+      return {
+        kind: "embed",
+        providerName: "Sketchfab",
+        embedSrc,
+        embedHtml: buildSafeIframeHtml(embedSrc, title || "Sketchfab 3D model") ?? undefined,
+      };
+    }
+  }
+
   const pathLower = parsed.pathname.toLowerCase();
-  if (/\.(?:jpe?g|png|gif|webp|avif|svg)$/.test(pathLower)) {
+  if (/\.(?:jpe?g|png|gif|webp|avif|svg|bmp|ico)$/.test(pathLower)) {
     return { kind: "image" };
   }
-  if (/\.(?:mp4|webm|mov|m4v)$/.test(pathLower)) {
+  if (/\.(?:mp4|webm|mov|m4v|mkv|avi|ogv|3gp)$/.test(pathLower)) {
     return { kind: "video" };
   }
-  if (/\.(?:mp3|m4a|wav|ogg|flac|aac)$/.test(pathLower)) {
+  if (/\.(?:mp3|m4a|wav|ogg|flac|aac|aiff?|mid|midi)$/.test(pathLower)) {
     return { kind: "audio" };
   }
   if (/\.pdf$/.test(pathLower)) {
@@ -340,6 +482,9 @@ export interface CanonicalBlockClassificationResult {
   descriptionMd: string | null;
   contentMd: string | null;
   needsWebEnrichment: boolean;
+  recoveredLocalFilePath?: string | null;
+  recoveredThumbFilePath?: string | null;
+  recoveredMimeType?: string | null;
 }
 
 function readSnapshotString(
@@ -356,8 +501,8 @@ function readSnapshotString(
 
 /**
  * Deterministically infers the canonical BlockType and recovers lost source URLs,
- * allowlisted iframe embeds, and clean web snippets from existing block columns
- * and stored Are.na snapshots (zero network calls).
+ * allowlisted iframe embeds, remote snapshot media URLs, and clean web snippets
+ * from existing block columns and stored Are.na snapshots (zero network calls).
  */
 export function inferCanonicalBlockClassification(
   input: CanonicalBlockClassificationInput
@@ -388,6 +533,32 @@ export function inferCanonicalBlockClassification(
     readSnapshotString(snapshot, "embed", "source_url") ||
     readSnapshotString(snapshot, "embed", "url");
 
+  const snapshotImageSrc =
+    readSnapshotString(snapshot, "image", "src") ||
+    readSnapshotString(snapshot, "image", "large", "src") ||
+    readSnapshotString(snapshot, "image", "medium", "src");
+  const snapshotImageThumb =
+    readSnapshotString(snapshot, "image", "medium", "src") ||
+    readSnapshotString(snapshot, "image", "large", "src") ||
+    snapshotImageSrc;
+  const snapshotImageMime = readSnapshotString(snapshot, "image", "content_type");
+  const snapshotAttachmentUrl = readSnapshotString(snapshot, "attachment", "url");
+  const snapshotAttachmentMime = readSnapshotString(
+    snapshot,
+    "attachment",
+    "content_type"
+  );
+
+  const safeSnapshotImageSrc = isSafeHttpUrl(snapshotImageSrc)
+    ? snapshotImageSrc
+    : null;
+  const safeSnapshotImageThumb = isSafeHttpUrl(snapshotImageThumb)
+    ? snapshotImageThumb
+    : null;
+  const safeSnapshotAttachmentUrl = isSafeHttpUrl(snapshotAttachmentUrl)
+    ? snapshotAttachmentUrl
+    : null;
+
   const bareTextUrl =
     input.type === "Text"
       ? extractStandaloneUrlFromText(input.contentMd)
@@ -413,8 +584,18 @@ export function inferCanonicalBlockClassification(
     resolvedEmbedHtml = null;
   }
 
-  const mime = (input.mimeType ?? "").toLowerCase();
-  const hasFile = Boolean(input.localFilePath || input.thumbFilePath);
+  const effectiveMime = (
+    input.mimeType ||
+    snapshotAttachmentMime ||
+    snapshotImageMime ||
+    ""
+  ).toLowerCase();
+  const effectiveLocalFile =
+    input.localFilePath ||
+    (rawArenaType === "attachment"
+      ? safeSnapshotAttachmentUrl
+      : safeSnapshotImageSrc);
+  const hasFile = Boolean(effectiveLocalFile || input.thumbFilePath);
 
   let resolvedType: BlockType = input.type;
 
@@ -435,21 +616,63 @@ export function inferCanonicalBlockClassification(
     if (candidateSourceUrl) {
       if (urlHint?.kind === "image" && hasFile && !input.contentMd?.trim()) {
         resolvedType = "Image";
+      } else if (
+        (urlHint?.kind === "video" ||
+          urlHint?.kind === "audio" ||
+          urlHint?.kind === "pdf") &&
+        hasFile &&
+        !input.contentMd?.trim()
+      ) {
+        resolvedType = "Attachment";
       } else {
         resolvedType = "Link";
       }
     } else if (
-      input.localFilePath &&
-      (mime.startsWith("video/") ||
-        mime.startsWith("audio/") ||
-        mime === "application/pdf")
+      effectiveLocalFile &&
+      effectiveMime.startsWith("image/") &&
+      effectiveMime !== "image/vnd.adobe.photoshop"
+    ) {
+      resolvedType = "Image";
+    } else if (
+      effectiveLocalFile &&
+      (effectiveMime.startsWith("video/") ||
+        effectiveMime.startsWith("audio/") ||
+        effectiveMime.startsWith("application/") ||
+        effectiveMime.startsWith("font/") ||
+        effectiveMime.startsWith("model/") ||
+        effectiveMime === "image/vnd.adobe.photoshop")
     ) {
       resolvedType = "Attachment";
-    } else if (input.localFilePath && mime.startsWith("image/")) {
-      resolvedType = "Image";
     }
   } else if (resolvedType === "Link" && Boolean(resolvedEmbedHtml)) {
     resolvedType = "Media";
+  }
+
+  let recoveredLocalFilePath: string | null = null;
+  let recoveredThumbFilePath: string | null = null;
+  let recoveredMimeType: string | null = null;
+
+  if (!input.localFilePath) {
+    if (resolvedType === "Image" && safeSnapshotImageSrc) {
+      recoveredLocalFilePath = safeSnapshotImageSrc;
+    } else if (resolvedType === "Attachment" && safeSnapshotAttachmentUrl) {
+      recoveredLocalFilePath = safeSnapshotAttachmentUrl;
+    }
+  }
+  if (!input.thumbFilePath && safeSnapshotImageThumb) {
+    const isGif =
+      effectiveMime === "image/gif" ||
+      /\.gif(?:$|\?|#)/i.test(recoveredLocalFilePath ?? input.localFilePath ?? "");
+    if (!isGif && (resolvedType === "Attachment" || resolvedType === "Link" || resolvedType === "Media")) {
+      recoveredThumbFilePath = safeSnapshotImageThumb;
+    }
+  }
+  if (!input.mimeType) {
+    if (resolvedType === "Attachment" && snapshotAttachmentMime) {
+      recoveredMimeType = snapshotAttachmentMime;
+    } else if (resolvedType === "Image" && snapshotImageMime) {
+      recoveredMimeType = snapshotImageMime;
+    }
   }
 
   let cleanDescription = input.descriptionMd ?? null;
@@ -472,7 +695,12 @@ export function inferCanonicalBlockClassification(
   }
 
   const hasSnippet = Boolean(cleanDescription?.trim() || cleanContent?.trim());
-  const hasPreview = Boolean(input.thumbFilePath || input.localFilePath);
+  const hasPreview = Boolean(
+    input.thumbFilePath ||
+      input.localFilePath ||
+      recoveredThumbFilePath ||
+      recoveredLocalFilePath
+  );
 
   const needsWebEnrichment =
     (resolvedType === "Link" || resolvedType === "Media") &&
@@ -486,6 +714,9 @@ export function inferCanonicalBlockClassification(
     descriptionMd: cleanDescription,
     contentMd: cleanContent,
     needsWebEnrichment,
+    recoveredLocalFilePath,
+    recoveredThumbFilePath,
+    recoveredMimeType,
   };
 }
 
@@ -493,6 +724,8 @@ export interface ResolvedBlockPresentation {
   effectiveType: BlockType;
   displayTitle: string;
   previewImageUrl: string | null;
+  /** Full-resolution lossless image URL for Lightbox zoom/pan loupe when browser-displayable */
+  lightboxImageUrl: string | null;
   originalMediaUrl: string | null;
   safeSourceUrl: string | null;
   hostname: string | null;
@@ -502,13 +735,94 @@ export interface ResolvedBlockPresentation {
   isAudioFile: boolean;
   isPdfFile: boolean;
   isImageFile: boolean;
+  isAnimatedImage: boolean;
+  isFontFile: boolean;
+  isModel3dFile: boolean;
+  isArchiveFile: boolean;
+  isStructuredDataFile: boolean;
   attachmentChip: string;
+}
+
+function extractFileExtensionChip(
+  ...candidates: Array<string | null | undefined>
+): string | null {
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const cleaned = raw.split(/[?#]/)[0]?.trim() ?? "";
+    const match = cleaned.match(/\.([a-zA-Z0-9]{1,6})$/);
+    if (!match) continue;
+    const ext = match[1].toUpperCase();
+    if (ext === "JPEG") return "JPG";
+    if (ext === "TIFF") return "TIFF";
+    if (ext === "TIF") return "TIFF";
+    if (ext === "GLB" || ext === "GLTF" || ext === "OBJ" || ext === "STL" || ext === "USDZ") {
+      return "3D";
+    }
+    if (ext === "WOFF" || ext === "WOFF2" || ext === "OTF" || ext === "TTF") {
+      return "FONT";
+    }
+    return ext;
+  }
+  return null;
+}
+
+function resolveAttachmentChip(params: {
+  isPdfFile: boolean;
+  isVideoFile: boolean;
+  isAudioFile: boolean;
+  isAnimatedImage: boolean;
+  mime: string;
+  localFilePath: string | null | undefined;
+  title: string | null | undefined;
+}): string {
+  const { isPdfFile, isVideoFile, isAudioFile, isAnimatedImage, mime, localFilePath, title } =
+    params;
+  if (isAnimatedImage) return "GIF";
+  if (isPdfFile) return "PDF";
+  if (isVideoFile) return "VIDEO";
+  if (isAudioFile) return "AUDIO";
+  if (mime === "image/svg+xml") return "SVG";
+  if (mime === "image/jxl") return "JXL";
+  if (mime === "image/vnd.adobe.photoshop") return "PSD";
+  if (mime === "image/tiff") return "TIFF";
+  if (mime === "image/heic" || mime === "image/heif") return "HEIC";
+  if (mime === "image/bmp") return "BMP";
+  if (mime === "application/epub+zip") return "EPUB";
+  if (mime === "application/zip") return "ZIP";
+  if (mime === "application/gzip") return "GZIP";
+  if (mime === "application/x-7z-compressed") return "7Z";
+  if (mime === "application/vnd.rar") return "RAR";
+  if (mime === "application/rtf") return "RTF";
+  if (mime === "application/json") return "JSON";
+  if (mime === "text/csv") return "CSV";
+  if (mime === "application/xml") return "XML";
+  if (mime.startsWith("font/")) return "FONT";
+  if (mime.startsWith("model/")) return "3D";
+  if (mime.includes("wordprocessingml")) return "DOCX";
+  if (mime.includes("spreadsheetml")) return "XLSX";
+  if (mime.includes("presentationml")) return "PPTX";
+
+  const extChip = extractFileExtensionChip(localFilePath, title);
+  if (extChip) return extChip;
+
+  if (mime && mime !== "application/octet-stream") {
+    const sub = mime
+      .split("/")
+      .pop()
+      ?.replace(/^(?:vnd\.|x-)/i, "")
+      .split(/[.+]/)[0]
+      ?.slice(0, 6)
+      ?.toUpperCase();
+    if (sub && sub !== "OCTET-") return sub;
+  }
+
+  return "FILE";
 }
 
 /**
  * Unified presentation resolver consumed across Grid, Table, Presentation,
- * Lightbox, Home, Search, and Profile views so changing views never degrades
- * a linked or media block into bare plain text.
+ * Lightbox, Home, Search, Bridge, and Profile views so changing views never
+ * degrades media/attachments into bare plain text or freezes animated GIFs.
  */
 export function resolveBlockPresentation(
   block: Pick<
@@ -551,28 +865,104 @@ export function resolveBlockPresentation(
   const isVideoFile = Boolean(
     originalMediaUrl &&
       (mime.startsWith("video/") ||
-        /\.(?:mp4|webm|mov|m4v)(?:\?|$)/i.test(originalMediaUrl))
+        /\.(?:mp4|webm|mov|m4v|mkv|avi|ogv|3gp)(?:\?|$|#)/i.test(
+          originalMediaUrl
+        ))
   );
   const isAudioFile = Boolean(
     originalMediaUrl &&
       (mime.startsWith("audio/") ||
-        /\.(?:mp3|m4a|wav|ogg|flac|aac)(?:\?|$)/i.test(originalMediaUrl))
+        /\.(?:mp3|m4a|wav|ogg|flac|aac|aiff?|mid|midi)(?:\?|$|#)/i.test(
+          originalMediaUrl
+        ))
   );
   const isPdfFile = Boolean(
     originalMediaUrl &&
-      (mime === "application/pdf" || /\.pdf(?:\?|$)/i.test(originalMediaUrl))
+      (mime === "application/pdf" || /\.pdf(?:\?|$|#)/i.test(originalMediaUrl))
   );
-  const isImageFile = Boolean(
+  const isFontFile = Boolean(
     originalMediaUrl &&
-      (mime.startsWith("image/") ||
-        /\.(?:jpe?g|png|gif|webp|avif|svg)(?:\?|$)/i.test(originalMediaUrl))
+      (mime.startsWith("font/") ||
+        /\.(?:woff2?|otf|ttf)(?:\?|$|#)/i.test(originalMediaUrl))
+  );
+  const isModel3dFile = Boolean(
+    originalMediaUrl &&
+      (mime === "model/gltf-binary" ||
+        mime === "model/gltf+json" ||
+        /\.(?:glb|gltf|obj|stl)(?:\?|$|#)/i.test(originalMediaUrl))
+  );
+  const isArchiveFile = Boolean(
+    originalMediaUrl &&
+      (mime === "application/zip" ||
+        mime === "application/epub+zip" ||
+        mime.includes("officedocument") ||
+        /\.(?:zip|epub|cbz|docx|xlsx|pptx|sketch|fig)(?:\?|$|#)/i.test(
+          originalMediaUrl
+        ))
+  );
+  const isStructuredDataFile = Boolean(
+    originalMediaUrl &&
+      !isModel3dFile &&
+      (mime === "application/json" ||
+        mime === "text/csv" ||
+        mime === "text/tab-separated-values" ||
+        mime === "text/markdown" ||
+        mime === "text/plain" ||
+        mime === "text/css" ||
+        mime === "text/vtt" ||
+        mime === "text/calendar" ||
+        mime === "application/xml" ||
+        /\.(?:json|geojson|csv|tsv|ya?ml|xml|rss|atom|md|markdown|txt|css|toml|srt|vtt|ics|bib|tex)(?:\?|$|#)/i.test(
+          originalMediaUrl
+        ))
   );
 
-  // Never feed a video/audio/pdf file path into an <img> tag as previewImageUrl
+  const isAnimatedImage = Boolean(
+    originalMediaUrl &&
+      (mime === "image/gif" ||
+        /\.gif(?:\?|$|#)/i.test(originalMediaUrl) ||
+        (mime === "image/webp" && !block.thumbFilePath))
+  );
+  // Browser-renderable raster/vector image formats safe for <img> (including Safari/modern JPEG XL)
+  const isBrowserRenderableImage = Boolean(
+    originalMediaUrl &&
+      ((mime.startsWith("image/") &&
+        mime !== "image/vnd.adobe.photoshop" &&
+        mime !== "image/tiff" &&
+        mime !== "image/heic" &&
+        mime !== "image/heif") ||
+        /\.(?:jpe?g|png|gif|webp|avif|jxl|svg|bmp|ico)(?:\?|$|#)/i.test(
+          originalMediaUrl
+        ))
+  );
+  const isImageFile = isBrowserRenderableImage;
+
   const thumbUrl = toMediaUrl(block.thumbFilePath);
-  const fallbackLocalImageUrl =
-    !isVideoFile && !isAudioFile && !isPdfFile ? originalMediaUrl : null;
-  const previewImageUrl = thumbUrl || fallbackLocalImageUrl || null;
+  // Animated GIFs MUST render their original `.gif` URL rather than any legacy static `.webp` thumbnail.
+  // For grid cards, prefer crisp 1200px WebP preview (works cross-browser for JXL/TIFF/HEIC/PSD/large originals).
+  const previewImageUrl = isAnimatedImage
+    ? originalMediaUrl
+    : thumbUrl || (isBrowserRenderableImage ? originalMediaUrl : null) || null;
+
+  // For Lightbox 100% pixel inspection, prefer the full lossless original whenever browsers render it natively;
+  // for non-browser-native masters (TIFF/PSD/HEIC) or when JXL has a server WebP preview, serve the high-DPI preview.
+  const isNativelyDisplayableOriginal = Boolean(
+    originalMediaUrl &&
+      ((mime.startsWith("image/") &&
+        mime !== "image/vnd.adobe.photoshop" &&
+        mime !== "image/tiff" &&
+        mime !== "image/heic" &&
+        mime !== "image/heif" &&
+        mime !== "image/jxl") ||
+        /\.(?:jpe?g|png|gif|webp|avif|svg|bmp|ico)(?:\?|$|#)/i.test(
+          originalMediaUrl
+        ))
+  );
+  const lightboxImageUrl = isAnimatedImage
+    ? originalMediaUrl
+    : isNativelyDisplayableOriginal
+      ? originalMediaUrl
+      : thumbUrl || (isBrowserRenderableImage ? originalMediaUrl : null) || null;
 
   const safeIframe = extractSafeIframeProps(classified.embedHtml);
 
@@ -587,24 +977,21 @@ export function resolveBlockPresentation(
     hostname ||
     `${effectiveType} block`;
 
-  const attachmentChip =
-    (isPdfFile
-      ? "PDF"
-      : isVideoFile
-        ? "VIDEO"
-        : isAudioFile
-          ? "AUDIO"
-          : block.mimeType
-              ?.split("/")
-              .pop()
-              ?.replace(/^vnd\./i, "")
-              .slice(0, 6)
-              ?.toUpperCase()) || "FILE";
+  const attachmentChip = resolveAttachmentChip({
+    isPdfFile,
+    isVideoFile,
+    isAudioFile,
+    isAnimatedImage,
+    mime,
+    localFilePath: block.localFilePath,
+    title: block.title,
+  });
 
   return {
     effectiveType,
     displayTitle,
     previewImageUrl,
+    lightboxImageUrl,
     originalMediaUrl,
     safeSourceUrl,
     hostname,
@@ -614,6 +1001,11 @@ export function resolveBlockPresentation(
     isAudioFile,
     isPdfFile,
     isImageFile,
+    isAnimatedImage,
+    isFontFile,
+    isModel3dFile,
+    isArchiveFile,
+    isStructuredDataFile,
     attachmentChip,
   };
 }

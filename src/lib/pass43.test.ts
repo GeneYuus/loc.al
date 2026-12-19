@@ -132,10 +132,10 @@ describe("Pass 43 — Fast, Reliable Channel Media Uploads & Minimal Hover Overl
       isThumbnailable: false,
     });
 
-    // MAX_UPLOAD_MB override resolution
-    assert.equal(resolveMaxUploadBytes(undefined), 50 * 1024 * 1024);
+    // MAX_UPLOAD_MB override resolution (Pass 52 raised default to 500 MB)
+    assert.equal(resolveMaxUploadBytes(undefined), 500 * 1024 * 1024);
     assert.equal(resolveMaxUploadBytes("120"), 120 * 1024 * 1024);
-    assert.equal(resolveMaxUploadBytes("-5"), 50 * 1024 * 1024);
+    assert.equal(resolveMaxUploadBytes("-5"), 500 * 1024 * 1024);
   });
 
   it("swaps reported width/height for an EXIF orientation-6 JPEG and generates a valid WebP thumbnail", async () => {

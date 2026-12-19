@@ -44,12 +44,12 @@ const nextConfig: NextConfig = {
       "object-src 'none'",
       "img-src 'self' data: blob: https: http:",
       "media-src 'self' data: blob: https: http:",
-      "font-src 'self' data:",
+      "font-src 'self' data: blob:",
       "style-src 'self' 'unsafe-inline'",
       isDockerBuild
         ? "script-src 'self' 'unsafe-inline'"
         : "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
-      "connect-src 'self' https: http: ws: wss:",
+      "connect-src 'self' blob: https: http: ws: wss:",
       "frame-src 'self' https:",
     ];
     if (enforceFrameAncestors) {

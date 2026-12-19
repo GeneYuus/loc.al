@@ -9,13 +9,16 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "@/components/AuthProvider";
 import { SyncToastProvider } from "@/components/SyncToastProvider";
 import { TopBar, type TopBarShortcutsHandle } from "@/components/TopBar";
 import { UploadProgressToast } from "@/components/UploadProgressToast";
+import { useHasFullscreenOverlay } from "@/hooks/use-floating-layer";
 import { useGlobalShortcuts } from "@/hooks/use-global-shortcuts";
+import { dismissAllFloatingLayers } from "@/lib/floating-layer";
 import type { ChannelSummary } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 export interface ChromePageOverride {
   searchQuery?: string;
@@ -175,6 +178,26 @@ export function useChromeSearchBinding(
   }, [setSearchBinding]);
 }
 
+const UnifiedToastStack = React.memo(function UnifiedToastStack() {
+  const hasFullscreenOverlay = useHasFullscreenOverlay();
+
+  return (
+    <div
+      data-toast-stack="true"
+      data-fullscreen-clearance={hasFullscreenOverlay ? "true" : "false"}
+      className={cn(
+        "pointer-events-none fixed z-[77] flex flex-col gap-2 min-[521px]:bottom-5 min-[521px]:right-5 min-[521px]:items-end max-[520px]:inset-x-4 max-[520px]:items-center",
+        hasFullscreenOverlay
+          ? "max-[520px]:top-[calc(env(safe-area-inset-top)+60px)]"
+          : "max-[520px]:top-[calc(env(safe-area-inset-top)+12px)]"
+      )}
+    >
+      <UploadProgressToast embedded />
+      <SyncToastProvider embedded />
+    </div>
+  );
+});
+
 /**
  * Persistent root chrome shell mounted ONCE inside `src/app/layout.tsx`.
  * Keeps `<TopBar />` mounted continuously across route transitions so search state,
@@ -182,8 +205,13 @@ export function useChromeSearchBinding(
  */
 export function AppChrome({ children }: { children: React.ReactNode }) {
   const router = useRouter();
+  const pathname = usePathname();
   const { authenticated } = useAuth();
   const topBarShortcutsRef = useRef<TopBarShortcutsHandle | null>(null);
+
+  useEffect(() => {
+    dismissAllFloatingLayers();
+  }, [pathname]);
 
   const [defaultChannelId, setDefaultChannelId] = useState<string | null>(null);
   const channelCreatedListenersRef = useRef<
@@ -276,13 +304,7 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
         />
         {children}
       </AppChromeSearchProvider>
-      <div
-        data-toast-stack="true"
-        className="pointer-events-none fixed z-[77] flex flex-col gap-2 min-[521px]:bottom-5 min-[521px]:right-5 min-[521px]:items-end max-[520px]:inset-x-4 max-[520px]:top-[calc(env(safe-area-inset-top)+12px)] max-[520px]:items-center"
-      >
-        <UploadProgressToast embedded />
-        <SyncToastProvider embedded />
-      </div>
+      <UnifiedToastStack />
     </AppChromeContext.Provider>
   );
 }

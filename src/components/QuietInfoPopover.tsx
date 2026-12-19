@@ -1,8 +1,14 @@
 "use client";
 
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence } from "motion/react";
 import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
+import { useClampedPopoverPosition } from "@/hooks/use-clamped-popover-position";
+import {
+  useExclusiveFloatingLayer,
+  useIsClient,
+} from "@/hooks/use-floating-layer";
 import { glassPopoverVariants } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 
@@ -14,10 +20,14 @@ export interface QuietInfoPopoverProps {
   className?: string;
 }
 
+const ESTIMATED_INFO_POPOVER_SIZE = { width: 256, height: 140 };
+
 /**
  * Quiet inline `?` disclosure popover for technical settings that need brief
  * verification context (e.g. Auto-Prune 4-check SHA-256 gate, Twilight solar
  * clock schedule) without adding permanent explanatory prose to the canvas.
+ * Portaled to document.body at z-[55] with viewport clamping and exclusive
+ * floating-layer coordination so it never clips or stacks over other popovers.
  */
 export function QuietInfoPopover({
   label,
@@ -27,15 +37,33 @@ export function QuietInfoPopover({
   className,
 }: QuietInfoPopoverProps) {
   const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLSpanElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const popoverId = useId();
+  const isClient = useIsClient();
+
+  const close = useCallback(() => setOpen(false), []);
+  useExclusiveFloatingLayer(open, close);
+
+  const clampedPos = useClampedPopoverPosition({
+    open,
+    enabled: isClient,
+    triggerRef,
+    popoverRef,
+    estimatedSize: ESTIMATED_INFO_POPOVER_SIZE,
+    align: align === "right" ? "end" : "start",
+    gap: 8,
+    padding: 12,
+  });
 
   useEffect(() => {
     if (!open) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
-        setOpen(false);
-      }
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (triggerRef.current?.contains(target)) return;
+      if (popoverRef.current?.contains(target)) return;
+      setOpen(false);
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -43,17 +71,18 @@ export function QuietInfoPopover({
         setOpen(false);
       }
     };
-    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("pointerdown", handlePointerDown);
     document.addEventListener("keydown", handleKeyDown);
     return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("pointerdown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
   }, [open]);
 
   return (
-    <span ref={rootRef} className={cn("relative inline-flex items-center", className)}>
+    <span className={cn("relative inline-flex items-center", className)}>
       <button
+        ref={triggerRef}
         type="button"
         aria-label={label}
         aria-expanded={open}
@@ -72,36 +101,48 @@ export function QuietInfoPopover({
         ?
       </button>
 
-      <AnimatePresence>
-        {open && (
-          <LiquidGlassSurface
-            id={popoverId}
-            variant="popover"
-            role="tooltip"
-            variants={glassPopoverVariants}
-            initial="hidden"
-            animate="visible"
-            exit="exit"
-            className={cn(
-              "absolute top-full z-[50] mt-2 w-64 rounded-xl p-3 text-left text-[0.78125rem] leading-snug text-arena-fg-secondary",
-              align === "right" ? "right-0" : "left-0"
+      {isClient &&
+        createPortal(
+          <AnimatePresence>
+            {open && (
+              <LiquidGlassSurface
+                key={popoverId}
+                ref={popoverRef}
+                id={popoverId}
+                variant="popover"
+                role="tooltip"
+                variants={glassPopoverVariants}
+                initial="hidden"
+                animate="visible"
+                exit="exit"
+                style={{
+                  top: clampedPos ? clampedPos.top : -9999,
+                  left: clampedPos ? clampedPos.left : -9999,
+                  maxWidth: clampedPos ? clampedPos.maxWidth : undefined,
+                  visibility: clampedPos ? "visible" : "hidden",
+                }}
+                className="fixed z-[55] w-64 rounded-xl p-3 text-left text-[0.78125rem] leading-snug text-arena-fg-secondary"
+              >
+                {title && (
+                  <p className="mb-1.5 text-[0.75rem] font-medium text-arena-fg">
+                    {title}
+                  </p>
+                )}
+                <ul className="space-y-1">
+                  {items.map((item) => (
+                    <li
+                      key={item}
+                      className="arena-mono-axis text-[0.75rem] text-arena-fg-secondary"
+                    >
+                      {item}
+                    </li>
+                  ))}
+                </ul>
+              </LiquidGlassSurface>
             )}
-          >
-            {title && (
-              <p className="mb-1.5 text-[0.75rem] font-medium text-arena-fg">
-                {title}
-              </p>
-            )}
-            <ul className="space-y-1">
-              {items.map((item) => (
-                <li key={item} className="arena-mono-axis text-[0.75rem] text-arena-fg-secondary">
-                  {item}
-                </li>
-              ))}
-            </ul>
-          </LiquidGlassSurface>
+          </AnimatePresence>,
+          document.body
         )}
-      </AnimatePresence>
     </span>
   );
 }

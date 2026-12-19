@@ -254,7 +254,7 @@ export function SearchWorkspace() {
     <div className="min-h-screen bg-arena-bg text-arena-fg">
       <main className="arena-page-shell">
         {/* Search Header & Query Form */}
-        <section className="border-b border-arena-border pb-8">
+        <section className="pb-4">
           <div className="flex flex-wrap items-baseline justify-between gap-4">
             <div>
               <h1 className="text-2xl font-medium tracking-tight text-arena-fg md:text-3xl">
@@ -347,7 +347,7 @@ export function SearchWorkspace() {
             Searching loc.al...
           </p>
         ) : dbUnavailable || error ? (
-          <div className="mx-auto my-12 max-w-lg rounded-[3px] border border-arena-border bg-arena-surface p-8">
+          <div className="mx-auto my-12 max-w-lg rounded-[3px] border border-arena-border bg-arena-bg p-8">
             <h2 className="text-lg font-medium text-arena-fg">
               {dbUnavailable
                 ? "PostgreSQL not connected"
@@ -364,7 +364,7 @@ export function SearchWorkspace() {
             </button>
           </div>
         ) : !data || data.counts.total === 0 ? (
-          <div className="my-12 rounded-[3px] border border-arena-border bg-arena-surface p-12 text-center">
+          <div className="my-12 rounded-[3px] border border-arena-border bg-arena-bg p-12 text-center">
             <p className="text-sm font-medium text-arena-fg">
               No matching results found
             </p>

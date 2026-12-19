@@ -6,6 +6,7 @@ import { ArrowRight, ExternalLink, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { ArenaIcon } from "@/components/ArenaIcon";
 import { useClampedPopoverPosition } from "@/hooks/use-clamped-popover-position";
+import { useExclusiveFloatingLayer } from "@/hooks/use-floating-layer";
 import { glassPopoverVariants } from "@/lib/motion";
 
 export interface BlockCardActionMenuProps {
@@ -35,6 +36,8 @@ export function BlockCardActionMenu({
 }: BlockCardActionMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const usePortal = triggerRef !== undefined && typeof document !== "undefined";
+
+  useExclusiveFloatingLayer(open, onClose);
 
   const clampedPos = useClampedPopoverPosition({
     open,

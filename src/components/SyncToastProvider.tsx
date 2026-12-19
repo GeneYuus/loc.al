@@ -4,9 +4,11 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Clock } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useAuth } from "@/components/AuthProvider";
+import { useHasFullscreenOverlay } from "@/hooks/use-floating-layer";
 import { glassToastVariants } from "@/lib/motion";
 import { subscribeArenaSyncToast } from "@/lib/sync-toast";
 import type { ArenaSyncFeedback } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 interface ToastEntry {
   id: number;
@@ -38,6 +40,7 @@ export interface SyncToastProviderProps {
 
 export function SyncToastProvider({ embedded = false }: SyncToastProviderProps = {}) {
   const { authenticated, arenaConnection } = useAuth();
+  const hasFullscreenOverlay = useHasFullscreenOverlay();
   const [toasts, setToasts] = useState<ToastEntry[]>([]);
   const nextIdRef = useRef(1);
   const timersRef = useRef<Map<number, number>>(new Map());
@@ -114,7 +117,12 @@ export function SyncToastProvider({ embedded = false }: SyncToastProviderProps =
       className={
         embedded
           ? "flex flex-col gap-1.5 min-[521px]:items-end max-[520px]:items-center"
-          : "pointer-events-none fixed z-[77] flex flex-col gap-1.5 min-[521px]:bottom-5 min-[521px]:right-5 min-[521px]:items-end max-[520px]:inset-x-4 max-[520px]:top-[calc(env(safe-area-inset-top)+12px)] max-[520px]:items-center"
+          : cn(
+              "pointer-events-none fixed z-[77] flex flex-col gap-1.5 min-[521px]:bottom-5 min-[521px]:right-5 min-[521px]:items-end max-[520px]:inset-x-4 max-[520px]:items-center",
+              hasFullscreenOverlay
+                ? "max-[520px]:top-[calc(env(safe-area-inset-top)+60px)]"
+                : "max-[520px]:top-[calc(env(safe-area-inset-top)+12px)]"
+            )
       }
     >
       <AnimatePresence initial={false}>
@@ -132,9 +140,10 @@ export function SyncToastProvider({ embedded = false }: SyncToastProviderProps =
               exit="exit"
               title={tooltip}
               onClick={isError ? () => dismissToast(id) : undefined}
-              className={`arena-spec-surface arena-spec-pill inline-flex h-[30px] max-w-[260px] items-center gap-2 rounded-full px-3 text-[11px] font-medium leading-none tracking-[-0.005em] text-[var(--arena-fg)] select-none ${
+              className={cn(
+                "arena-spec-surface arena-spec-pill inline-flex h-[32px] max-w-[300px] max-[520px]:max-w-[calc(100vw-2rem)] items-center gap-2 rounded-full px-3.5 text-xs font-medium leading-none tracking-[-0.005em] text-[var(--arena-fg)] select-none",
                 isError ? "pointer-events-auto cursor-pointer" : "pointer-events-none"
-              }`}
+              )}
             >
               {feedback.status === "synced" && (
                 <span

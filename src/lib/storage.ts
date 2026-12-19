@@ -1,8 +1,15 @@
 import { createHash, randomBytes } from "node:crypto";
-import { createReadStream, promises as fs } from "node:fs";
+import { createReadStream, createWriteStream, promises as fs } from "node:fs";
 import path from "node:path";
 import sharp from "sharp";
 import { isDemoModeEnabled, resolveEffectiveMediaRoot } from "@/lib/demo-mode";
+import {
+  decodeBmpToRgba,
+  decodePsdCompositeToRgba,
+  extractImageSpecsFromSharpMetadata,
+  parseJxlHeaderSpecs,
+  type ExtractedImageSpecs,
+} from "@/lib/media-decoders";
 
 // Cap libvips thread pool to prevent CPU oversubscription under concurrent uploads/worker jobs
 sharp.concurrency(2);
@@ -15,17 +22,54 @@ export type AllowedMimeType =
   | "image/avif"
   | "image/heic"
   | "image/svg+xml"
+  | "image/bmp"
+  | "image/tiff"
+  | "image/x-icon"
+  | "image/jxl"
+  | "image/vnd.adobe.photoshop"
   | "application/pdf"
+  | "application/postscript"
+  | "application/epub+zip"
+  | "application/zip"
+  | "application/gzip"
+  | "application/x-7z-compressed"
+  | "application/vnd.rar"
+  | "application/rtf"
+  | "application/json"
+  | "application/xml"
+  | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+  | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+  | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+  | "application/octet-stream"
   | "video/mp4"
   | "video/webm"
   | "video/quicktime"
+  | "video/x-matroska"
+  | "video/x-msvideo"
+  | "video/3gpp"
+  | "video/ogg"
   | "audio/mpeg"
   | "audio/mp4"
   | "audio/wav"
   | "audio/ogg"
   | "audio/flac"
+  | "audio/aiff"
+  | "audio/aac"
+  | "audio/midi"
+  | "font/woff"
+  | "font/woff2"
+  | "font/otf"
+  | "font/ttf"
+  | "model/gltf-binary"
+  | "model/gltf+json"
   | "text/plain"
-  | "text/markdown";
+  | "text/markdown"
+  | "text/csv"
+  | "text/tab-separated-values"
+  | "text/css"
+  | "text/vtt"
+  | "text/calendar"
+  | (string & {});
 
 export interface DetectedFileType {
   mimeType: AllowedMimeType;
@@ -45,10 +89,127 @@ export interface StoredMediaResult {
   width: number | null;
   height: number | null;
   deduplicated: boolean;
+  imageSpecs?: ExtractedImageSpecs | null;
 }
 
-const THUMB_MAX_EDGE_PX = 600;
-const DEFAULT_MAX_UPLOAD_MB = 50;
+export class UploadTooLargeError extends Error {
+  readonly code = "UPLOAD_TOO_LARGE";
+  readonly maxBytes: number;
+  constructor(maxBytes: number) {
+    const maxMb = Math.max(1, Math.round(maxBytes / (1024 * 1024)));
+    super(`File exceeds the ${maxMb} MB upload limit.`);
+    this.name = "UploadTooLargeError";
+    this.maxBytes = maxBytes;
+  }
+}
+
+export const THUMB_MAX_EDGE_PX = 1200;
+export const DEFAULT_MAX_UPLOAD_MB = 500;
+export const SHARP_MAX_INPUT_PIXELS = 500_000_000; // 500 MP ceiling (blocks gigapixel bombs)
+const MAX_JS_DECODE_FILE_BYTES = 150 * 1024 * 1024;
+const STREAM_SNIFF_BYTES = 64 * 1024;
+
+const BLOCKED_EXECUTABLE_EXTENSIONS = new Set([
+  "exe",
+  "dll",
+  "bat",
+  "cmd",
+  "com",
+  "msi",
+  "scr",
+  "pif",
+  "cpl",
+  "vbs",
+  "vbe",
+  "js",
+  "mjs",
+  "cjs",
+  "jse",
+  "wsf",
+  "wsh",
+  "ps1",
+  "psm1",
+  "psd1",
+  "sh",
+  "bash",
+  "zsh",
+  "csh",
+  "ksh",
+  "app",
+  "dmg",
+  "pkg",
+  "deb",
+  "rpm",
+  "apk",
+  "jar",
+  "war",
+  "ear",
+  "html",
+  "htm",
+  "xhtml",
+  "hta",
+  "mht",
+  "mhtml",
+  "php",
+  "phtml",
+  "jsp",
+  "asp",
+  "aspx",
+  "cgi",
+  "pl",
+  "py",
+  "rb",
+  "lnk",
+  "reg",
+  "inf",
+  "sys",
+  "drv",
+]);
+
+const SAFE_TEXT_EXTENSIONS: Record<string, { mimeType: AllowedMimeType; extension: string }> = {
+  md: { mimeType: "text/markdown", extension: "md" },
+  markdown: { mimeType: "text/markdown", extension: "md" },
+  json: { mimeType: "application/json", extension: "json" },
+  geojson: { mimeType: "application/json", extension: "geojson" },
+  csv: { mimeType: "text/csv", extension: "csv" },
+  tsv: { mimeType: "text/tab-separated-values", extension: "tsv" },
+  xml: { mimeType: "application/xml", extension: "xml" },
+  rss: { mimeType: "application/xml", extension: "rss" },
+  atom: { mimeType: "application/xml", extension: "atom" },
+  yaml: { mimeType: "text/plain", extension: "yaml" },
+  yml: { mimeType: "text/plain", extension: "yml" },
+  toml: { mimeType: "text/plain", extension: "toml" },
+  css: { mimeType: "text/css", extension: "css" },
+  srt: { mimeType: "text/plain", extension: "srt" },
+  vtt: { mimeType: "text/vtt", extension: "vtt" },
+  ics: { mimeType: "text/calendar", extension: "ics" },
+  bib: { mimeType: "text/plain", extension: "bib" },
+  tex: { mimeType: "text/plain", extension: "tex" },
+  obj: { mimeType: "text/plain", extension: "obj" },
+  stl: { mimeType: "text/plain", extension: "stl" },
+  gltf: { mimeType: "model/gltf+json", extension: "gltf" },
+  txt: { mimeType: "text/plain", extension: "txt" },
+};
+
+const ZIP_DERIVED_EXTENSIONS: Record<string, { mimeType: AllowedMimeType; extension: string }> = {
+  epub: { mimeType: "application/epub+zip", extension: "epub" },
+  docx: {
+    mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    extension: "docx",
+  },
+  xlsx: {
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    extension: "xlsx",
+  },
+  pptx: {
+    mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    extension: "pptx",
+  },
+  sketch: { mimeType: "application/zip", extension: "sketch" },
+  fig: { mimeType: "application/zip", extension: "fig" },
+  cbz: { mimeType: "application/zip", extension: "cbz" },
+  usdz: { mimeType: "application/octet-stream", extension: "usdz" },
+};
 
 export function resolveMaxUploadBytes(
   rawMb: string | undefined = process.env.MAX_UPLOAD_MB
@@ -95,6 +256,67 @@ function startsWithBytes(buffer: Buffer, signature: readonly number[], offset = 
   return true;
 }
 
+function extractNormalizedExtension(originalFilename?: string): string | null {
+  if (!originalFilename) return null;
+  const base = originalFilename.trim().split(/[\\/]/).pop() ?? "";
+  const cleaned = base.split("?")[0]?.split("#")[0] ?? "";
+  const dotIndex = cleaned.lastIndexOf(".");
+  if (dotIndex <= 0 || dotIndex === cleaned.length - 1) return null;
+  const rawExt = cleaned.slice(dotIndex + 1).toLowerCase();
+  if (!/^[a-z0-9]{1,10}$/.test(rawExt)) return null;
+  return rawExt;
+}
+
+function isBlockedExecutableBinary(buffer: Buffer): boolean {
+  // Windows PE / DOS MZ executable ("MZ")
+  if (startsWithBytes(buffer, [0x4d, 0x5a])) {
+    return true;
+  }
+  // Unix / Linux ELF executable
+  if (startsWithBytes(buffer, [0x7f, 0x45, 0x4c, 0x46])) {
+    return true;
+  }
+  // macOS Mach-O / Universal binary headers
+  if (
+    startsWithBytes(buffer, [0xfe, 0xed, 0xfa, 0xce]) ||
+    startsWithBytes(buffer, [0xfe, 0xed, 0xfa, 0xcf]) ||
+    startsWithBytes(buffer, [0xce, 0xfa, 0xed, 0xfe]) ||
+    startsWithBytes(buffer, [0xcf, 0xfa, 0xed, 0xfe]) ||
+    startsWithBytes(buffer, [0xca, 0xfe, 0xba, 0xbe]) ||
+    startsWithBytes(buffer, [0xbe, 0xba, 0xfe, 0xca])
+  ) {
+    return true;
+  }
+  // WebAssembly binary executable module ("\0asm")
+  if (startsWithBytes(buffer, [0x00, 0x61, 0x73, 0x6d])) {
+    return true;
+  }
+  // Shebang script ("#!/" or "#! /")
+  if (
+    startsWithBytes(buffer, [0x23, 0x21]) &&
+    buffer.length >= 3 &&
+    (buffer[2] === 0x2f || buffer[2] === 0x20 || buffer[2] === 0x09)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isAnimatedWebpBuffer(buffer: Buffer): boolean {
+  if (
+    buffer.length < 21 ||
+    !startsWithBytes(buffer, [0x52, 0x49, 0x46, 0x46], 0) ||
+    !startsWithBytes(buffer, [0x57, 0x45, 0x42, 0x50], 8)
+  ) {
+    return false;
+  }
+  // VP8X extended chunk header at offset 12..16; animation flag is bit 1 (0x02) of byte 20
+  if (startsWithBytes(buffer, [0x56, 0x50, 0x38, 0x58], 12)) {
+    return (buffer[20] & 0x02) !== 0;
+  }
+  return false;
+}
+
 function isLikelyMp3(buffer: Buffer): boolean {
   // ID3v2 container tag ("ID3")
   if (startsWithBytes(buffer, [0x49, 0x44, 0x33])) {
@@ -112,6 +334,13 @@ function isLikelyMp3(buffer: Buffer): boolean {
     }
   }
   return false;
+}
+
+function isLikelyAdtsAac(buffer: Buffer): boolean {
+  if (buffer.length < 2) return false;
+  const b0 = buffer[0];
+  const b1 = buffer[1];
+  return b0 === 0xff && (b1 === 0xf1 || b1 === 0xf9);
 }
 
 function isValidUtf8Text(buffer: Buffer): boolean {
@@ -264,7 +493,7 @@ export function sanitizeSvg(rawSvg: string): string {
 }
 
 /**
- * Inspects an ISO BMFF ("ftyp") header to classify AVIF, HEIC/HEIF, M4A, MOV, or MP4.
+ * Inspects an ISO BMFF ("ftyp") header to classify AVIF, HEIC/HEIF, M4A, MOV, 3GP, or MP4.
  * Reads the ftyp box size (uint32BE at offset 0, clamped to min(buffer.length, 64)),
  * major brand (offset 8..12), and 4-byte compatible brands starting at offset 16.
  */
@@ -313,12 +542,20 @@ export function detectIsoBmffType(buffer: Buffer): DetectedFileType | null {
     };
   }
 
+  for (const brand of brands) {
+    if (brand.startsWith("3gp") || brand.startsWith("3g2")) {
+      return { mimeType: "video/3gpp", extension: "3gp", isThumbnailable: false };
+    }
+  }
+
   return { mimeType: "video/mp4", extension: "mp4", isThumbnailable: false };
 }
 
 /**
- * Validates file magic bytes before writing to disk.
- * Allowed: PNG, JPEG, WebP, GIF, AVIF, HEIC, SVG, PDF, MP4, WebM, MOV, MP3, M4A, WAV, OGG, FLAC, plain text / Markdown.
+ * Validates and classifies a file before writing to disk.
+ * Blocks native executables, shell/active scripts, and raw HTML documents;
+ * accurately detects rich media/creative/archive formats; and preserves
+ * original bytes for any other non-executable file.
  */
 export function detectAllowedFileType(
   buffer: Buffer,
@@ -326,6 +563,19 @@ export function detectAllowedFileType(
 ): DetectedFileType {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
     throw new Error("Cannot store an empty file.");
+  }
+
+  const ext = extractNormalizedExtension(originalFilename);
+  if (ext && BLOCKED_EXECUTABLE_EXTENSIONS.has(ext)) {
+    throw new Error(
+      `Unsupported file type: executable or active script files (.${ext}) are not permitted in the media store.`
+    );
+  }
+
+  if (isBlockedExecutableBinary(buffer)) {
+    throw new Error(
+      "Unsupported file type: executable binaries and scripts are not permitted in the media store."
+    );
   }
 
   // PNG: 89 50 4E 47 0D 0A 1A 0A
@@ -354,6 +604,41 @@ export function detectAllowedFileType(
     return { mimeType: "image/gif", extension: "gif", isThumbnailable: true };
   }
 
+  // TIFF: II*\0 (little-endian) or MM\0* (big-endian)
+  if (
+    startsWithBytes(buffer, [0x49, 0x49, 0x2a, 0x00]) ||
+    startsWithBytes(buffer, [0x4d, 0x4d, 0x00, 0x2a])
+  ) {
+    return { mimeType: "image/tiff", extension: "tiff", isThumbnailable: true };
+  }
+
+  // BMP: BM
+  if (startsWithBytes(buffer, [0x42, 0x4d])) {
+    return { mimeType: "image/bmp", extension: "bmp", isThumbnailable: true };
+  }
+
+  // ICO: 00 00 01 00
+  if (startsWithBytes(buffer, [0x00, 0x00, 0x01, 0x00])) {
+    return { mimeType: "image/x-icon", extension: "ico", isThumbnailable: false };
+  }
+
+  // JPEG XL (naked codestream or ISOBMFF container)
+  if (
+    startsWithBytes(buffer, [0xff, 0x0a]) ||
+    startsWithBytes(buffer, [0x00, 0x00, 0x00, 0x0c, 0x4a, 0x58, 0x4c, 0x20, 0x0d, 0x0a, 0x87, 0x0a])
+  ) {
+    return { mimeType: "image/jxl", extension: "jxl", isThumbnailable: true };
+  }
+
+  // Adobe Photoshop PSD: 8BPS
+  if (startsWithBytes(buffer, [0x38, 0x42, 0x50, 0x53])) {
+    return {
+      mimeType: "image/vnd.adobe.photoshop",
+      extension: "psd",
+      isThumbnailable: true,
+    };
+  }
+
   // PDF: %PDF-
   if (startsWithBytes(buffer, [0x25, 0x50, 0x44, 0x46, 0x2d])) {
     return {
@@ -363,15 +648,43 @@ export function detectAllowedFileType(
     };
   }
 
-  // ISO BMFF ("ftyp" at offset 4): AVIF, HEIC/HEIF, M4A, MOV, or MP4
+  // PostScript / EPS: %!PS-Adobe
+  if (startsWithBytes(buffer, [0x25, 0x21, 0x50, 0x53, 0x2d])) {
+    return {
+      mimeType: "application/postscript",
+      extension: ext === "ps" ? "ps" : "eps",
+      isThumbnailable: false,
+    };
+  }
+
+  // ISO BMFF ("ftyp" at offset 4): AVIF, HEIC/HEIF, M4A, MOV, 3GP, or MP4
   const isoBmff = detectIsoBmffType(buffer);
   if (isoBmff) {
     return isoBmff;
   }
 
-  // WebM / EBML: 1A 45 DF A3
+  // EBML: WebM or Matroska (.mkv)
   if (startsWithBytes(buffer, [0x1a, 0x45, 0xdf, 0xa3])) {
+    const headerAscii = buffer
+      .subarray(0, Math.min(buffer.length, 64))
+      .toString("latin1")
+      .toLowerCase();
+    if (ext === "mkv" || headerAscii.includes("matroska")) {
+      return {
+        mimeType: "video/x-matroska",
+        extension: "mkv",
+        isThumbnailable: false,
+      };
+    }
     return { mimeType: "video/webm", extension: "webm", isThumbnailable: false };
+  }
+
+  // AVI: RIFF....AVI 
+  if (
+    startsWithBytes(buffer, [0x52, 0x49, 0x46, 0x46], 0) &&
+    startsWithBytes(buffer, [0x41, 0x56, 0x49, 0x20], 8)
+  ) {
+    return { mimeType: "video/x-msvideo", extension: "avi", isThumbnailable: false };
   }
 
   // WAV: RIFF....WAVE
@@ -382,8 +695,20 @@ export function detectAllowedFileType(
     return { mimeType: "audio/wav", extension: "wav", isThumbnailable: false };
   }
 
+  // AIFF: FORM....AIFF or FORM....AIFC
+  if (
+    startsWithBytes(buffer, [0x46, 0x4f, 0x52, 0x4d], 0) &&
+    (startsWithBytes(buffer, [0x41, 0x49, 0x46, 0x46], 8) ||
+      startsWithBytes(buffer, [0x41, 0x49, 0x46, 0x43], 8))
+  ) {
+    return { mimeType: "audio/aiff", extension: "aiff", isThumbnailable: false };
+  }
+
   // OGG: OggS
   if (startsWithBytes(buffer, [0x4f, 0x67, 0x67, 0x53])) {
+    if (ext === "ogv") {
+      return { mimeType: "video/ogg", extension: "ogv", isThumbnailable: false };
+    }
     return { mimeType: "audio/ogg", extension: "ogg", isThumbnailable: false };
   }
 
@@ -392,12 +717,85 @@ export function detectAllowedFileType(
     return { mimeType: "audio/flac", extension: "flac", isThumbnailable: false };
   }
 
+  // MIDI: MThd
+  if (startsWithBytes(buffer, [0x4d, 0x54, 0x68, 0x64])) {
+    return { mimeType: "audio/midi", extension: "mid", isThumbnailable: false };
+  }
+
   // MP3: ID3 tag or MPEG Layer III frame sync
   if (isLikelyMp3(buffer)) {
     return { mimeType: "audio/mpeg", extension: "mp3", isThumbnailable: false };
   }
 
-  // Text-based formats: SVG, Markdown, or plain text
+  // ADTS AAC
+  if (isLikelyAdtsAac(buffer)) {
+    return { mimeType: "audio/aac", extension: "aac", isThumbnailable: false };
+  }
+
+  // ZIP-based containers (EPUB, DOCX, XLSX, PPTX, Sketch, Figma, CBZ, USDZ, ZIP)
+  if (
+    startsWithBytes(buffer, [0x50, 0x4b, 0x03, 0x04]) ||
+    startsWithBytes(buffer, [0x50, 0x4b, 0x05, 0x06]) ||
+    startsWithBytes(buffer, [0x50, 0x4b, 0x07, 0x08])
+  ) {
+    if (ext && ZIP_DERIVED_EXTENSIONS[ext]) {
+      return { ...ZIP_DERIVED_EXTENSIONS[ext], isThumbnailable: false };
+    }
+    return { mimeType: "application/zip", extension: "zip", isThumbnailable: false };
+  }
+
+  // GZIP: 1F 8B
+  if (startsWithBytes(buffer, [0x1f, 0x8b])) {
+    return { mimeType: "application/gzip", extension: "gz", isThumbnailable: false };
+  }
+
+  // 7-Zip: 37 7A BC AF 27 1C
+  if (startsWithBytes(buffer, [0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c])) {
+    return {
+      mimeType: "application/x-7z-compressed",
+      extension: "7z",
+      isThumbnailable: false,
+    };
+  }
+
+  // RAR: Rar!\x1A\x07
+  if (startsWithBytes(buffer, [0x52, 0x61, 0x72, 0x21, 0x1a, 0x07])) {
+    return {
+      mimeType: "application/vnd.rar",
+      extension: "rar",
+      isThumbnailable: false,
+    };
+  }
+
+  // Fonts: WOFF, WOFF2, OTF, TTF
+  if (startsWithBytes(buffer, [0x77, 0x4f, 0x46, 0x46])) {
+    return { mimeType: "font/woff", extension: "woff", isThumbnailable: false };
+  }
+  if (startsWithBytes(buffer, [0x77, 0x4f, 0x46, 0x32])) {
+    return { mimeType: "font/woff2", extension: "woff2", isThumbnailable: false };
+  }
+  if (startsWithBytes(buffer, [0x4f, 0x54, 0x54, 0x4f])) {
+    return { mimeType: "font/otf", extension: "otf", isThumbnailable: false };
+  }
+  if (startsWithBytes(buffer, [0x00, 0x01, 0x00, 0x00]) && ext === "ttf") {
+    return { mimeType: "font/ttf", extension: "ttf", isThumbnailable: false };
+  }
+
+  // 3D Binary glTF (GLB): glTF
+  if (startsWithBytes(buffer, [0x67, 0x6c, 0x54, 0x46])) {
+    return {
+      mimeType: "model/gltf-binary",
+      extension: "glb",
+      isThumbnailable: false,
+    };
+  }
+
+  // Rich Text Format: {\rtf
+  if (startsWithBytes(buffer, [0x7b, 0x5c, 0x72, 0x74, 0x66])) {
+    return { mimeType: "application/rtf", extension: "rtf", isThumbnailable: false };
+  }
+
+  // Text-based formats: SVG, Markdown, structured creative/data formats, or plain text
   if (isValidUtf8Text(buffer)) {
     const text = buffer.toString("utf8");
 
@@ -415,21 +813,25 @@ export function detectAllowedFileType(
       );
     }
 
-    const lowerName = originalFilename?.toLowerCase() ?? "";
-    if (lowerName.endsWith(".md") || lowerName.endsWith(".markdown")) {
-      return {
-        mimeType: "text/markdown",
-        extension: "md",
-        isThumbnailable: false,
-      };
+    if (ext && SAFE_TEXT_EXTENSIONS[ext]) {
+      return { ...SAFE_TEXT_EXTENSIONS[ext], isThumbnailable: false };
+    }
+
+    if (ext && !BLOCKED_EXECUTABLE_EXTENSIONS.has(ext)) {
+      return { mimeType: "text/plain", extension: ext, isThumbnailable: false };
     }
 
     return { mimeType: "text/plain", extension: "txt", isThumbnailable: false };
   }
 
-  throw new Error(
-    "Unsupported file signature. Allowed formats: PNG, JPEG, WebP, GIF, AVIF, HEIC, SVG, PDF, MP4, WebM, MOV, MP3, M4A, WAV, OGG, FLAC, plain text, or Markdown."
-  );
+  // Universal non-executable fallback: preserve original bytes verbatim with safe extension
+  const fallbackExt =
+    ext && !BLOCKED_EXECUTABLE_EXTENSIONS.has(ext) ? ext : "bin";
+  return {
+    mimeType: "application/octet-stream",
+    extension: fallbackExt,
+    isThumbnailable: false,
+  };
 }
 
 async function fileExists(absolutePath: string): Promise<boolean> {
@@ -457,12 +859,190 @@ async function writeFileAtomically(
   }
 }
 
+async function generatePreviewAndSpecs(params: {
+  absoluteOriginalPath: string;
+  inMemoryBuffer?: Buffer;
+  headBuffer: Buffer;
+  detected: DetectedFileType;
+  sha256: string;
+  prefix: string;
+  fileSizeBytes: number;
+}): Promise<{
+  width: number | null;
+  height: number | null;
+  thumbFilePath: string | null;
+  imageSpecs: ExtractedImageSpecs | null;
+}> {
+  const {
+    absoluteOriginalPath,
+    inMemoryBuffer,
+    headBuffer,
+    detected,
+    sha256,
+    prefix,
+    fileSizeBytes,
+  } = params;
+
+  let width: number | null = null;
+  let height: number | null = null;
+  let thumbFilePath: string | null = null;
+  let imageSpecs: ExtractedImageSpecs | null = null;
+
+  const isAnimatedAsset =
+    detected.mimeType === "image/gif" ||
+    (detected.mimeType === "image/webp" && isAnimatedWebpBuffer(headBuffer));
+
+  const shouldSkipRasterThumb =
+    isAnimatedAsset ||
+    (isDemoModeEnabled() && detected.mimeType === "image/svg+xml");
+
+  const candidateThumbRelative = path.posix.join(
+    "thumbs",
+    prefix,
+    `${sha256}.webp`
+  );
+  const absoluteThumbPath = resolveMediaPath(candidateThumbRelative);
+
+  if (
+    (detected.mimeType === "image/bmp" ||
+      detected.mimeType === "image/vnd.adobe.photoshop") &&
+    fileSizeBytes <= MAX_JS_DECODE_FILE_BYTES
+  ) {
+    try {
+      const fullBuf = inMemoryBuffer ?? (await fs.readFile(absoluteOriginalPath));
+      const decoded =
+        detected.mimeType === "image/bmp"
+          ? decodeBmpToRgba(fullBuf)
+          : decodePsdCompositeToRgba(fullBuf);
+      if (decoded) {
+        width = decoded.width;
+        height = decoded.height;
+        imageSpecs = {
+          width: decoded.width,
+          height: decoded.height,
+          megapixels: Number(((decoded.width * decoded.height) / 1_000_000).toFixed(2)),
+          format: detected.mimeType === "image/bmp" ? "BMP" : "PSD",
+          colorSpace: decoded.colorSpace ?? "srgb",
+          iccProfile: null,
+          bitDepth: decoded.bitDepth ?? 8,
+          channels: 4,
+          hasAlpha: true,
+          densityDpi: null,
+          cameraMake: null,
+          cameraModel: null,
+          lensModel: null,
+          exposureTime: null,
+          aperture: null,
+          iso: null,
+          focalLength: null,
+          capturedAt: null,
+          software: null,
+        };
+
+        if (!(await fileExists(absoluteThumbPath))) {
+          const thumbBuffer = await sharp(decoded.data, {
+            raw: {
+              width: decoded.width,
+              height: decoded.height,
+              channels: 4,
+            },
+            limitInputPixels: SHARP_MAX_INPUT_PIXELS,
+          })
+            .resize({
+              width: THUMB_MAX_EDGE_PX,
+              height: THUMB_MAX_EDGE_PX,
+              fit: "inside",
+              withoutEnlargement: true,
+            })
+            .webp({ quality: 84, effort: 3 })
+            .toBuffer();
+
+          await writeFileAtomically(absoluteThumbPath, thumbBuffer);
+        }
+        thumbFilePath = candidateThumbRelative;
+      }
+    } catch {
+      thumbFilePath = null;
+    }
+    return { width, height, thumbFilePath, imageSpecs };
+  }
+
+  if (detected.isThumbnailable && !shouldSkipRasterThumb) {
+    try {
+      const sharpInput = inMemoryBuffer ?? absoluteOriginalPath;
+      const image = sharp(sharpInput, {
+        animated: false,
+        failOn: "none",
+        limitInputPixels: SHARP_MAX_INPUT_PIXELS,
+      });
+      const metadata = await image.metadata();
+      imageSpecs = extractImageSpecsFromSharpMetadata(metadata);
+      width = imageSpecs.width;
+      height = imageSpecs.height;
+
+      if (!(await fileExists(absoluteThumbPath))) {
+        const thumbBuffer = await image
+          .clone()
+          .rotate()
+          .resize({
+            width: THUMB_MAX_EDGE_PX,
+            height: THUMB_MAX_EDGE_PX,
+            fit: "inside",
+            withoutEnlargement: true,
+          })
+          .webp({ quality: 84, effort: 3 })
+          .toBuffer();
+
+        await writeFileAtomically(absoluteThumbPath, thumbBuffer);
+      }
+
+      thumbFilePath = candidateThumbRelative;
+    } catch {
+      // If sharp cannot rasterize an edge-case image/HEIC/TIFF/JXL/SVG, preserve the original safely.
+      thumbFilePath = null;
+      if (detected.mimeType === "image/jxl") {
+        const jxlSpecs = parseJxlHeaderSpecs(headBuffer);
+        if (jxlSpecs) {
+          imageSpecs = jxlSpecs;
+          width = jxlSpecs.width;
+          height = jxlSpecs.height;
+        }
+      }
+    }
+  } else if (isAnimatedAsset) {
+    // Extract dimensions & specs for animated GIF/WebP without writing a static WebP thumbnail
+    // so grids and lightbox animate the original directly.
+    try {
+      const sharpInput = inMemoryBuffer ?? absoluteOriginalPath;
+      const metadata = await sharp(sharpInput, {
+        animated: false,
+        failOn: "none",
+        limitInputPixels: SHARP_MAX_INPUT_PIXELS,
+      }).metadata();
+      imageSpecs = extractImageSpecsFromSharpMetadata(metadata);
+      width = imageSpecs.width;
+      height = imageSpecs.height;
+    } catch {
+      width = null;
+      height = null;
+    }
+    thumbFilePath = null;
+  } else if (detected.mimeType === "image/svg+xml") {
+    width = 800;
+    height = 800;
+  }
+
+  return { width, height, thumbFilePath, imageSpecs };
+}
+
 /**
  * Stores a file buffer into the SHA-256 content-addressed media store:
- * - Validates magic bytes (and sanitizes SVG payloads before hashing/writing)
+ * - Blocks executable binaries & active web scripts (and sanitizes SVG payloads)
+ * - Preserves original bytes verbatim for all non-executable formats
  * - Writes original to `<MEDIA_ROOT>/sha256/<2-char>/<sha256>.<ext>` (deduplicated)
- * - Generates WebP thumbnail (max 600px longest edge) via sharp into
- *   `<MEDIA_ROOT>/thumbs/<2-char>/<sha256>.webp` for supported image types.
+ * - Generates high-DPI WebP preview (max 1200px longest edge) for static raster images,
+ *   TIFF, HEIC, BMP, and flattened PSD composites, while leaving animated GIFs & animated
+ *   WebPs un-frozen so grids animate directly.
  */
 export async function storeMediaBuffer(
   inputBuffer: Buffer,
@@ -494,60 +1074,16 @@ export async function storeMediaBuffer(
     await writeFileAtomically(absoluteOriginalPath, finalBuffer);
   }
 
-  let width: number | null = null;
-  let height: number | null = null;
-  let thumbFilePath: string | null = null;
-
-  const shouldSkipRasterThumb =
-    isDemoModeEnabled() && detected.mimeType === "image/svg+xml";
-
-  if (detected.isThumbnailable && !shouldSkipRasterThumb) {
-    try {
-      const image = sharp(finalBuffer, {
-        animated: false,
-        failOn: "none",
-      });
-      const metadata = await image.metadata();
-      const isQuarterTurn =
-        metadata.orientation === 5 ||
-        metadata.orientation === 6 ||
-        metadata.orientation === 7 ||
-        metadata.orientation === 8;
-      width = (isQuarterTurn ? metadata.height : metadata.width) ?? null;
-      height = (isQuarterTurn ? metadata.width : metadata.height) ?? null;
-
-      const candidateThumbRelative = path.posix.join(
-        "thumbs",
-        prefix,
-        `${sha256}.webp`
-      );
-      const absoluteThumbPath = resolveMediaPath(candidateThumbRelative);
-
-      if (!(await fileExists(absoluteThumbPath))) {
-        const thumbBuffer = await image
-          .clone()
-          .rotate()
-          .resize({
-            width: THUMB_MAX_EDGE_PX,
-            height: THUMB_MAX_EDGE_PX,
-            fit: "inside",
-            withoutEnlargement: true,
-          })
-          .webp({ quality: 80, effort: 3 })
-          .toBuffer();
-
-        await writeFileAtomically(absoluteThumbPath, thumbBuffer);
-      }
-
-      thumbFilePath = candidateThumbRelative;
-    } catch {
-      // If sharp cannot rasterize an edge-case image/HEIC/SVG, preserve the original safely.
-      thumbFilePath = null;
-    }
-  } else if (detected.mimeType === "image/svg+xml") {
-    width = 800;
-    height = 800;
-  }
+  const { width, height, thumbFilePath, imageSpecs } =
+    await generatePreviewAndSpecs({
+      absoluteOriginalPath,
+      inMemoryBuffer: finalBuffer,
+      headBuffer: finalBuffer.subarray(0, STREAM_SNIFF_BYTES),
+      detected,
+      sha256,
+      prefix,
+      fileSizeBytes: finalBuffer.byteLength,
+    });
 
   return {
     sha256,
@@ -559,7 +1095,150 @@ export async function storeMediaBuffer(
     width,
     height,
     deduplicated: alreadyExists,
+    imageSpecs,
   };
+}
+
+/**
+ * Constant-memory streaming ingestion for large local uploads (up to 500 MB by default).
+ * Pipes Web `ReadableStream` chunks directly to disk while computing SHA-256 incrementally,
+ * validating the initial header chunk against executable/HTML bans, and atomically committing
+ * to the content-addressed store.
+ */
+export async function storeMediaStream(
+  readable: ReadableStream<Uint8Array>,
+  options?: { originalFilename?: string; maxBytes?: number }
+): Promise<StoredMediaResult> {
+  const maxBytes = options?.maxBytes ?? MAX_UPLOAD_BYTES;
+  const tmpDir = resolveMediaPath(".tmp");
+  await fs.mkdir(tmpDir, { recursive: true });
+  const tempPath = path.join(
+    tmpDir,
+    `stream-${process.pid}-${randomBytes(8).toString("hex")}.part`
+  );
+
+  const hash = createHash("sha256");
+  const headChunks: Buffer[] = [];
+  let headBytes = 0;
+  let totalBytes = 0;
+
+  const writeStream = createWriteStream(tempPath, { flags: "wx" });
+  const writeStreamDone = new Promise<void>((resolve, reject) => {
+    writeStream.once("finish", resolve);
+    writeStream.once("error", reject);
+  });
+
+  const reader = readable.getReader();
+  let detected: DetectedFileType | null = null;
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        throw new UploadTooLargeError(maxBytes);
+      }
+
+      const chunkBuf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+
+      if (headBytes < STREAM_SNIFF_BYTES) {
+        const remaining = STREAM_SNIFF_BYTES - headBytes;
+        const slice =
+          chunkBuf.byteLength > remaining
+            ? chunkBuf.subarray(0, remaining)
+            : chunkBuf;
+        headChunks.push(Buffer.from(slice));
+        headBytes += slice.byteLength;
+
+        if (!detected && headBytes >= 512) {
+          // Early executable / HTML rejection before streaming hundreds of MB to disk
+          detectAllowedFileType(
+            Buffer.concat(headChunks, headBytes),
+            options?.originalFilename
+          );
+        }
+      }
+
+      hash.update(chunkBuf);
+      if (!writeStream.write(chunkBuf)) {
+        await new Promise<void>((resolve, reject) => {
+          writeStream.once("drain", resolve);
+          writeStream.once("error", reject);
+        });
+      }
+    }
+
+    writeStream.end();
+    await writeStreamDone;
+
+    if (totalBytes === 0) {
+      throw new Error("Cannot store an empty file.");
+    }
+
+    const headBuffer = Buffer.concat(headChunks, headBytes);
+    detected = detectAllowedFileType(headBuffer, options?.originalFilename);
+
+    // SVG files are sanitized before final SHA-256 hashing
+    if (detected.mimeType === "image/svg+xml") {
+      const rawSvgBuf = await fs.readFile(tempPath);
+      await fs.unlink(tempPath).catch(() => undefined);
+      return storeMediaBuffer(rawSvgBuf, {
+        originalFilename: options?.originalFilename,
+      });
+    }
+
+    const sha256 = hash.digest("hex");
+    const prefix = sha256.slice(0, 2);
+    const localFilePath = path.posix.join(
+      "sha256",
+      prefix,
+      `${sha256}.${detected.extension}`
+    );
+    const absoluteOriginalPath = resolveMediaPath(localFilePath);
+
+    const alreadyExists = await fileExists(absoluteOriginalPath);
+    if (alreadyExists) {
+      await fs.unlink(tempPath).catch(() => undefined);
+    } else {
+      await fs.mkdir(path.dirname(absoluteOriginalPath), { recursive: true });
+      await fs.rename(tempPath, absoluteOriginalPath);
+    }
+
+    const { width, height, thumbFilePath, imageSpecs } =
+      await generatePreviewAndSpecs({
+        absoluteOriginalPath,
+        headBuffer,
+        detected,
+        sha256,
+        prefix,
+        fileSizeBytes: totalBytes,
+      });
+
+    return {
+      sha256,
+      localFilePath,
+      thumbFilePath,
+      mimeType: detected.mimeType,
+      extension: detected.extension,
+      fileSizeBytes: totalBytes,
+      width,
+      height,
+      deduplicated: alreadyExists,
+      imageSpecs,
+    };
+  } catch (err) {
+    try {
+      await reader.cancel();
+    } catch {
+      // ignore reader cancel error
+    }
+    writeStream.destroy();
+    await fs.unlink(tempPath).catch(() => undefined);
+    throw err;
+  }
 }
 
 /**

@@ -1,10 +1,15 @@
 "use client";
 
 import React, { useRef } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { AnimatePresence, motion } from "motion/react";
 import { X } from "lucide-react";
 import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
+import {
+  useDismissFloatingLayersOnOpen,
+  useIsClient,
+} from "@/hooks/use-floating-layer";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import { backdropVariants, glassModalVariants } from "@/lib/motion";
 
@@ -20,6 +25,9 @@ export function GuestAuthPromptModal({
   onClose,
 }: GuestAuthPromptModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const isClient = useIsClient();
+
+  useDismissFloatingLayersOnOpen(open);
 
   useModalAccessibility({
     containerRef: dialogRef,
@@ -27,7 +35,9 @@ export function GuestAuthPromptModal({
     onClose,
   });
 
-  return (
+  if (!isClient) return null;
+
+  return createPortal(
     <AnimatePresence>
       {open && (
         <motion.div
@@ -105,6 +115,7 @@ export function GuestAuthPromptModal({
           </LiquidGlassSurface>
         </motion.div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 }

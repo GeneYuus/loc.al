@@ -16,9 +16,15 @@ export interface UseClampedPopoverPositionOptions {
   triggerRef?: RefObject<HTMLElement | null>;
   popoverRef: RefObject<HTMLElement | null>;
   estimatedSize: PopoverSizeLike;
-  align?: "start" | "end";
+  align?: "start" | "center" | "end";
+  preferPlacement?: "bottom" | "top";
   gap?: number;
   padding?: number;
+  matchTriggerWidth?: boolean;
+}
+
+export interface ClampedPopoverMeasurement extends ClampedPopoverPosition {
+  triggerWidth: number;
 }
 
 export function useClampedPopoverPosition({
@@ -28,10 +34,12 @@ export function useClampedPopoverPosition({
   popoverRef,
   estimatedSize,
   align = "start",
+  preferPlacement = "bottom",
   gap = 6,
   padding = 12,
-}: UseClampedPopoverPositionOptions): ClampedPopoverPosition | null {
-  const [position, setPosition] = useState<ClampedPopoverPosition | null>(null);
+  matchTriggerWidth = false,
+}: UseClampedPopoverPositionOptions): ClampedPopoverMeasurement | null {
+  const [position, setPosition] = useState<ClampedPopoverMeasurement | null>(null);
   const estWidth = estimatedSize.width;
   const estHeight = estimatedSize.height;
 
@@ -46,23 +54,32 @@ export function useClampedPopoverPosition({
 
       const triggerRect = triggerEl.getBoundingClientRect();
       const popRect = popoverRef.current?.getBoundingClientRect();
-      const width = popRect && popRect.width > 0 ? popRect.width : estWidth;
+      const width = matchTriggerWidth
+        ? Math.max(triggerRect.width, estWidth)
+        : popRect && popRect.width > 0
+          ? popRect.width
+          : estWidth;
       const height = popRect && popRect.height > 0 ? popRect.height : estHeight;
 
-      const next = computeClampedPopoverPosition(
+      const nextBase = computeClampedPopoverPosition(
         triggerRect,
         { width, height },
         { width: window.innerWidth, height: window.innerHeight },
         padding,
-        { align, gap }
+        { align, gap, preferPlacement }
       );
+      const next: ClampedPopoverMeasurement = {
+        ...nextBase,
+        triggerWidth: Math.round(triggerRect.width),
+      };
 
       setPosition((prev) =>
         prev &&
         prev.top === next.top &&
         prev.left === next.left &&
         prev.placement === next.placement &&
-        prev.maxWidth === next.maxWidth
+        prev.maxWidth === next.maxWidth &&
+        prev.triggerWidth === next.triggerWidth
           ? prev
           : next
       );
@@ -86,7 +103,19 @@ export function useClampedPopoverPosition({
       window.removeEventListener("scroll", updatePosition, true);
       resizeObserver?.disconnect();
     };
-  }, [open, enabled, triggerRef, popoverRef, estWidth, estHeight, align, gap, padding]);
+  }, [
+    open,
+    enabled,
+    triggerRef,
+    popoverRef,
+    estWidth,
+    estHeight,
+    align,
+    preferPlacement,
+    gap,
+    padding,
+    matchTriggerWidth,
+  ]);
 
   return open && enabled ? position : null;
 }

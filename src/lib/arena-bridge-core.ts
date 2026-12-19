@@ -71,12 +71,15 @@ import type {
   RemoteArenaChannelRef,
 } from "@/lib/types";
 
+import { BLOCK_REPAIR_VERSION } from "@/lib/block-repair";
+import { isSafeHttpUrl } from "@/lib/media-url";
+
 if (typeof window !== "undefined") {
   throw new Error("arena-bridge-core must never be imported in client code.");
 }
 
 const MAX_RETRY_ATTEMPTS = 3;
-const MAX_IMAGE_MIRROR_BYTES = 25 * 1024 * 1024;
+const MAX_IMAGE_MIRROR_BYTES = 50 * 1024 * 1024;
 const MAX_ATTACHMENT_MIRROR_BYTES = 50 * 1024 * 1024;
 
 export { getRedisUrl, InMemoryTokenBucket };
@@ -246,16 +249,35 @@ function readArenaEmbedPayload(
   };
 }
 
+function isGifMediaHint(
+  contentType: string | null | undefined,
+  ...candidates: Array<string | null | undefined>
+): boolean {
+  if (contentType && contentType.toLowerCase().includes("image/gif")) {
+    return true;
+  }
+  return candidates.some(
+    (value) => typeof value === "string" && /\.gif(?:$|\?|#)/i.test(value.trim())
+  );
+}
+
 function readArenaImageUrls(block: ArenaBlock): {
   preview: string | null;
   thumb: string | null;
+  original: string | null;
   alt: string | null;
+  contentType: string | null;
+  filename: string | null;
+  isAnimatedGif: boolean;
+  orderedCandidates: string[];
 } {
   const img = (
     block as unknown as {
       image?: {
         src?: string | null;
         alt_text?: string | null;
+        content_type?: string | null;
+        filename?: string | null;
         large?: { src?: string | null } | null;
         medium?: { src?: string | null } | null;
         small?: { src?: string | null } | null;
@@ -263,14 +285,44 @@ function readArenaImageUrls(block: ArenaBlock): {
       } | null;
     }
   ).image;
-  const preview =
-    img?.large?.src ?? img?.medium?.src ?? img?.src ?? img?.small?.src ?? null;
-  const thumb =
-    img?.square?.src ?? img?.medium?.src ?? img?.small?.src ?? preview ?? null;
+  const contentType =
+    typeof img?.content_type === "string" && img.content_type.trim()
+      ? img.content_type.trim()
+      : null;
+  const filename =
+    typeof img?.filename === "string" && img.filename.trim()
+      ? img.filename.trim()
+      : null;
+  const isAnimatedGif = isGifMediaHint(contentType, filename, img?.src);
+
+  // Are.na v3 resized variants (large/medium/square) are static crops; preserve
+  // `image.src` first for animated GIFs so animation plays directly in grids & lightbox.
+  const orderedRaw = isAnimatedGif
+    ? [img?.src, img?.large?.src, img?.medium?.src, img?.small?.src, img?.square?.src]
+    : [img?.src, img?.large?.src, img?.medium?.src, img?.small?.src];
+  const orderedCandidates = Array.from(
+    new Set(
+      orderedRaw.filter(
+        (u): u is string => typeof u === "string" && isSafeHttpUrl(u.trim())
+      ).map((u) => u.trim())
+    )
+  );
+
+  const preview = isAnimatedGif
+    ? (img?.src ?? img?.large?.src ?? img?.medium?.src ?? img?.small?.src ?? null)
+    : (img?.large?.src ?? img?.medium?.src ?? img?.src ?? img?.small?.src ?? null);
+  const thumb = isAnimatedGif
+    ? (img?.src ?? preview ?? null)
+    : (img?.square?.src ?? img?.medium?.src ?? img?.small?.src ?? preview ?? null);
   return {
     preview,
     thumb,
+    original: img?.src ?? preview,
     alt: img?.alt_text ?? null,
+    contentType,
+    filename,
+    isAnimatedGif,
+    orderedCandidates,
   };
 }
 
@@ -281,7 +333,10 @@ export function normalizeRemoteBlock(
   const rawTypeLower = String(block.type ?? "").toLowerCase();
   const embed = readArenaEmbedPayload(block);
   const img = readArenaImageUrls(block);
-  const title = block.title ?? block.source?.title ?? null;
+  const title =
+    block.title ??
+    block.source?.title ??
+    (block.type === "Attachment" ? block.attachment?.filename ?? null : null);
   const rawDescriptionMd = readArenaTextField(block.description);
   const rawSourceUrl =
     block.source?.url ?? embed?.source_url ?? embed?.url ?? null;
@@ -289,6 +344,7 @@ export function normalizeRemoteBlock(
   let rawContentMd: string | null = null;
   let previewImageUrl: string | null = img.preview;
   let thumbnailUrl: string | null = img.thumb;
+  let attachmentUrl: string | null = null;
   let attachmentFilename: string | null = null;
   let attachmentContentType: string | null = null;
   let attachmentFileSize: number | null = null;
@@ -312,6 +368,10 @@ export function normalizeRemoteBlock(
   }
 
   if (block.type === "Attachment") {
+    attachmentUrl =
+      block.attachment?.url && isSafeHttpUrl(block.attachment.url)
+        ? block.attachment.url
+        : null;
     attachmentFilename = block.attachment?.filename ?? null;
     attachmentContentType = block.attachment?.content_type ?? null;
     attachmentFileSize = block.attachment?.file_size ?? null;
@@ -322,14 +382,21 @@ export function normalizeRemoteBlock(
     thumbnailUrl = thumbnailUrl ?? embed?.thumbnail_url ?? previewImageUrl;
   }
 
+  const effectiveMime =
+    attachmentContentType ?? (block.type === "Image" ? img.contentType : null);
+  const effectiveFileHint =
+    block.type === "Attachment"
+      ? (attachmentUrl ?? previewImageUrl)
+      : (img.original ?? previewImageUrl);
+
   const classified = inferCanonicalBlockClassification({
     type: mappedType,
     rawArenaType: String(block.type ?? ""),
     title,
     sourceUrl: rawSourceUrl,
     embedHtml: rawEmbedHtml,
-    mimeType: attachmentContentType,
-    localFilePath: previewImageUrl,
+    mimeType: effectiveMime,
+    localFilePath: effectiveFileHint,
     thumbFilePath: thumbnailUrl,
     contentMd: rawContentMd,
     descriptionMd: rawDescriptionMd,
@@ -349,6 +416,8 @@ export function normalizeRemoteBlock(
     sourceUrl: classified.sourceUrl,
     previewImageUrl,
     thumbnailUrl,
+    imageContentType: img.contentType,
+    attachmentUrl,
     attachmentFilename,
     attachmentContentType,
     attachmentFileSize,
@@ -1523,13 +1592,7 @@ export async function mirrorAndUpsertArenaBlock(
 
   if (remoteBlock.type === "Image") {
     altText = remoteBlock.image?.alt_text ?? altText;
-    const candidateUrl =
-      remoteBlock.image?.src ||
-      remoteBlock.image?.large?.src ||
-      remoteBlock.image?.medium?.src ||
-      remoteBlock.image?.small?.src;
-
-    if (candidateUrl) {
+    for (const candidateUrl of remoteImg.orderedCandidates) {
       try {
         const stored = await mirrorRemoteAsset(candidateUrl, {
           originalFilename: remoteBlock.image?.filename ?? undefined,
@@ -1542,27 +1605,18 @@ export async function mirrorAndUpsertArenaBlock(
         fileSizeBytes = stored.fileSizeBytes;
         width = stored.width ?? remoteBlock.image?.width ?? null;
         height = stored.height ?? remoteBlock.image?.height ?? null;
+        break;
       } catch {
-        const fallbackUrl =
-          remoteBlock.image?.large?.src || remoteBlock.image?.medium?.src;
-        if (fallbackUrl && fallbackUrl !== candidateUrl) {
-          try {
-            const stored = await mirrorRemoteAsset(fallbackUrl, {
-              originalFilename: remoteBlock.image?.filename ?? undefined,
-              maxBytes: MAX_IMAGE_MIRROR_BYTES,
-              accept: "image/*,*/*;q=0.8",
-            });
-            localFilePath = stored.localFilePath;
-            thumbFilePath = stored.thumbFilePath;
-            mimeType = stored.mimeType;
-            fileSizeBytes = stored.fileSizeBytes;
-            width = stored.width ?? remoteBlock.image?.width ?? null;
-            height = stored.height ?? remoteBlock.image?.height ?? null;
-          } catch {
-            // Preserve metadata even if upstream CDN temporarily errors
-          }
-        }
+        // Try next image resolution candidate
       }
+    }
+    if (!localFilePath && remoteImg.orderedCandidates[0]) {
+      // Preserve safe remote CDN URL fallback so the block never degrades to plaintext
+      localFilePath = remoteImg.orderedCandidates[0];
+      thumbFilePath = remoteImg.isAnimatedGif ? null : (remoteImg.thumb ?? null);
+      mimeType = remoteImg.contentType ?? mimeType;
+      width = remoteBlock.image?.width ?? width;
+      height = remoteBlock.image?.height ?? height;
     }
   } else if (remoteBlock.type === "Attachment") {
     altText = remoteBlock.image?.alt_text ?? altText;
@@ -1580,32 +1634,42 @@ export async function mirrorAndUpsertArenaBlock(
         width = stored.width;
         height = stored.height;
       } catch {
+        // Preserve safe remote attachment URL + metadata without overwriting with a thumbnail JPEG
+        if (isSafeHttpUrl(attachmentUrl)) {
+          localFilePath = attachmentUrl;
+        }
         mimeType = remoteBlock.attachment?.content_type ?? null;
         fileSizeBytes = remoteBlock.attachment?.file_size ?? null;
       }
     }
 
     if (!thumbFilePath) {
-      const previewUrl =
-        remoteBlock.image?.large?.src ||
-        remoteBlock.image?.medium?.src ||
-        remoteBlock.image?.small?.src ||
-        remoteBlock.image?.src;
-      if (previewUrl) {
+      const previewCandidates = Array.from(
+        new Set(
+          [
+            remoteBlock.image?.large?.src,
+            remoteBlock.image?.medium?.src,
+            remoteBlock.image?.small?.src,
+            remoteBlock.image?.src,
+          ].filter((u): u is string => typeof u === "string" && isSafeHttpUrl(u))
+        )
+      );
+      for (const previewUrl of previewCandidates) {
         try {
           const previewStored = await mirrorRemoteAsset(previewUrl, {
             maxBytes: MAX_IMAGE_MIRROR_BYTES,
             accept: "image/*,*/*;q=0.8",
           });
           thumbFilePath = previewStored.thumbFilePath ?? previewStored.localFilePath;
-          if (!localFilePath) {
-            localFilePath = previewStored.localFilePath;
-          }
           width = width ?? previewStored.width;
           height = height ?? previewStored.height;
+          break;
         } catch {
-          // Non-fatal preview mirror failure
+          // Try next preview candidate
         }
+      }
+      if (!thumbFilePath && previewCandidates[0]) {
+        thumbFilePath = previewCandidates[0];
       }
     }
   } else if (
@@ -1613,9 +1677,14 @@ export async function mirrorAndUpsertArenaBlock(
     rawTypeLower === "embed" ||
     rawTypeLower === "media"
   ) {
-    const previewUrl =
-      remoteImg.preview || embedPayload?.thumbnail_url || null;
-    if (previewUrl) {
+    const previewCandidates = Array.from(
+      new Set(
+        [...remoteImg.orderedCandidates, embedPayload?.thumbnail_url].filter(
+          (u): u is string => typeof u === "string" && isSafeHttpUrl(u)
+        )
+      )
+    );
+    for (const previewUrl of previewCandidates) {
       try {
         const stored = await mirrorRemoteAsset(previewUrl, {
           maxBytes: MAX_IMAGE_MIRROR_BYTES,
@@ -1627,9 +1696,13 @@ export async function mirrorAndUpsertArenaBlock(
         fileSizeBytes = stored.fileSizeBytes;
         width = stored.width;
         height = stored.height;
+        break;
       } catch {
-        // Non-fatal link/embed thumbnail mirror failure
+        // Try next preview candidate
       }
+    }
+    if (!localFilePath && !thumbFilePath && previewCandidates[0]) {
+      thumbFilePath = previewCandidates[0];
     }
   }
 
@@ -1665,6 +1738,10 @@ export async function mirrorAndUpsertArenaBlock(
       const scraped = await scrapeUrl(sourceUrl);
       if (scraped.blockType === "Media" || scraped.embedHtml) {
         finalType = "Media";
+      } else if (scraped.blockType === "Image" && !embedHtml) {
+        finalType = "Image";
+      } else if (scraped.blockType === "Attachment" && !embedHtml) {
+        finalType = "Attachment";
       }
       title = title || scraped.title;
       descriptionMd = descriptionMd || scraped.description;
@@ -1682,6 +1759,33 @@ export async function mirrorAndUpsertArenaBlock(
   }
 
   const arenaSourceUrl = buildArenaBlockUrl(remoteBlock.id);
+  const snapshotImage =
+    remoteBlock.type !== "Text" && "image" in remoteBlock && remoteBlock.image
+      ? {
+          src: remoteBlock.image.src ?? null,
+          content_type:
+            (remoteBlock.image as { content_type?: string | null }).content_type ??
+            null,
+          filename: remoteBlock.image.filename ?? null,
+          width: remoteBlock.image.width ?? null,
+          height: remoteBlock.image.height ?? null,
+          large: remoteBlock.image.large?.src
+            ? { src: remoteBlock.image.large.src }
+            : null,
+          medium: remoteBlock.image.medium?.src
+            ? { src: remoteBlock.image.medium.src }
+            : null,
+        }
+      : null;
+  const snapshotAttachment =
+    remoteBlock.type === "Attachment" && remoteBlock.attachment
+      ? {
+          url: remoteBlock.attachment.url ?? null,
+          filename: remoteBlock.attachment.filename ?? null,
+          content_type: remoteBlock.attachment.content_type ?? null,
+          file_size: remoteBlock.attachment.file_size ?? null,
+        }
+      : null;
   const snapshot: Record<string, unknown> = {
     id: remoteBlock.id,
     type: remoteBlock.type,
@@ -1697,9 +1801,11 @@ export async function mirrorAndUpsertArenaBlock(
         }
       : null,
     source: remoteBlock.source ?? null,
+    image: snapshotImage,
+    attachment: snapshotAttachment,
     embed: embedPayload,
     remoteConnections,
-    blockRepairVersion: 1,
+    blockRepairVersion: BLOCK_REPAIR_VERSION,
     ...(webEnrichAttemptedAt ? { webEnrichAttemptedAt } : {}),
     mirroredAt: new Date().toISOString(),
   };

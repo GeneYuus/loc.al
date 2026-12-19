@@ -30,8 +30,9 @@ import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { MarkdownProse } from "@/components/MarkdownProse";
 import { formatRelativeTime } from "@/components/settings/settings-types";
 import { seedBlockPreviews } from "@/lib/block-cache";
+import { resolveBlockPresentation } from "@/lib/block-media";
 import { subscribeBlockCreatedEvent } from "@/lib/create-flow";
-import { isSafeHttpUrl, toMediaUrl } from "@/lib/media-url";
+import { isSafeHttpUrl } from "@/lib/media-url";
 import {
   buildCanonicalBlockId,
   buildLightboxHashUrl,
@@ -203,17 +204,17 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const connectTriggerRef = useRef<HTMLButtonElement | null>(null);
 
-  const previewImageUrl = toMediaUrl(block.thumbFilePath || block.localFilePath);
+  const presentation = resolveBlockPresentation(block);
+  const effectiveType = presentation.effectiveType;
+  const previewImageUrl = presentation.previewImageUrl;
   const imgFailed = Boolean(previewImageUrl && failedUrl === previewImageUrl);
-  const safeSourceUrl = isSafeHttpUrl(block.sourceUrl) ? block.sourceUrl : null;
-  const host = getHostname(safeSourceUrl);
-  const displayTitle =
-    block.title ||
-    (block.type === "Channel" && block.linkedChannel?.title) ||
-    host ||
-    `Untitled ${block.type}`;
+  const hasThumb = Boolean(previewImageUrl && !imgFailed);
+  const safeSourceUrl = presentation.safeSourceUrl;
+  const host = presentation.hostname;
+  const displayTitle = presentation.displayTitle;
+  const attachmentChip = presentation.attachmentChip;
   const authorLabel =
-    block.type === "Channel" && block.linkedChannel
+    effectiveType === "Channel" && block.linkedChannel
       ? `@${block.linkedChannel.ownerUsername}`
       : block.authorFullName || block.authorUsername || "loc.al";
   const relativeAddedLabel = formatRelativeTime(block.createdAt);
@@ -221,10 +222,17 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
     block.width && block.height ? block.width : undefined;
   const intrinsicHeight =
     block.width && block.height ? block.height : undefined;
+  const useBorderedFrame =
+    effectiveType === "Channel" ||
+    effectiveType === "Text" ||
+    ((effectiveType === "Attachment" ||
+      effectiveType === "Link" ||
+      effectiveType === "Media") &&
+      !hasThumb);
 
   const handleActivate = () => {
     if (connectOpen) return;
-    if (block.type === "Channel" && block.linkedChannel) {
+    if (effectiveType === "Channel" && block.linkedChannel) {
       onNavigateChannel(
         `/${encodeURIComponent(block.linkedChannel.ownerUsername)}/${encodeURIComponent(block.linkedChannel.slug)}`
       );
@@ -253,20 +261,15 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
         }}
         className={cn(
           "arena-block-cell relative w-full cursor-pointer overflow-hidden text-left focus-visible:outline-2 focus-visible:outline-arena-focus",
-          block.type === "Channel" ||
-            block.type === "Text" ||
-            ((block.type === "Attachment" || block.type === "Link") &&
-              !(previewImageUrl && !imgFailed))
-            ? "arena-block-frame"
-            : "arena-block-stage",
-          block.type === "Channel" &&
+          useBorderedFrame ? "arena-block-frame" : "arena-block-stage",
+          effectiveType === "Channel" &&
             block.linkedChannel &&
             VISIBILITY_SURFACE[block.linkedChannel.visibility]
         )}
       >
-        {block.type === "Image" && (
+        {effectiveType === "Image" && (
           <div className="flex h-full w-full items-center justify-center bg-transparent">
-            {previewImageUrl && !imgFailed ? (
+            {hasThumb && previewImageUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={previewImageUrl}
@@ -289,7 +292,7 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
           </div>
         )}
 
-        {block.type === "Text" && (
+        {effectiveType === "Text" && (
           <div className="relative flex h-full w-full flex-col justify-between overflow-hidden bg-arena-bg p-5">
             <div className="overflow-hidden">
               <MarkdownProse
@@ -305,8 +308,8 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
           </div>
         )}
 
-        {block.type === "Link" &&
-          (previewImageUrl && !imgFailed ? (
+        {effectiveType === "Link" &&
+          (hasThumb && previewImageUrl ? (
             <div className="relative flex h-full w-full items-center justify-center bg-transparent">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
@@ -330,18 +333,28 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
             </div>
           ) : (
             <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-5">
-              <Globe className="h-4 w-4 text-arena-fg-muted" aria-hidden="true" />
-              <p className="line-clamp-6 text-xs leading-relaxed text-arena-fg-secondary">
-                {block.descriptionMd || block.contentMd || safeSourceUrl}
-              </p>
+              <div className="flex items-center justify-between gap-2 text-arena-fg-muted">
+                <Globe className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <ExternalLink className="h-3 w-3 shrink-0 opacity-60" aria-hidden="true" />
+              </div>
+              <div className="space-y-1.5 overflow-hidden">
+                {displayTitle && displayTitle !== host && (
+                  <p className="line-clamp-2 text-xs font-medium text-arena-fg">
+                    {displayTitle}
+                  </p>
+                )}
+                <p className="line-clamp-4 text-xs leading-relaxed text-arena-fg-secondary">
+                  {presentation.webSnippet || safeSourceUrl}
+                </p>
+              </div>
               <span className="arena-mono-axis truncate text-[11px] text-arena-fg-muted">
                 {host || "Link"}
               </span>
             </div>
           ))}
 
-        {block.type === "Attachment" &&
-          (previewImageUrl && !imgFailed ? (
+        {effectiveType === "Attachment" &&
+          (hasThumb && previewImageUrl ? (
             <div className="relative flex h-full w-full items-center justify-center bg-transparent">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
@@ -360,10 +373,7 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
                 aria-hidden="true"
                 className="arena-mono-axis pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center rounded-[2px] bg-black/75 px-1.5 text-[10px] font-medium tracking-wide text-white uppercase"
               >
-                {(block.mimeType?.toLowerCase().includes("pdf")
-                  ? "PDF"
-                  : block.mimeType?.split("/").pop()?.replace(/^vnd\./i, "").slice(0, 6)?.toUpperCase()) ||
-                  "FILE"}
+                {attachmentChip}
               </span>
             </div>
           ) : (
@@ -371,7 +381,7 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
               <div className="flex items-center justify-between text-xs text-arena-fg-muted">
                 <FileText className="h-4 w-4" aria-hidden="true" />
                 <span className="arena-mono-axis uppercase">
-                  {block.mimeType?.split("/").pop()?.slice(0, 8) || "FILE"}
+                  {attachmentChip}
                 </span>
               </div>
               <div className="space-y-1">
@@ -390,9 +400,9 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
             </div>
           ))}
 
-        {block.type === "Media" && (
+        {effectiveType === "Media" && (
           <div className="relative flex h-full w-full items-center justify-center bg-transparent">
-            {previewImageUrl && !imgFailed ? (
+            {hasThumb && previewImageUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={previewImageUrl}
@@ -407,8 +417,21 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
                 className="max-h-full max-w-full object-contain"
               />
             ) : (
-              <div className="p-5 text-center text-xs text-arena-fg-muted">
-                {displayTitle}
+              <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-5">
+                <Play className="h-4 w-4 text-arena-fg-muted" aria-hidden="true" />
+                <div className="space-y-1 overflow-hidden">
+                  <p className="line-clamp-3 text-xs font-medium text-arena-fg">
+                    {displayTitle}
+                  </p>
+                  {presentation.webSnippet && (
+                    <p className="line-clamp-2 text-[11px] leading-relaxed text-arena-fg-secondary">
+                      {presentation.webSnippet}
+                    </p>
+                  )}
+                </div>
+                <span className="arena-mono-axis truncate text-[11px] text-arena-fg-muted">
+                  {host || "Media"}
+                </span>
               </div>
             )}
             <span
@@ -420,7 +443,7 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
           </div>
         )}
 
-        {block.type === "Channel" && (
+        {effectiveType === "Channel" && (
           <div className="flex h-full w-full flex-col items-center justify-center p-6 text-center">
             <p className="arena-wrap-anywhere line-clamp-3 text-lg font-medium leading-snug">
               {block.linkedChannel?.title || displayTitle}
@@ -456,12 +479,12 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
 
       <ConnectPopover
         blockId={
-          block.type === "Channel" && block.linkedChannel
+          effectiveType === "Channel" && block.linkedChannel
             ? undefined
             : block.id
         }
         linkedChannelId={
-          block.type === "Channel" && block.linkedChannel
+          effectiveType === "Channel" && block.linkedChannel
             ? block.linkedChannel.id
             : undefined
         }
@@ -482,7 +505,7 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
           {displayTitle}
         </button>
         <p className="mt-0.5 truncate text-[11px] text-arena-fg-muted">
-          {authorLabel} · {block.type}
+          {authorLabel} · {effectiveType}
         </p>
       </div>
     </article>
@@ -520,17 +543,48 @@ const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const connectTriggerRef = useRef<HTMLButtonElement | null>(null);
 
-  const previewUrl =
-    (isSafeHttpUrl(block.thumbnailUrl) ? block.thumbnailUrl : null) ??
-    (isSafeHttpUrl(block.previewImageUrl) ? block.previewImageUrl : null);
+  const resolvedMime =
+    block.attachmentContentType || block.imageContentType || null;
+  const isGif = Boolean(
+    resolvedMime?.toLowerCase().includes("image/gif") ||
+      /\.gif(?:$|\?|#)/i.test(block.previewImageUrl ?? "")
+  );
+  const presentation = resolveBlockPresentation({
+    type: block.type,
+    title: block.title || block.attachmentFilename,
+    descriptionMd: block.descriptionMd,
+    contentMd: block.contentMd,
+    sourceUrl: block.sourceUrl,
+    embedHtml: block.embedHtml,
+    localFilePath:
+      block.type === "Attachment"
+        ? block.attachmentUrl || block.previewImageUrl || block.thumbnailUrl
+        : block.previewImageUrl || block.thumbnailUrl,
+    thumbFilePath: isGif
+      ? null
+      : block.thumbnailUrl || block.previewImageUrl,
+    mimeType: resolvedMime,
+    linkedChannelId: null,
+    linkedChannel: null,
+  });
+  const effectiveType = presentation.effectiveType;
+  const previewUrl = presentation.previewImageUrl;
   const imgFailed = Boolean(previewUrl && failedUrl === previewUrl);
-  const safeSourceUrl = isSafeHttpUrl(block.sourceUrl) ? block.sourceUrl : null;
-  const host = getHostname(safeSourceUrl);
-  const displayTitle = block.title || host || `Untitled ${block.type}`;
+  const hasThumb = Boolean(previewUrl && !imgFailed);
+  const safeSourceUrl = presentation.safeSourceUrl;
+  const host = presentation.hostname;
+  const displayTitle = presentation.displayTitle;
+  const attachmentChip = presentation.attachmentChip;
   const authorLabel = block.authorName || block.authorSlug || fallbackAuthor;
   const relativeAddedLabel = block.updatedAt
     ? formatRelativeTime(block.updatedAt)
     : null;
+  const useBorderedFrame =
+    effectiveType === "Text" ||
+    ((effectiveType === "Attachment" ||
+      effectiveType === "Link" ||
+      effectiveType === "Media") &&
+      !hasThumb);
 
   return (
     <article
@@ -555,16 +609,12 @@ const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
         }}
         className={cn(
           "arena-block-cell relative w-full cursor-pointer overflow-hidden text-left focus-visible:outline-2 focus-visible:outline-arena-focus",
-          block.type === "Text" ||
-            ((block.type === "Attachment" || block.type === "Link") &&
-              !(previewUrl && !imgFailed))
-            ? "arena-block-frame"
-            : "arena-block-stage"
+          useBorderedFrame ? "arena-block-frame" : "arena-block-stage"
         )}
       >
-        {block.type === "Image" && (
+        {effectiveType === "Image" && (
           <div className="flex h-full w-full items-center justify-center bg-transparent">
-            {previewUrl && !imgFailed ? (
+            {hasThumb && previewUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={previewUrl}
@@ -585,7 +635,7 @@ const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
           </div>
         )}
 
-        {block.type === "Text" && (
+        {effectiveType === "Text" && (
           <div className="relative flex h-full w-full flex-col justify-between overflow-hidden bg-arena-bg p-5">
             <div className="overflow-hidden">
               <MarkdownProse
@@ -601,8 +651,8 @@ const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
           </div>
         )}
 
-        {block.type === "Link" &&
-          (previewUrl && !imgFailed ? (
+        {effectiveType === "Link" &&
+          (hasThumb && previewUrl ? (
             <div className="relative flex h-full w-full items-center justify-center bg-transparent">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
@@ -624,18 +674,28 @@ const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
             </div>
           ) : (
             <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-5">
-              <Globe className="h-4 w-4 text-arena-fg-muted" aria-hidden="true" />
-              <p className="line-clamp-6 text-xs leading-relaxed text-arena-fg-secondary">
-                {block.descriptionMd || block.contentMd || safeSourceUrl}
-              </p>
+              <div className="flex items-center justify-between gap-2 text-arena-fg-muted">
+                <Globe className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <ExternalLink className="h-3 w-3 shrink-0 opacity-60" aria-hidden="true" />
+              </div>
+              <div className="space-y-1.5 overflow-hidden">
+                {displayTitle && displayTitle !== host && (
+                  <p className="line-clamp-2 text-xs font-medium text-arena-fg">
+                    {displayTitle}
+                  </p>
+                )}
+                <p className="line-clamp-4 text-xs leading-relaxed text-arena-fg-secondary">
+                  {presentation.webSnippet || safeSourceUrl}
+                </p>
+              </div>
               <span className="arena-mono-axis truncate text-[11px] text-arena-fg-muted">
                 {host || "Link"}
               </span>
             </div>
           ))}
 
-        {block.type === "Attachment" &&
-          (previewUrl && !imgFailed ? (
+        {effectiveType === "Attachment" &&
+          (hasThumb && previewUrl ? (
             <div className="relative flex h-full w-full items-center justify-center bg-transparent">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
@@ -652,10 +712,7 @@ const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
                 aria-hidden="true"
                 className="arena-mono-axis pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center rounded-[2px] bg-black/75 px-1.5 text-[10px] font-medium tracking-wide text-white uppercase"
               >
-                {(block.attachmentContentType?.toLowerCase().includes("pdf")
-                  ? "PDF"
-                  : block.attachmentContentType?.split("/").pop()?.replace(/^vnd\./i, "").slice(0, 6)?.toUpperCase()) ||
-                  "FILE"}
+                {attachmentChip}
               </span>
             </div>
           ) : (
@@ -663,8 +720,7 @@ const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
               <div className="flex items-center justify-between text-xs text-arena-fg-muted">
                 <FileText className="h-4 w-4" aria-hidden="true" />
                 <span className="arena-mono-axis uppercase">
-                  {block.attachmentContentType?.split("/").pop()?.slice(0, 8) ||
-                    "FILE"}
+                  {attachmentChip}
                 </span>
               </div>
               <div className="space-y-1">
@@ -683,9 +739,9 @@ const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
             </div>
           ))}
 
-        {block.type === "Media" && (
+        {effectiveType === "Media" && (
           <div className="relative flex h-full w-full items-center justify-center bg-transparent">
-            {previewUrl && !imgFailed ? (
+            {hasThumb && previewUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={previewUrl}

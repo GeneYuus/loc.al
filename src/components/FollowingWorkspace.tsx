@@ -428,7 +428,7 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
           </Link>
         </div>
 
-        <header className="border-b border-arena-border pb-6">
+        <header className="pb-4">
           <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
             <div className="min-w-0 space-y-1.5">
               <p className="arena-mono-axis text-xs text-arena-fg-muted">
@@ -569,7 +569,7 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
               : "Loading following..."}
           </p>
         ) : totalShown === 0 ? (
-          <div className="my-12 rounded-[3px] border border-arena-border bg-arena-surface px-6 py-12 text-center">
+          <div className="my-12 rounded-[3px] border border-arena-border bg-arena-bg px-6 py-12 text-center">
             <p className="text-sm font-medium text-arena-fg">
               Nothing found for this filter
             </p>

@@ -21,6 +21,7 @@ import {
 import { ArenaIcon } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
+import { useDismissFloatingLayersOnOpen } from "@/hooks/use-floating-layer";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import {
   backdropVariants,
@@ -127,6 +128,7 @@ export function VaultOverlayProvider({
   } = useAuth();
 
   const [open, setOpen] = useState(false);
+  useDismissFloatingLayersOnOpen(open);
   const [guestSplashPref, setGuestSplashPref] = useState<boolean>(true);
   const [savingSplashPref, setSavingSplashPref] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null);

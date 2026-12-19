@@ -13,7 +13,7 @@ import { scrapeUrl, type ScrapedUrlResult } from "@/lib/scraper";
  * `blocks.arenaSnapshotJson.blockRepairVersion`. Increment only when a new
  * deterministic classification pass is introduced.
  */
-export const BLOCK_REPAIR_VERSION = 1;
+export const BLOCK_REPAIR_VERSION = 2;
 
 const DEFAULT_SCRAPE_BATCH_LIMIT = 12;
 const DEFAULT_SCRAPE_CONCURRENCY = 3;
@@ -109,12 +109,28 @@ export async function repairDatabaseBlocks(
       arenaSnapshotJson: snapshot,
     });
 
+    const nextLocalFilePath =
+      row.localFilePath || classified.recoveredLocalFilePath || null;
+    const nextMimeType = row.mimeType || classified.recoveredMimeType || null;
+    const isAnimatedGif =
+      nextMimeType?.toLowerCase() === "image/gif" ||
+      /\.gif(?:$|\?|#)/i.test(nextLocalFilePath ?? "");
+    const nextThumbFilePath =
+      isAnimatedGif &&
+      row.thumbFilePath &&
+      /\.webp(?:$|\?|#)/i.test(row.thumbFilePath)
+        ? null
+        : row.thumbFilePath || classified.recoveredThumbFilePath || null;
+
     const deterministicChanged =
       classified.type !== row.type ||
       classified.sourceUrl !== row.sourceUrl ||
       classified.embedHtml !== row.embedHtml ||
       classified.descriptionMd !== row.descriptionMd ||
-      classified.contentMd !== row.contentMd;
+      classified.contentMd !== row.contentMd ||
+      nextLocalFilePath !== row.localFilePath ||
+      nextThumbFilePath !== row.thumbFilePath ||
+      nextMimeType !== row.mimeType;
 
     const shouldStampVersion = prevVersion < BLOCK_REPAIR_VERSION;
 
@@ -131,6 +147,9 @@ export async function repairDatabaseBlocks(
           embedHtml: classified.embedHtml,
           descriptionMd: classified.descriptionMd,
           contentMd: classified.contentMd,
+          localFilePath: nextLocalFilePath,
+          thumbFilePath: nextThumbFilePath,
+          mimeType: nextMimeType,
           arenaSnapshotJson: nextSnapshot,
         })
         .where(eq(blocks.id, row.id));
@@ -176,7 +195,11 @@ export async function repairDatabaseBlocks(
           const nextType =
             scraped.blockType === "Media" || Boolean(scraped.embedHtml)
               ? "Media"
-              : item.currentType;
+              : scraped.blockType === "Image"
+                ? "Image"
+                : scraped.blockType === "Attachment"
+                  ? "Attachment"
+                  : item.currentType;
           const nextTitle = item.currentTitle?.trim()
             ? item.currentTitle
             : scraped.title;

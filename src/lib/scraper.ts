@@ -9,7 +9,7 @@ import {
   isAllowedEmbedUrl,
   isSoundCloudTrackUrl,
 } from "@/lib/block-media";
-import { storeMediaBuffer } from "@/lib/storage";
+import { detectAllowedFileType, storeMediaBuffer } from "@/lib/storage";
 
 export class SsrfBlockedError extends Error {
   readonly code = "SSRF_BLOCKED";
@@ -27,7 +27,7 @@ export interface DnsAddressRecord {
 export type DnsLookupFn = (hostname: string) => Promise<DnsAddressRecord[]>;
 
 export interface ScrapedUrlResult {
-  blockType: "Link" | "Media";
+  blockType: "Link" | "Media" | "Image" | "Attachment";
   finalUrl: string;
   title: string | null;
   description: string | null;
@@ -46,6 +46,7 @@ export interface ScrapedUrlResult {
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_REDIRECTS = 5;
 const MAX_HTML_BYTES = 4 * 1024 * 1024;
+const MAX_DIRECT_MEDIA_BYTES = 50 * 1024 * 1024;
 const MAX_THUMBNAIL_BYTES = 12 * 1024 * 1024;
 const USER_AGENT = "loc.al/1.0 (+http://100.78.162.22:3080)";
 
@@ -680,27 +681,197 @@ export async function scrapeUrl(
     };
   }
 
-  // 2. General URL fetch & OpenGraph + readable article extraction
-  const fetched = await ssrfSafeFetch(validatedUrl.toString(), options);
+  // 2. General URL fetch — allow up to 50MB when the URL points directly to a media/file asset
+  const looksLikeDirectAssetUrl =
+    /\.(?:gif|png|jpe?g|webp|avif|svg|bmp|tiff?|ico|jxl|psd|mp4|webm|mov|m4v|mkv|avi|ogv|mp3|m4a|wav|ogg|flac|aac|aiff?|mid|midi|pdf|epub|zip|gz|7z|rar|rtf|docx|xlsx|pptx|woff2?|otf|ttf|glb|gltf|obj|stl)(?:$|\?|#)/i.test(
+      validatedUrl.pathname
+    );
+  const fetched = await ssrfSafeFetch(validatedUrl.toString(), {
+    ...options,
+    maxBytes:
+      options.maxBytes ??
+      (looksLikeDirectAssetUrl ? MAX_DIRECT_MEDIA_BYTES : MAX_HTML_BYTES),
+  });
 
-  // Direct image URLs can be stored cleanly as mirrored Link previews
-  if (fetched.contentType.toLowerCase().startsWith("image/")) {
-    const mirrored = await mirrorThumbnailUrl(fetched.finalUrl, options);
-    const filename =
-      new URL(fetched.finalUrl).pathname.split("/").filter(Boolean).pop() ??
-      new URL(fetched.finalUrl).hostname;
+  const normalizedContentType = fetched.contentType
+    .split(";")[0]
+    .trim()
+    .toLowerCase();
+  const finalParsedUrl = new URL(fetched.finalUrl);
+  const rawFilename =
+    finalParsedUrl.pathname.split("/").filter(Boolean).pop() ?? "";
+  let decodedFilename = rawFilename || finalParsedUrl.hostname;
+  try {
+    decodedFilename = decodeURIComponent(decodedFilename);
+  } catch {
+    // Keep raw filename when percent-encoding is malformed
+  }
 
+  const isHtmlResponse =
+    normalizedContentType === "text/html" ||
+    normalizedContentType === "application/xhtml+xml" ||
+    (normalizedContentType === "" &&
+      /^\s*(?:<!doctype\s+html|<html\b)/i.test(
+        fetched.body.subarray(0, 512).toString("utf8")
+      ));
+
+  let detectedDirect: ReturnType<typeof detectAllowedFileType> | null = null;
+  let directRejectedExecutable = false;
+  if (!isHtmlResponse && fetched.body.length > 0) {
+    try {
+      detectedDirect = detectAllowedFileType(
+        fetched.body,
+        rawFilename || undefined
+      );
+    } catch {
+      directRejectedExecutable = true;
+    }
+  }
+
+  if (directRejectedExecutable) {
     return {
       blockType: "Link",
       finalUrl: fetched.finalUrl,
-      title: decodeURIComponent(filename),
-      description: new URL(fetched.finalUrl).hostname,
+      title: decodedFilename,
+      description: finalParsedUrl.hostname,
+      excerptMd: null,
+      embedHtml: null,
+      providerName: null,
+      thumbnailSourceUrl: null,
+      localFilePath: null,
+      thumbFilePath: null,
+      mimeType: null,
+      fileSizeBytes: null,
+      width: null,
+      height: null,
+    };
+  }
+
+  const INLINE_BROWSER_IMAGE_MIMES = new Set([
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/avif",
+    "image/jxl",
+    "image/svg+xml",
+    "image/bmp",
+    "image/x-icon",
+    "image/apng",
+  ]);
+  const effectiveDirectMime = detectedDirect?.mimeType ?? normalizedContentType;
+
+  // Direct browser-renderable image / animated GIF URLs: store full original bytes verbatim as an Image block
+  if (!isHtmlResponse && INLINE_BROWSER_IMAGE_MIMES.has(effectiveDirectMime)) {
+    let storedMeta: {
+      localFilePath: string | null;
+      thumbFilePath: string | null;
+      mimeType: string | null;
+      fileSizeBytes: number | null;
+      width: number | null;
+      height: number | null;
+    } = {
+      localFilePath: null,
+      thumbFilePath: null,
+      mimeType: normalizedContentType || detectedDirect?.mimeType || null,
+      fileSizeBytes: fetched.body.length || null,
+      width: null,
+      height: null,
+    };
+    try {
+      const stored = await storeMediaBuffer(fetched.body, {
+        originalFilename: rawFilename || undefined,
+      });
+      storedMeta = {
+        localFilePath: stored.localFilePath,
+        thumbFilePath: stored.thumbFilePath,
+        mimeType: stored.mimeType,
+        fileSizeBytes: stored.fileSizeBytes,
+        width: stored.width,
+        height: stored.height,
+      };
+    } catch {
+      const mirrored = await mirrorThumbnailUrl(fetched.finalUrl, options);
+      storedMeta = mirrored;
+    }
+
+    return {
+      blockType: "Image",
+      finalUrl: fetched.finalUrl,
+      title: decodedFilename,
+      description: finalParsedUrl.hostname,
       excerptMd: null,
       embedHtml: null,
       providerName: null,
       thumbnailSourceUrl: fetched.finalUrl,
-      ...mirrored,
+      ...storedMeta,
     };
+  }
+
+  // Direct video, audio, PDF, archive, font, 3D, or other non-HTML files:
+  // store original bytes verbatim as an Attachment instead of feeding binary to cheerio.
+  const isDirectNonHtmlAsset =
+    !isHtmlResponse &&
+    (normalizedContentType.startsWith("video/") ||
+      normalizedContentType.startsWith("audio/") ||
+      normalizedContentType.startsWith("font/") ||
+      normalizedContentType.startsWith("model/") ||
+      normalizedContentType === "application/pdf" ||
+      normalizedContentType === "application/octet-stream" ||
+      normalizedContentType === "application/zip" ||
+      normalizedContentType === "application/epub+zip" ||
+      normalizedContentType === "application/gzip" ||
+      normalizedContentType === "application/x-7z-compressed" ||
+      normalizedContentType === "application/vnd.rar" ||
+      normalizedContentType === "application/rtf" ||
+      normalizedContentType === "application/json" ||
+      normalizedContentType === "application/xml" ||
+      normalizedContentType === "text/csv" ||
+      normalizedContentType === "text/plain" ||
+      normalizedContentType === "text/markdown" ||
+      (detectedDirect !== null &&
+        !INLINE_BROWSER_IMAGE_MIMES.has(detectedDirect.mimeType)));
+
+  if (isDirectNonHtmlAsset && fetched.body.length > 0) {
+    try {
+      const stored = await storeMediaBuffer(fetched.body, {
+        originalFilename: rawFilename || undefined,
+      });
+      return {
+        blockType: "Attachment",
+        finalUrl: fetched.finalUrl,
+        title: decodedFilename,
+        description: finalParsedUrl.hostname,
+        excerptMd: null,
+        embedHtml: null,
+        providerName: null,
+        thumbnailSourceUrl: null,
+        localFilePath: stored.localFilePath,
+        thumbFilePath: stored.thumbFilePath,
+        mimeType: stored.mimeType,
+        fileSizeBytes: stored.fileSizeBytes,
+        width: stored.width,
+        height: stored.height,
+      };
+    } catch {
+      // Blocked executable or unstoreable direct asset: keep safe bookmark metadata without parsing binary HTML
+      return {
+        blockType: "Link",
+        finalUrl: fetched.finalUrl,
+        title: decodedFilename,
+        description: finalParsedUrl.hostname,
+        excerptMd: null,
+        embedHtml: null,
+        providerName: null,
+        thumbnailSourceUrl: null,
+        localFilePath: null,
+        thumbFilePath: null,
+        mimeType: normalizedContentType || null,
+        fileSizeBytes: fetched.body.length || null,
+        width: null,
+        height: null,
+      };
+    }
   }
 
   const html = fetched.body.toString("utf8");

@@ -66,9 +66,47 @@ export function evaluateMediaAccessPolicy(
   };
 }
 
+const INLINE_SAFE_EXTENSIONS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".gif",
+  ".avif",
+  ".heic",
+  ".bmp",
+  ".ico",
+  ".jxl",
+  ".svg",
+  ".pdf",
+  ".mp4",
+  ".webm",
+  ".mov",
+  ".mkv",
+  ".3gp",
+  ".ogv",
+  ".mp3",
+  ".m4a",
+  ".wav",
+  ".ogg",
+  ".flac",
+  ".aiff",
+  ".aac",
+  ".txt",
+  ".md",
+  ".json",
+  ".csv",
+  ".tsv",
+  ".vtt",
+  ".srt",
+  ".html",
+  ".htm",
+]);
+
 /**
  * Builds hardened response headers for streamed media assets, switching to
- * `Cache-Control: private` for private-only files and sandboxing SVG/HTML files.
+ * `Cache-Control: private` for private-only files, sandboxing SVG/HTML, and
+ * serving obscure/archive binary files as sandboxed downloads.
  */
 export function buildMediaResponseHeaders(params: {
   contentType: string;
@@ -77,9 +115,10 @@ export function buildMediaResponseHeaders(params: {
   isPrivateOnly: boolean;
 }): Record<string, string> {
   const normalizedExt = params.ext.toLowerCase();
+  const isInlineSafe = INLINE_SAFE_EXTENSIONS.has(normalizedExt);
   const headers: Record<string, string> = {
     "Content-Type": params.contentType,
-    "Content-Disposition": "inline",
+    "Content-Disposition": isInlineSafe ? "inline" : "attachment",
     ETag: params.etag,
     "Cache-Control": params.isPrivateOnly
       ? "private, max-age=31536000, immutable"
@@ -91,7 +130,7 @@ export function buildMediaResponseHeaders(params: {
   if (normalizedExt === ".svg") {
     headers["Content-Security-Policy"] =
       "default-src 'none'; style-src 'unsafe-inline'; sandbox";
-  } else if (normalizedExt === ".html" || normalizedExt === ".htm") {
+  } else if (normalizedExt === ".html" || normalizedExt === ".htm" || !isInlineSafe) {
     headers["Content-Security-Policy"] = "default-src 'none'; sandbox";
   }
 

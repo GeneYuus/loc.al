@@ -1,7 +1,7 @@
 import fsSync from "node:fs";
 import path from "node:path";
 
-export const DEMO_MAX_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MB cap in preview demo mode
+export const DEMO_MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB cap in preview demo mode
 export const DEMO_MAX_CHANNELS = 60;
 export const DEMO_MAX_BLOCKS = 400;
 export const DEMO_MAX_COMMENTS_PER_BLOCK = 50;

@@ -3010,8 +3010,20 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
       (b) => b.arenaBlockId === remote.arenaBlockId
     );
 
-    const fileRef = remote.previewImageUrl || remote.thumbnailUrl || null;
-    const thumbRef = remote.thumbnailUrl || remote.previewImageUrl || null;
+    const isAttachment = remote.type === "Attachment";
+    const resolvedMime =
+      remote.attachmentContentType || remote.imageContentType || null;
+    const isAnimatedGif = Boolean(
+      resolvedMime?.toLowerCase().includes("image/gif") ||
+        /\.gif(?:$|\?|#)/i.test(remote.previewImageUrl ?? "") ||
+        /\.gif(?:$|\?|#)/i.test(remote.attachmentUrl ?? "")
+    );
+    const fileRef = isAttachment
+      ? (remote.attachmentUrl || remote.previewImageUrl || remote.thumbnailUrl || null)
+      : (remote.previewImageUrl || remote.thumbnailUrl || null);
+    const thumbRef = isAnimatedGif
+      ? null
+      : (remote.thumbnailUrl || remote.previewImageUrl || null);
     const canonicalBlockTimes = resolveCanonicalBlockTimestamps({
       remoteCreatedAt: remote.createdAt ?? null,
       remoteUpdatedAt: remote.updatedAt ?? null,
@@ -3040,11 +3052,19 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
       demoBlock.contentMd = remote.contentMd ?? demoBlock.contentMd;
       demoBlock.sourceUrl = remote.sourceUrl ?? demoBlock.sourceUrl;
       demoBlock.embedHtml = remote.embedHtml ?? demoBlock.embedHtml;
-      demoBlock.localFilePath = demoBlock.localFilePath || fileRef;
-      demoBlock.thumbFilePath = demoBlock.thumbFilePath || thumbRef;
+      demoBlock.localFilePath =
+        (isAttachment && remote.attachmentUrl) || isAnimatedGif
+          ? (fileRef || demoBlock.localFilePath)
+          : (demoBlock.localFilePath || fileRef);
+      demoBlock.thumbFilePath = isAnimatedGif
+        ? null
+        : (demoBlock.thumbFilePath || thumbRef);
+      demoBlock.mimeType = resolvedMime ?? demoBlock.mimeType;
+      demoBlock.fileSizeBytes =
+        remote.attachmentFileSize ?? demoBlock.fileSizeBytes;
       demoBlock.arenaSourceUrl = remote.arenaUrl;
       demoBlock.syncState = "synced";
-      demoBlock.repairVersion = 1;
+      demoBlock.repairVersion = 2;
       demoBlock.localAddedAt = demoBlock.localAddedAt ?? nowIso;
       demoBlock.createdAt = canonicalBlockTimes.createdAt.toISOString();
       demoBlock.updatedAt = canonicalBlockTimes.updatedAt.toISOString();
@@ -3068,7 +3088,7 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
         altText: remote.title,
         localFilePath: fileRef,
         thumbFilePath: thumbRef,
-        mimeType: remote.attachmentContentType,
+        mimeType: resolvedMime,
         fileSizeBytes: remote.attachmentFileSize,
         width: null,
         height: null,
@@ -3076,6 +3096,7 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
         arenaBlockId: remote.arenaBlockId,
         arenaSourceUrl: remote.arenaUrl,
         syncState: "synced",
+        repairVersion: 2,
         discoveryLastShownAt: null,
         discoverySeenCount: 0,
         localAddedAt: nowIso,
@@ -3281,6 +3302,8 @@ function demoBlockToRemotePreview(
     sourceUrl: block.sourceUrl,
     thumbnailUrl: block.thumbFilePath || block.localFilePath,
     previewImageUrl: block.localFilePath || block.thumbFilePath,
+    imageContentType: block.type === "Image" ? block.mimeType : null,
+    attachmentUrl: block.type === "Attachment" ? block.localFilePath : null,
     attachmentFilename:
       block.type === "Attachment" ? block.title || block.localFilePath : null,
     attachmentContentType: block.mimeType,
@@ -3848,7 +3871,7 @@ export async function repairDemoBlocks(): Promise<{
   let dirty = false;
 
   for (const block of store.blocks) {
-    if ((block.repairVersion ?? 0) >= 1 && block.type !== "Text") {
+    if ((block.repairVersion ?? 0) >= 2 && block.type !== "Text") {
       continue;
     }
     const classified = inferCanonicalBlockClassification({
@@ -3864,12 +3887,19 @@ export async function repairDemoBlocks(): Promise<{
       linkedChannelId: block.linkedChannelId,
     });
 
+    const clearStaticGifThumb =
+      (block.mimeType?.toLowerCase() === "image/gif" ||
+        /\.gif(?:$|\?|#)/i.test(block.localFilePath ?? "")) &&
+      Boolean(block.thumbFilePath) &&
+      /\.webp(?:$|\?|#)/i.test(block.thumbFilePath ?? "");
+
     const changed =
       classified.type !== block.type ||
       classified.sourceUrl !== block.sourceUrl ||
       classified.embedHtml !== block.embedHtml ||
       classified.descriptionMd !== block.descriptionMd ||
-      classified.contentMd !== block.contentMd;
+      classified.contentMd !== block.contentMd ||
+      clearStaticGifThumb;
 
     if (changed) {
       block.type = classified.type;
@@ -3877,11 +3907,14 @@ export async function repairDemoBlocks(): Promise<{
       block.embedHtml = classified.embedHtml;
       block.descriptionMd = classified.descriptionMd;
       block.contentMd = classified.contentMd;
+      if (clearStaticGifThumb) {
+        block.thumbFilePath = null;
+      }
       fixed += 1;
       dirty = true;
     }
-    if ((block.repairVersion ?? 0) < 1) {
-      block.repairVersion = 1;
+    if ((block.repairVersion ?? 0) < 2) {
+      block.repairVersion = 2;
       dirty = true;
     }
   }

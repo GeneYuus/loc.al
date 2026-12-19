@@ -11,6 +11,7 @@ import {
   DEFAULT_UPLOAD_CONCURRENCY,
   parseApiJsonSafe,
   runBoundedQueue,
+  streamUploadFileWithProgress,
   validateUploadFile,
 } from "@/lib/upload-queue";
 import { cn } from "@/lib/utils";
@@ -81,24 +82,25 @@ export function AddBlockCard({
             return;
           }
 
-          const formData = new FormData();
-          formData.append("file", file);
-          formData.append("channelId", channelId);
-
           try {
-            const res = await fetch("/api/blocks", {
-              method: "POST",
-              body: formData,
-            });
-            if (res.status === 401) {
-              authRequired = true;
-              return;
-            }
-            const parsed = await parseApiJsonSafe<{
+            const parsed = await streamUploadFileWithProgress<{
               connection?: ConnectionWithBlock;
               arenaSync?: ArenaSyncFeedback;
               error?: string;
-            }>(res);
+            }>({
+              file,
+              channelId,
+              onProgress: (loaded, total) => {
+                if (fileArray.length === 1 && total > 0) {
+                  const pct = Math.min(99, Math.round((loaded / total) * 100));
+                  setStatusLabel(`Uploading ${file.name} · ${pct}%`);
+                }
+              },
+            });
+            if (parsed.status === 401) {
+              authRequired = true;
+              return;
+            }
             if (!parsed.ok || !parsed.data?.connection) {
               if (!firstError) {
                 firstError =

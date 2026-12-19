@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -32,6 +33,11 @@ import { useAuth } from "@/components/AuthProvider";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
 import { useVaultOverlay } from "@/components/VaultOverlayProvider";
+import { useClampedPopoverPosition } from "@/hooks/use-clamped-popover-position";
+import {
+  useExclusiveFloatingLayer,
+  useIsClient,
+} from "@/hooks/use-floating-layer";
 import { useTheme } from "@/hooks/use-theme";
 import { toMediaUrl } from "@/lib/media-url";
 import { glassPopoverUpVariants, glassPopoverVariants } from "@/lib/motion";
@@ -138,7 +144,9 @@ const TopBarSearchBox = React.memo(function TopBarSearchBox({
   const [previewLoadedQuery, setPreviewLoadedQuery] = useState("");
   const [searchVaultRevision, setSearchVaultRevision] = useState(0);
   const searchBoxRef = useRef<HTMLDivElement>(null);
+  const searchDropdownRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const isClient = useIsClient();
 
   const isControlled = effectiveOnSearchChange !== undefined;
   const activeQuery = isControlled ? (effectiveSearchQuery ?? "") : localQuery;
@@ -146,6 +154,28 @@ const TopBarSearchBox = React.memo(function TopBarSearchBox({
   const showSearchDropdown = searchFocused && trimmedQuery.length > 0;
   const previewLoading =
     showSearchDropdown && previewLoadedQuery !== trimmedQuery;
+
+  const closeSearch = useCallback(() => {
+    setSearchFocused(false);
+  }, []);
+
+  useExclusiveFloatingLayer(
+    showSearchDropdown,
+    closeSearch,
+    "topbar-search-dropdown"
+  );
+
+  const searchDropdownPos = useClampedPopoverPosition({
+    open: showSearchDropdown,
+    enabled: isClient,
+    triggerRef: searchBoxRef,
+    popoverRef: searchDropdownRef,
+    estimatedSize: { width: 380, height: 320 },
+    align: "start",
+    gap: 8,
+    padding: 12,
+    matchTriggerWidth: true,
+  });
 
   // Close instant search dropdown cleanly on route change
   const [prevPathname, setPrevPathname] = useState(pathname);
@@ -230,21 +260,22 @@ const TopBarSearchBox = React.memo(function TopBarSearchBox({
   // Dismiss search dropdown on outside click or Escape (only attached when focused)
   useEffect(() => {
     if (!searchFocused) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (searchBoxRef.current && !searchBoxRef.current.contains(target)) {
-        setSearchFocused(false);
-      }
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (searchBoxRef.current?.contains(target)) return;
+      if (searchDropdownRef.current?.contains(target)) return;
+      setSearchFocused(false);
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setSearchFocused(false);
       }
     };
-    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("pointerdown", handlePointerDown);
     document.addEventListener("keydown", handleKeyDown);
     return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("pointerdown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
   }, [searchFocused]);
@@ -257,12 +288,16 @@ const TopBarSearchBox = React.memo(function TopBarSearchBox({
     }
   };
 
-  const handleSearchSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const navigateToSearch = useCallback(() => {
     setSearchFocused(false);
     router.push(
       trimmedQuery ? `/search?q=${encodeURIComponent(trimmedQuery)}` : "/search"
     );
+  }, [router, trimmedQuery]);
+
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    navigateToSearch();
   };
 
   return (
@@ -289,137 +324,157 @@ const TopBarSearchBox = React.memo(function TopBarSearchBox({
           </button>
         ) : null}
 
-        {/* Live Search Preview Dropdown */}
-        <AnimatePresence>
-          {showSearchDropdown && (
-            <LiquidGlassSurface
-              key="topbar-search-dropdown"
-              variant="popover"
-              role="region"
-              aria-label="Instant search results"
-              variants={glassPopoverVariants}
-              initial="hidden"
-              animate="visible"
-              exit="exit"
-              className="absolute top-full right-0 left-0 z-[50] mt-2 overflow-hidden rounded-xl"
-            >
-              {previewLoading ? (
-                <p className="px-3.5 py-4 text-xs text-arena-fg-muted">
-                  Searching &ldquo;{trimmedQuery}&rdquo;...
-                </p>
-              ) : previewChannels.length === 0 &&
-                previewBlocks.length === 0 ? (
-                <p className="px-3.5 py-4 text-xs text-arena-fg-muted">
-                  No quick matches for &ldquo;{trimmedQuery}&rdquo;.
-                </p>
-              ) : (
-                <div className="max-h-[420px] divide-y divide-arena-border overflow-y-auto">
-                  {previewChannels.length > 0 && (
-                    <div className="py-1.5">
-                      <p className="px-3.5 py-1 text-[10px] font-medium uppercase tracking-wider text-arena-fg-subtle">
-                        Channels
-                      </p>
-                      {previewChannels.map((ch) => (
-                        <Link
-                          key={ch.id}
-                          href={`/${encodeURIComponent(ch.ownerUsername)}/${encodeURIComponent(ch.slug)}`}
-                          onClick={() => setSearchFocused(false)}
-                          className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs transition-colors hover:bg-arena-surface"
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            <span className={VISIBILITY_TEXT[ch.visibility]}>
-                              <ArenaIcon
-                                name={VISIBILITY_ICON[ch.visibility]}
-                                size={11}
-                              />
-                            </span>
-                            <span
-                              className={cn(
-                                "truncate font-medium",
-                                VISIBILITY_TEXT[ch.visibility]
-                              )}
-                            >
-                              {ch.title}
-                            </span>
-                          </span>
-                          <span className="arena-mono-axis shrink-0 text-[11px] text-arena-fg-muted">
-                            {ch.blockCount}
-                          </span>
-                        </Link>
-                      ))}
-                    </div>
-                  )}
-
-                  {previewBlocks.length > 0 && (
-                    <div className="py-1.5">
-                      <p className="px-3.5 py-1 text-[10px] font-medium uppercase tracking-wider text-arena-fg-subtle">
-                        Blocks
-                      </p>
-                      {previewBlocks.map((block) => {
-                        const thumb = toMediaUrl(
-                          block.thumbFilePath || block.localFilePath
-                        );
-                        return (
-                          <button
-                            key={block.id}
-                            type="button"
-                            onClick={() => {
-                              setSearchFocused(false);
-                              openBlockModal(
-                                block.id,
-                                previewBlocks.map((b) => b.id),
-                                undefined,
-                                block
-                              );
-                            }}
-                            className="flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-2 text-left text-xs transition-colors hover:bg-arena-surface"
-                          >
-                            <span className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-arena-border bg-arena-surface text-[10px] text-arena-fg-muted">
-                              {thumb ? (
-                                // eslint-disable-next-line @next/next/no-img-element
-                                <img
-                                  src={thumb}
-                                  alt=""
-                                  referrerPolicy="no-referrer"
-                                  className="h-full w-full object-cover"
-                                />
-                              ) : (
-                                block.type.slice(0, 3)
-                              )}
-                            </span>
-                            <span className="min-w-0 flex-1 truncate font-medium text-arena-fg">
-                              {block.title ||
-                                block.contentMd?.slice(0, 48) ||
-                                `Untitled ${block.type}`}
-                            </span>
-                            <span className="shrink-0 text-[11px] text-arena-fg-muted">
-                              {block.type}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <div className="border-t border-arena-border bg-arena-surface px-3.5 py-2">
-                <button
-                  type="submit"
-                  className="flex w-full cursor-pointer items-center justify-between text-xs font-medium text-arena-fg hover:underline"
+        {/* Live Search Preview Dropdown — Portaled to document.body at z-[50] */}
+        {isClient &&
+          createPortal(
+            <AnimatePresence>
+              {showSearchDropdown && (
+                <LiquidGlassSurface
+                  key="topbar-search-dropdown"
+                  ref={searchDropdownRef}
+                  variant="popover"
+                  role="region"
+                  aria-label="Instant search results"
+                  variants={glassPopoverVariants}
+                  initial="hidden"
+                  animate="visible"
+                  exit="exit"
+                  style={{
+                    top: searchDropdownPos ? searchDropdownPos.top : -9999,
+                    left: searchDropdownPos ? searchDropdownPos.left : -9999,
+                    width: searchDropdownPos
+                      ? Math.min(
+                          Math.max(searchDropdownPos.triggerWidth, 320),
+                          searchDropdownPos.maxWidth
+                        )
+                      : undefined,
+                    maxWidth: searchDropdownPos
+                      ? searchDropdownPos.maxWidth
+                      : undefined,
+                    visibility: searchDropdownPos ? "visible" : "hidden",
+                  }}
+                  className="fixed z-[50] overflow-hidden rounded-xl"
                 >
-                  <span className="truncate">
-                    View all results for &ldquo;{trimmedQuery}&rdquo;
-                  </span>
-                  <ArrowRight
-                    className="h-3.5 w-3.5 shrink-0"
-                    aria-hidden="true"
-                  />
-                </button>
-              </div>
-            </LiquidGlassSurface>
+                  {previewLoading ? (
+                    <p className="px-3.5 py-4 text-xs text-arena-fg-muted">
+                      Searching &ldquo;{trimmedQuery}&rdquo;...
+                    </p>
+                  ) : previewChannels.length === 0 &&
+                    previewBlocks.length === 0 ? (
+                    <p className="px-3.5 py-4 text-xs text-arena-fg-muted">
+                      No quick matches for &ldquo;{trimmedQuery}&rdquo;.
+                    </p>
+                  ) : (
+                    <div className="max-h-[420px] divide-y divide-arena-border overflow-y-auto">
+                      {previewChannels.length > 0 && (
+                        <div className="py-1.5">
+                          <p className="px-3.5 py-1 text-[10px] font-medium uppercase tracking-wider text-arena-fg-subtle">
+                            Channels
+                          </p>
+                          {previewChannels.map((ch) => (
+                            <Link
+                              key={ch.id}
+                              href={`/${encodeURIComponent(ch.ownerUsername)}/${encodeURIComponent(ch.slug)}`}
+                              onClick={() => setSearchFocused(false)}
+                              className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs transition-colors hover:bg-arena-surface"
+                            >
+                              <span className="flex min-w-0 items-center gap-2">
+                                <span className={VISIBILITY_TEXT[ch.visibility]}>
+                                  <ArenaIcon
+                                    name={VISIBILITY_ICON[ch.visibility]}
+                                    size={11}
+                                  />
+                                </span>
+                                <span
+                                  className={cn(
+                                    "truncate font-medium",
+                                    VISIBILITY_TEXT[ch.visibility]
+                                  )}
+                                >
+                                  {ch.title}
+                                </span>
+                              </span>
+                              <span className="arena-mono-axis shrink-0 text-[11px] text-arena-fg-muted">
+                                {ch.blockCount}
+                              </span>
+                            </Link>
+                          ))}
+                        </div>
+                      )}
+
+                      {previewBlocks.length > 0 && (
+                        <div className="py-1.5">
+                          <p className="px-3.5 py-1 text-[10px] font-medium uppercase tracking-wider text-arena-fg-subtle">
+                            Blocks
+                          </p>
+                          {previewBlocks.map((block) => {
+                            const thumb = toMediaUrl(
+                              block.thumbFilePath || block.localFilePath
+                            );
+                            return (
+                              <button
+                                key={block.id}
+                                type="button"
+                                onClick={() => {
+                                  setSearchFocused(false);
+                                  openBlockModal(
+                                    block.id,
+                                    previewBlocks.map((b) => b.id),
+                                    undefined,
+                                    block
+                                  );
+                                }}
+                                className="flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-2 text-left text-xs transition-colors hover:bg-arena-surface"
+                              >
+                                <span className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-arena-border bg-arena-surface text-[10px] text-arena-fg-muted">
+                                  {thumb ? (
+                                    // eslint-disable-next-line @next/next/no-img-element
+                                    <img
+                                      src={thumb}
+                                      alt=""
+                                      referrerPolicy="no-referrer"
+                                      className="h-full w-full object-cover"
+                                    />
+                                  ) : (
+                                    block.type.slice(0, 3)
+                                  )}
+                                </span>
+                                <span className="min-w-0 flex-1 truncate font-medium text-arena-fg">
+                                  {block.title ||
+                                    block.contentMd?.slice(0, 48) ||
+                                    `Untitled ${block.type}`}
+                                </span>
+                                <span className="shrink-0 text-[11px] text-arena-fg-muted">
+                                  {block.type}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="border-t border-arena-border bg-arena-surface px-3.5 py-2">
+                    <button
+                      type="button"
+                      onClick={navigateToSearch}
+                      className="flex w-full cursor-pointer items-center justify-between text-xs font-medium text-arena-fg hover:underline"
+                    >
+                      <span className="truncate">
+                        View all results for &ldquo;{trimmedQuery}&rdquo;
+                      </span>
+                      <ArrowRight
+                        className="h-3.5 w-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </div>
+                </LiquidGlassSurface>
+              )}
+            </AnimatePresence>,
+            document.body
           )}
-        </AnimatePresence>
       </form>
     </div>
   );
@@ -458,7 +513,9 @@ function TopBarInner({
   const [mobileCreateOpen, setMobileCreateOpen] = useState(false);
   const [arenaModalOpen, setArenaModalOpen] = useState(false);
   const desktopCreateRef = useRef<HTMLDivElement>(null);
+  const desktopCreatePopoverRef = useRef<HTMLDivElement>(null);
   const searchHandleRef = useRef<TopBarSearchHandle | null>(null);
+  const isClient = useIsClient();
 
   // Desktop-only unread count state (60s client TTL cache)
   const [unreadCount, setUnreadCount] = useState(0);
@@ -467,7 +524,83 @@ function TopBarInner({
   const [profileOpen, setProfileOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const profileRef = useRef<HTMLDivElement>(null);
+  const profilePopoverRef = useRef<HTMLDivElement>(null);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
+  const mobileDockPillRef = useRef<HTMLDivElement>(null);
+  const mobileCreatePopoverRef = useRef<HTMLDivElement>(null);
+  const mobileMenuPopoverRef = useRef<HTMLDivElement>(null);
+
+  const closeDesktopCreate = useCallback(() => setDesktopCreateOpen(false), []);
+  const closeProfile = useCallback(() => setProfileOpen(false), []);
+  const closeMobileCreate = useCallback(() => setMobileCreateOpen(false), []);
+  const closeMobileMenu = useCallback(() => setMobileMenuOpen(false), []);
+
+  useExclusiveFloatingLayer(
+    desktopCreateOpen,
+    closeDesktopCreate,
+    "topbar-desktop-create"
+  );
+  useExclusiveFloatingLayer(
+    profileOpen,
+    closeProfile,
+    "topbar-desktop-profile"
+  );
+  useExclusiveFloatingLayer(
+    mobileCreateOpen,
+    closeMobileCreate,
+    "topbar-mobile-create"
+  );
+  useExclusiveFloatingLayer(
+    mobileMenuOpen,
+    closeMobileMenu,
+    "topbar-mobile-profile"
+  );
+
+  const desktopCreatePos = useClampedPopoverPosition({
+    open: desktopCreateOpen,
+    enabled: isClient,
+    triggerRef: desktopCreateRef,
+    popoverRef: desktopCreatePopoverRef,
+    estimatedSize: { width: 224, height: 124 },
+    align: "end",
+    gap: 8,
+    padding: 12,
+  });
+
+  const profileMenuPos = useClampedPopoverPosition({
+    open: profileOpen,
+    enabled: isClient,
+    triggerRef: profileRef,
+    popoverRef: profilePopoverRef,
+    estimatedSize: { width: 256, height: 360 },
+    align: "end",
+    gap: 8,
+    padding: 12,
+  });
+
+  const mobileCreatePos = useClampedPopoverPosition({
+    open: mobileCreateOpen,
+    enabled: isClient,
+    triggerRef: mobileDockPillRef,
+    popoverRef: mobileCreatePopoverRef,
+    estimatedSize: { width: 256, height: 112 },
+    align: "center",
+    preferPlacement: "top",
+    gap: 12,
+    padding: 12,
+  });
+
+  const mobileProfilePos = useClampedPopoverPosition({
+    open: mobileMenuOpen,
+    enabled: isClient,
+    triggerRef: mobileDockPillRef,
+    popoverRef: mobileMenuPopoverRef,
+    estimatedSize: { width: 256, height: 360 },
+    align: "end",
+    preferPlacement: "top",
+    gap: 12,
+    padding: 12,
+  });
 
   const effectiveUnreadCount =
     authenticated && arenaConnection?.connected ? unreadCount : 0;
@@ -527,18 +660,29 @@ function TopBarInner({
   // Dismiss dropdowns on click-outside or Escape (only attached when a menu is open)
   useEffect(() => {
     if (!anyMenuOpen) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (profileRef.current && !profileRef.current.contains(target)) {
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (
+        profileRef.current &&
+        !profileRef.current.contains(target) &&
+        !profilePopoverRef.current?.contains(target)
+      ) {
         setProfileOpen(false);
       }
       if (
         desktopCreateRef.current &&
-        !desktopCreateRef.current.contains(target)
+        !desktopCreateRef.current.contains(target) &&
+        !desktopCreatePopoverRef.current?.contains(target)
       ) {
         setDesktopCreateOpen(false);
       }
-      if (mobileMenuRef.current && !mobileMenuRef.current.contains(target)) {
+      if (
+        mobileMenuRef.current &&
+        !mobileMenuRef.current.contains(target) &&
+        !mobileMenuPopoverRef.current?.contains(target) &&
+        !mobileCreatePopoverRef.current?.contains(target)
+      ) {
         setMobileMenuOpen(false);
         setMobileCreateOpen(false);
       }
@@ -552,10 +696,10 @@ function TopBarInner({
         return;
       }
     };
-    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("pointerdown", handlePointerDown);
     document.addEventListener("keydown", handleKeyDown);
     return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("pointerdown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
   }, [anyMenuOpen]);
@@ -1005,60 +1149,73 @@ function TopBarInner({
                 />
               </button>
 
-              <AnimatePresence>
-              {desktopCreateOpen && (
-                <LiquidGlassSurface
-                  key="desktop-create-menu"
-                  variant="popover"
-                  role="menu"
-                  aria-label="Create menu"
-                  variants={glassPopoverVariants}
-                  initial="hidden"
-                  animate="visible"
-                  exit="exit"
-                  className="absolute right-0 z-[50] mt-2 w-56 divide-y divide-arena-border/60 overflow-hidden rounded-xl py-1"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={handleOpenAddBlock}
-                    className="flex w-full cursor-pointer items-start gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-arena-surface/70"
-                  >
-                    <PlusSquare
-                      className="mt-0.5 h-3.5 w-3.5 shrink-0 text-arena-fg-muted"
-                      aria-hidden="true"
-                    />
-                    <span className="min-w-0">
-                      <span className="block text-xs font-medium text-arena-fg">
-                        Add block
-                      </span>
-                      <span className="block text-[11px] text-arena-fg-muted">
-                        Note, link, image, or file
-                      </span>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={handleOpenNewChannel}
-                    className="flex w-full cursor-pointer items-start gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-arena-surface/70"
-                  >
-                    <FolderPlus
-                      className="mt-0.5 h-3.5 w-3.5 shrink-0 text-arena-fg-muted"
-                      aria-hidden="true"
-                    />
-                    <span className="min-w-0">
-                      <span className="block text-xs font-medium text-arena-fg">
-                        New channel
-                      </span>
-                      <span className="block text-[11px] text-arena-fg-muted">
-                        Create a new collection
-                      </span>
-                    </span>
-                  </button>
-                </LiquidGlassSurface>
-              )}
-              </AnimatePresence>
+              {isClient &&
+                createPortal(
+                  <AnimatePresence>
+                    {desktopCreateOpen && (
+                      <LiquidGlassSurface
+                        key="desktop-create-menu"
+                        ref={desktopCreatePopoverRef}
+                        variant="popover"
+                        role="menu"
+                        aria-label="Create menu"
+                        variants={glassPopoverVariants}
+                        initial="hidden"
+                        animate="visible"
+                        exit="exit"
+                        style={{
+                          top: desktopCreatePos ? desktopCreatePos.top : -9999,
+                          left: desktopCreatePos ? desktopCreatePos.left : -9999,
+                          maxWidth: desktopCreatePos
+                            ? desktopCreatePos.maxWidth
+                            : undefined,
+                          visibility: desktopCreatePos ? "visible" : "hidden",
+                        }}
+                        className="fixed z-[50] w-56 divide-y divide-arena-border/60 overflow-hidden rounded-xl py-1"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={handleOpenAddBlock}
+                          className="flex w-full cursor-pointer items-start gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-arena-surface/70"
+                        >
+                          <PlusSquare
+                            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-arena-fg-muted"
+                            aria-hidden="true"
+                          />
+                          <span className="min-w-0">
+                            <span className="block text-xs font-medium text-arena-fg">
+                              Add block
+                            </span>
+                            <span className="block text-[11px] text-arena-fg-muted">
+                              Note, link, image, or file
+                            </span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={handleOpenNewChannel}
+                          className="flex w-full cursor-pointer items-start gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-arena-surface/70"
+                        >
+                          <FolderPlus
+                            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-arena-fg-muted"
+                            aria-hidden="true"
+                          />
+                          <span className="min-w-0">
+                            <span className="block text-xs font-medium text-arena-fg">
+                              New channel
+                            </span>
+                            <span className="block text-[11px] text-arena-fg-muted">
+                              Create a new collection
+                            </span>
+                          </span>
+                        </button>
+                      </LiquidGlassSurface>
+                    )}
+                  </AnimatePresence>,
+                  document.body
+                )}
             </div>
 
             {!authenticated && (
@@ -1103,23 +1260,39 @@ function TopBarInner({
                 )}
               </button>
 
-              <AnimatePresence>
-              {profileOpen && (
-                <LiquidGlassSurface
-                  key="topbar-profile-menu"
-                  variant="popover"
-                  role="menu"
-                  aria-label="Profile options"
-                  variants={glassPopoverVariants}
-                  initial="hidden"
-                  animate="visible"
-                  exit="exit"
-                  className="absolute right-0 z-[50] mt-2 w-64 overflow-hidden rounded-xl py-1"
-                >
-                  {renderProfileMenuItems(() => setProfileOpen(false), "desktop")}
-                </LiquidGlassSurface>
-              )}
-              </AnimatePresence>
+              {isClient &&
+                createPortal(
+                  <AnimatePresence>
+                    {profileOpen && (
+                      <LiquidGlassSurface
+                        key="topbar-profile-menu"
+                        ref={profilePopoverRef}
+                        variant="popover"
+                        role="menu"
+                        aria-label="Profile options"
+                        variants={glassPopoverVariants}
+                        initial="hidden"
+                        animate="visible"
+                        exit="exit"
+                        style={{
+                          top: profileMenuPos ? profileMenuPos.top : -9999,
+                          left: profileMenuPos ? profileMenuPos.left : -9999,
+                          maxWidth: profileMenuPos
+                            ? profileMenuPos.maxWidth
+                            : undefined,
+                          visibility: profileMenuPos ? "visible" : "hidden",
+                        }}
+                        className="fixed z-[50] w-64 overflow-hidden rounded-xl py-1"
+                      >
+                        {renderProfileMenuItems(
+                          () => setProfileOpen(false),
+                          "desktop"
+                        )}
+                      </LiquidGlassSurface>
+                    )}
+                  </AnimatePresence>,
+                  document.body
+                )}
             </div>
           </div>
         </div>
@@ -1134,80 +1307,107 @@ function TopBarInner({
         aria-label="Mobile navigation"
         className="pointer-events-none fixed inset-x-0 bottom-0 z-[40] px-4 pb-[max(12px,env(safe-area-inset-bottom))] min-[521px]:hidden"
       >
-        <AnimatePresence>
-        {mobileCreateOpen && (
-          <LiquidGlassSurface
-            key="mobile-create-sheet"
-            variant="popover"
-            role="menu"
-            aria-label="Create block or channel"
-            variants={glassPopoverUpVariants}
-            initial="hidden"
-            animate="visible"
-            exit="exit"
-            className="pointer-events-auto absolute bottom-full left-1/2 z-[50] mb-3 w-64 max-w-[calc(100%-1.5rem)] -translate-x-1/2 divide-y divide-arena-border/60 overflow-hidden rounded-2xl py-1"
-          >
-            <button
-              type="button"
-              role="menuitem"
-              onClick={handleOpenAddBlock}
-              className="flex min-h-[48px] w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-arena-surface/70 active:bg-arena-surface/70"
-            >
-              <PlusSquare
-                className="h-4 w-4 shrink-0 text-arena-fg-muted"
-                aria-hidden="true"
-              />
-              <span className="min-w-0">
-                <span className="block text-xs font-medium text-arena-fg">
-                  Add block
-                </span>
-                <span className="block text-[11px] text-arena-fg-muted">
-                  Note, link, image, or file
-                </span>
-              </span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={handleOpenNewChannel}
-              className="flex min-h-[48px] w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-arena-surface/70 active:bg-arena-surface/70"
-            >
-              <FolderPlus
-                className="h-4 w-4 shrink-0 text-arena-fg-muted"
-                aria-hidden="true"
-              />
-              <span className="min-w-0">
-                <span className="block text-xs font-medium text-arena-fg">
-                  New channel
-                </span>
-                <span className="block text-[11px] text-arena-fg-muted">
-                  Create a new collection
-                </span>
-              </span>
-            </button>
-          </LiquidGlassSurface>
-        )}
-        </AnimatePresence>
+        {isClient &&
+          createPortal(
+            <AnimatePresence>
+              {mobileCreateOpen && (
+                <LiquidGlassSurface
+                  key="mobile-create-sheet"
+                  ref={mobileCreatePopoverRef}
+                  variant="popover"
+                  role="menu"
+                  aria-label="Create block or channel"
+                  variants={glassPopoverUpVariants}
+                  initial="hidden"
+                  animate="visible"
+                  exit="exit"
+                  style={{
+                    top: mobileCreatePos ? mobileCreatePos.top : -9999,
+                    left: mobileCreatePos ? mobileCreatePos.left : -9999,
+                    maxWidth: mobileCreatePos
+                      ? mobileCreatePos.maxWidth
+                      : undefined,
+                    visibility: mobileCreatePos ? "visible" : "hidden",
+                  }}
+                  className="pointer-events-auto fixed z-[50] mb-3 w-64 max-w-[calc(100%-1.5rem)] divide-y divide-arena-border/60 overflow-hidden rounded-2xl py-1 min-[521px]:hidden"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleOpenAddBlock}
+                    className="flex min-h-[48px] w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-arena-surface/70 active:bg-arena-surface/70"
+                  >
+                    <PlusSquare
+                      className="h-4 w-4 shrink-0 text-arena-fg-muted"
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-xs font-medium text-arena-fg">
+                        Add block
+                      </span>
+                      <span className="block text-[11px] text-arena-fg-muted">
+                        Note, link, image, or file
+                      </span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleOpenNewChannel}
+                    className="flex min-h-[48px] w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-arena-surface/70 active:bg-arena-surface/70"
+                  >
+                    <FolderPlus
+                      className="h-4 w-4 shrink-0 text-arena-fg-muted"
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-xs font-medium text-arena-fg">
+                        New channel
+                      </span>
+                      <span className="block text-[11px] text-arena-fg-muted">
+                        Create a new collection
+                      </span>
+                    </span>
+                  </button>
+                </LiquidGlassSurface>
+              )}
+            </AnimatePresence>,
+            document.body
+          )}
 
-        <AnimatePresence>
-        {mobileMenuOpen && (
-          <LiquidGlassSurface
-            key="mobile-profile-sheet"
-            variant="popover"
-            role="menu"
-            aria-label="Mobile profile and settings menu"
-            variants={glassPopoverUpVariants}
-            initial="hidden"
-            animate="visible"
-            exit="exit"
-            className="pointer-events-auto absolute right-4 bottom-full z-[50] mb-3 w-64 max-w-[calc(100%-2rem)] overflow-hidden rounded-2xl py-1"
-          >
-            {renderProfileMenuItems(() => setMobileMenuOpen(false), "mobile")}
-          </LiquidGlassSurface>
-        )}
-        </AnimatePresence>
+        {isClient &&
+          createPortal(
+            <AnimatePresence>
+              {mobileMenuOpen && (
+                <LiquidGlassSurface
+                  key="mobile-profile-sheet"
+                  ref={mobileMenuPopoverRef}
+                  variant="popover"
+                  role="menu"
+                  aria-label="Mobile profile and settings menu"
+                  variants={glassPopoverUpVariants}
+                  initial="hidden"
+                  animate="visible"
+                  exit="exit"
+                  style={{
+                    top: mobileProfilePos ? mobileProfilePos.top : -9999,
+                    left: mobileProfilePos ? mobileProfilePos.left : -9999,
+                    maxWidth: mobileProfilePos
+                      ? mobileProfilePos.maxWidth
+                      : undefined,
+                    visibility: mobileProfilePos ? "visible" : "hidden",
+                  }}
+                  className="pointer-events-auto fixed z-[50] mb-3 w-64 max-w-[calc(100%-2rem)] overflow-hidden rounded-2xl py-1 min-[521px]:hidden"
+                >
+                  {renderProfileMenuItems(() => setMobileMenuOpen(false), "mobile")}
+                </LiquidGlassSurface>
+              )}
+            </AnimatePresence>,
+            document.body
+          )}
 
         <LiquidGlassSurface
+          ref={mobileDockPillRef}
           variant="pill"
           specularSheen
           className="pointer-events-auto mx-auto grid h-[48px] max-w-[308px] grid-cols-4 items-center rounded-full px-1.5"

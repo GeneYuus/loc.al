@@ -5,6 +5,8 @@ export interface UploadToastState {
   failed: number;
   currentFileName: string | null;
   errorMessage: string | null;
+  bytesLoaded?: number;
+  bytesTotal?: number;
 }
 
 type UploadToastListener = (state: UploadToastState | null) => void;

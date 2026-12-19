@@ -15,6 +15,7 @@ import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
 import { useClampedPopoverPosition } from "@/hooks/use-clamped-popover-position";
+import { useExclusiveFloatingLayer } from "@/hooks/use-floating-layer";
 import { useKeyboardListNavigation } from "@/hooks/use-keyboard-list-navigation";
 import { glassPopoverVariants } from "@/lib/motion";
 import { safeReadJson } from "@/lib/route-cache";
@@ -93,6 +94,8 @@ export function ConnectPopover({
     surface !== "matte" &&
     triggerRef !== undefined &&
     typeof document !== "undefined";
+
+  useExclusiveFloatingLayer(open && surface !== "matte", onClose);
 
   const clampedPos = useClampedPopoverPosition({
     open,
@@ -405,9 +408,19 @@ export function ConnectPopover({
     ? `Connect channel ${blockTitle || ""} into other channels`
     : `Connect ${blockTitle || "block"} to channels`;
 
+  const dividerBorderClass =
+    surface === "matte"
+      ? "border-arena-border"
+      : "border-[var(--arena-glass-border)]";
+
   const popoverBody = (
     <>
-      <div className="flex items-center justify-between gap-2 border-b border-arena-border px-3 py-2">
+      <div
+        className={cn(
+          "flex items-center justify-between gap-2 border-b px-3 py-2",
+          dividerBorderClass
+        )}
+      >
         <span className="truncate text-xs font-medium text-arena-fg">
           {isChannelNestMode ? "Connect channel to..." : "Connect to channel"}
         </span>
@@ -421,7 +434,12 @@ export function ConnectPopover({
         </button>
       </div>
 
-      <div className="relative border-b border-arena-border px-2.5 py-2">
+      <div
+        className={cn(
+          "relative border-b px-2.5 py-2",
+          dividerBorderClass
+        )}
+      >
         <Search
           className="pointer-events-none absolute top-1/2 left-4.5 h-3.5 w-3.5 -translate-y-1/2 text-arena-fg-muted"
           aria-hidden="true"
@@ -525,7 +543,7 @@ export function ConnectPopover({
       </div>
 
       {query.trim().length > 0 && (
-        <div className="border-t border-arena-border p-2">
+        <div className={cn("border-t p-2", dividerBorderClass)}>
           <button
             type="button"
             disabled={creatingChannel}
@@ -542,7 +560,12 @@ export function ConnectPopover({
         </div>
       )}
 
-      <div className="flex items-center justify-between border-t border-arena-border/60 px-3 py-1.5 text-[11px] text-arena-fg-subtle">
+      <div
+        className={cn(
+          "flex items-center justify-between border-t px-3 py-1.5 text-[11px] text-arena-fg-subtle",
+          dividerBorderClass
+        )}
+      >
         <span>↑↓ navigate · Enter toggle</span>
         <span>Esc close</span>
       </div>

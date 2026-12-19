@@ -1,7 +1,9 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
+import { AnimatePresence, motion } from "motion/react";
 import Markdown from "react-markdown";
 import {
   ArrowLeft,
@@ -14,9 +16,15 @@ import {
   Paperclip,
   X,
 } from "lucide-react";
+import {
+  useDismissFloatingLayersOnOpen,
+  useFullscreenOverlayRegistration,
+  useIsClient,
+} from "@/hooks/use-floating-layer";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import { resolveBlockPresentation } from "@/lib/block-media";
 import { isSafeHttpUrl } from "@/lib/media-url";
+import { glassPopoverVariants } from "@/lib/motion";
 import type { BlockSummary, ConnectionWithBlock } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -38,6 +46,10 @@ export function PresentationMode({
   const [index, setIndex] = useState(initialIndex);
   const [showInfo, setShowInfo] = useState(true);
   const containerRef = useRef<HTMLDivElement>(null);
+  const isClient = useIsClient();
+
+  useDismissFloatingLayersOnOpen(true);
+  useFullscreenOverlayRegistration(true, "presentation-mode");
 
   useModalAccessibility({
     containerRef,
@@ -114,7 +126,9 @@ export function PresentationMode({
       (effectiveType === "Media" && !safeIframe) ||
       Boolean(presentation?.isImageFile));
 
-  return (
+  if (!isClient) return null;
+
+  return createPortal(
     <div
       ref={containerRef}
       role="dialog"
@@ -399,51 +413,60 @@ export function PresentationMode({
         )}
 
         {/* Toggleable Caption / Description Overlay (`I`) */}
-        {showInfo && activeBlock && (
-          <aside className="arena-spec-surface arena-spec-popover absolute right-6 bottom-5 left-6 z-20 mx-auto max-w-3xl rounded-xl px-5 py-3.5">
-            <div className="flex flex-wrap items-baseline justify-between gap-3">
-              <div className="min-w-0">
-                <h3 className="truncate text-sm font-medium text-arena-fg">
-                  {presentation?.displayTitle || `Untitled ${activeBlock.type}`}
-                </h3>
-                {presentation?.webSnippet && (
-                  <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-arena-fg-secondary">
-                    {presentation.webSnippet}
-                  </p>
-                )}
-              </div>
+        <AnimatePresence>
+          {showInfo && activeBlock && (
+            <motion.aside
+              key="presentation-caption-overlay"
+              variants={glassPopoverVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              className="arena-spec-surface arena-spec-popover absolute right-6 bottom-5 left-6 z-20 mx-auto max-w-3xl rounded-xl px-5 py-3.5"
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="truncate text-sm font-medium text-arena-fg">
+                    {presentation?.displayTitle || `Untitled ${activeBlock.type}`}
+                  </h3>
+                  {presentation?.webSnippet && (
+                    <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-arena-fg-secondary">
+                      {presentation.webSnippet}
+                    </p>
+                  )}
+                </div>
 
-              <div className="flex shrink-0 items-center gap-3 text-[11px] text-arena-fg-muted">
-                <span>{effectiveType ?? activeBlock.type}</span>
-                {activeBlock.origin === "arena_bridged" && (
-                  safeArenaUrl ? (
+                <div className="flex shrink-0 items-center gap-3 text-[11px] text-arena-fg-muted">
+                  <span>{effectiveType ?? activeBlock.type}</span>
+                  {activeBlock.origin === "arena_bridged" && (
+                    safeArenaUrl ? (
+                      <a
+                        href={safeArenaUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-medium text-arena-fg underline underline-offset-2"
+                      >
+                        ↗ Are.na
+                      </a>
+                    ) : (
+                      <span className="font-medium text-arena-fg">↗ Are.na</span>
+                    )
+                  )}
+                  {safeSourceUrl && (
                     <a
-                      href={safeArenaUrl}
+                      href={safeSourceUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="font-medium text-arena-fg underline underline-offset-2"
+                      className="inline-flex items-center gap-1 hover:text-arena-fg hover:underline"
                     >
-                      ↗ Are.na
+                      <span>Source</span>
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
                     </a>
-                  ) : (
-                    <span className="font-medium text-arena-fg">↗ Are.na</span>
-                  )
-                )}
-                {safeSourceUrl && (
-                  <a
-                    href={safeSourceUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 hover:text-arena-fg hover:underline"
-                  >
-                    <span>Source</span>
-                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                  </a>
-                )}
+                  )}
+                </div>
               </div>
-            </div>
-          </aside>
-        )}
+            </motion.aside>
+          )}
+        </AnimatePresence>
       </div>
 
       {/* Subtle Keyboard Hint Footer */}
@@ -456,6 +479,7 @@ export function PresentationMode({
           </span>
         )}
       </footer>
-    </div>
+    </div>,
+    document.body
   );
 }

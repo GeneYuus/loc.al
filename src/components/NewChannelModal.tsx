@@ -1,10 +1,15 @@
 "use client";
 
 import React, { useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { X } from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
+import {
+  useDismissFloatingLayersOnOpen,
+  useIsClient,
+} from "@/hooks/use-floating-layer";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import { backdropVariants, glassModalVariants } from "@/lib/motion";
 import type { ChannelVisibility } from "@/lib/tokens";
@@ -59,6 +64,9 @@ export function NewChannelModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const isClient = useIsClient();
+
+  useDismissFloatingLayersOnOpen(open);
 
   useModalAccessibility({
     containerRef: dialogRef,
@@ -116,7 +124,9 @@ export function NewChannelModal({
     }
   };
 
-  return (
+  if (!isClient) return null;
+
+  return createPortal(
     <AnimatePresence>
       {open && (
         <motion.div
@@ -146,7 +156,7 @@ export function NewChannelModal({
         <div className="mb-2 flex justify-center min-[521px]:hidden" aria-hidden="true">
           <span className="arena-sheet-handle" />
         </div>
-        <div className="flex items-center justify-between gap-4 border-b border-arena-border pb-4">
+        <div className="flex items-center justify-between gap-4 border-b border-[var(--arena-glass-border)] pb-4">
           <h2
             id="new-channel-title"
             className="text-base font-medium text-arena-fg"
@@ -240,7 +250,7 @@ export function NewChannelModal({
             </p>
           )}
 
-          <div className="flex items-center justify-end gap-3 border-t border-arena-border pt-4">
+          <div className="flex items-center justify-end gap-3 border-t border-[var(--arena-glass-border)] pt-4">
             <button
               type="button"
               onClick={onClose}
@@ -260,6 +270,7 @@ export function NewChannelModal({
           </LiquidGlassSurface>
         </motion.div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 }

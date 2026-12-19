@@ -1,11 +1,16 @@
 "use client";
 
 import React, { useCallback, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { AnimatePresence, motion } from "motion/react";
 import { ArrowRight, Check, ExternalLink, RefreshCw, Unlink, X } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
 import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
+import {
+  useDismissFloatingLayersOnOpen,
+  useIsClient,
+} from "@/hooks/use-floating-layer";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import { backdropVariants, glassModalVariants } from "@/lib/motion";
 import type { ArenaConnectionSummary, SyncRunSummary } from "@/lib/types";
@@ -29,11 +34,14 @@ export function ArenaConnectModal({
   const [warning, setWarning] = useState<string | null>(null);
   const [syncSocialGraph, setSyncSocialGraph] = useState(true);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const isClient = useIsClient();
 
   const isBusy = phase !== "idle";
   const handleClose = useCallback(() => {
     if (!isBusy) onClose();
   }, [isBusy, onClose]);
+
+  useDismissFloatingLayersOnOpen(open);
 
   useModalAccessibility({
     containerRef: dialogRef,
@@ -168,7 +176,9 @@ export function ArenaConnectModal({
     }
   };
 
-  return (
+  if (!isClient) return null;
+
+  return createPortal(
     <AnimatePresence>
       {open && (
         <motion.div
@@ -195,7 +205,7 @@ export function ArenaConnectModal({
             exit="exit"
             className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl text-arena-fg"
           >
-        <div className="flex items-center justify-between gap-4 border-b border-arena-border px-5 py-4">
+        <div className="flex items-center justify-between gap-4 border-b border-[var(--arena-glass-border)] px-5 py-4">
           <h2
             id="arena-connect-modal-title"
             className="text-sm font-medium text-arena-fg"
@@ -374,6 +384,7 @@ export function ArenaConnectModal({
           </LiquidGlassSurface>
         </motion.div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 }

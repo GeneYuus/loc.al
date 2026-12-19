@@ -1,9 +1,11 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { AnimatePresence, motion } from "motion/react";
 import { RefreshCw, Upload } from "lucide-react";
 import { AddBlockCard } from "@/components/AddBlockCard";
 import { useChromeChannelContext } from "@/components/AppChrome";
@@ -16,8 +18,13 @@ import {
   useInfiniteScrollBatch,
 } from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
+import {
+  useDismissFloatingLayersOnOpen,
+  useIsClient,
+} from "@/hooks/use-floating-layer";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import { subscribeBlockCreatedEvent } from "@/lib/create-flow";
+import { backdropVariants } from "@/lib/motion";
 import {
   buildUrlWithParams,
   DEFAULT_GRID_PAGE_SIZE,
@@ -44,8 +51,8 @@ import type {
 } from "@/lib/types";
 import {
   DEFAULT_UPLOAD_CONCURRENCY,
-  parseApiJsonSafe,
   runBoundedQueue,
+  streamUploadFileWithProgress,
   validateUploadFile,
 } from "@/lib/upload-queue";
 import {
@@ -151,12 +158,16 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
 
   // Drag-and-drop file upload overlay & overlapping-drop accumulator
   const [isFileDragging, setIsFileDragging] = useState(false);
+  const isClient = useIsClient();
+  useDismissFloatingLayersOnOpen(isFileDragging);
   const dragDepthRef = useRef(0);
   const activeUploadRef = useRef<{
     inFlight: number;
     total: number;
     completed: number;
     failed: number;
+    bytesTotal: number;
+    bytesLoadedByFile: Map<string, number>;
     firstError: string | null;
     createdBlockIds: string[];
     lastArenaSync: ArenaSyncFeedback | null;
@@ -166,6 +177,8 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     total: 0,
     completed: 0,
     failed: 0,
+    bytesTotal: 0,
+    bytesLoadedByFile: new Map(),
     firstError: null,
     createdBlockIds: [],
     lastArenaSync: null,
@@ -852,24 +865,44 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
       const batch = activeUploadRef.current;
       cancelUploadToastDismiss();
 
+      const batchBytes = droppedFiles.reduce(
+        (sum, f) => sum + Math.max(0, f.size),
+        0
+      );
       if (batch.inFlight === 0) {
         batch.total = droppedFiles.length;
         batch.completed = 0;
         batch.failed = 0;
+        batch.bytesTotal = batchBytes;
+        batch.bytesLoadedByFile.clear();
         batch.firstError = null;
         batch.createdBlockIds = [];
         batch.lastArenaSync = null;
         batch.authRequired = false;
       } else {
         batch.total += droppedFiles.length;
+        batch.bytesTotal += batchBytes;
       }
       batch.inFlight += 1;
+
+      const sumLoadedBytes = () => {
+        let total = 0;
+        for (const v of batch.bytesLoadedByFile.values()) {
+          total += v;
+        }
+        return total;
+      };
+
+      const batchSeed = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      let lastToastEmitAt = 0;
 
       publishUploadToast({
         active: true,
         total: batch.total,
         completed: batch.completed,
         failed: batch.failed,
+        bytesLoaded: sumLoadedBytes(),
+        bytesTotal: batch.bytesTotal,
         currentFileName: droppedFiles[0]?.name ?? null,
         errorMessage: batch.firstError,
       });
@@ -878,43 +911,61 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
         const results = await runBoundedQueue(
           droppedFiles,
           DEFAULT_UPLOAD_CONCURRENCY,
-          async (file) => {
+          async (file, fileIndex) => {
+            const fileKey = `${batchSeed}:${fileIndex}:${file.name}:${file.size}`;
             const validationError = validateUploadFile(file);
             if (validationError) {
               batch.failed += 1;
+              batch.bytesLoadedByFile.set(fileKey, Math.max(0, file.size));
               if (!batch.firstError) batch.firstError = validationError;
               publishUploadToast({
                 active: true,
                 total: batch.total,
                 completed: batch.completed,
                 failed: batch.failed,
+                bytesLoaded: sumLoadedBytes(),
+                bytesTotal: batch.bytesTotal,
                 currentFileName: file.name,
                 errorMessage: batch.firstError,
               });
               return;
             }
 
-            const formData = new FormData();
-            formData.append("file", file);
-            formData.append("channelId", currentChannel.id);
-
             try {
-              const res = await fetch("/api/blocks", {
-                method: "POST",
-                body: formData,
+              const parsed = await streamUploadFileWithProgress<{
+                connection?: ConnectionWithBlock;
+                arenaSync?: ArenaSyncFeedback;
+                error?: string;
+              }>({
+                file,
+                channelId: currentChannel.id,
+                onProgress: (loaded) => {
+                  batch.bytesLoadedByFile.set(fileKey, loaded);
+                  const now = Date.now();
+                  if (now - lastToastEmitAt >= 90) {
+                    lastToastEmitAt = now;
+                    publishUploadToast({
+                      active: true,
+                      total: batch.total,
+                      completed: batch.completed,
+                      failed: batch.failed,
+                      bytesLoaded: sumLoadedBytes(),
+                      bytesTotal: batch.bytesTotal,
+                      currentFileName: file.name,
+                      errorMessage: batch.firstError,
+                    });
+                  }
+                },
               });
-              if (res.status === 401) {
+
+              if (parsed.status === 401) {
                 batch.authRequired = true;
                 batch.failed += 1;
                 return;
               }
-              const parsed = await parseApiJsonSafe<{
-                connection?: ConnectionWithBlock;
-                arenaSync?: ArenaSyncFeedback;
-                error?: string;
-              }>(res);
               if (parsed.ok && parsed.data?.connection) {
                 batch.completed += 1;
+                batch.bytesLoadedByFile.set(fileKey, Math.max(0, file.size));
                 batch.createdBlockIds.push(parsed.data.connection.block.id);
                 if (parsed.data.arenaSync) {
                   batch.lastArenaSync = parsed.data.arenaSync;
@@ -927,11 +978,14 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
                   total: batch.total,
                   completed: batch.completed,
                   failed: batch.failed,
+                  bytesLoaded: sumLoadedBytes(),
+                  bytesTotal: batch.bytesTotal,
                   currentFileName: file.name,
                   errorMessage: batch.firstError,
                 });
               } else {
                 batch.failed += 1;
+                batch.bytesLoadedByFile.set(fileKey, Math.max(0, file.size));
                 if (!batch.firstError) {
                   batch.firstError =
                     parsed.error ?? `Failed to upload ${file.name}.`;
@@ -941,12 +995,15 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
                   total: batch.total,
                   completed: batch.completed,
                   failed: batch.failed,
+                  bytesLoaded: sumLoadedBytes(),
+                  bytesTotal: batch.bytesTotal,
                   currentFileName: file.name,
                   errorMessage: batch.firstError,
                 });
               }
             } catch {
               batch.failed += 1;
+              batch.bytesLoadedByFile.set(fileKey, Math.max(0, file.size));
               if (!batch.firstError) {
                 batch.firstError = `Network error uploading ${file.name}.`;
               }
@@ -955,6 +1012,8 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
                 total: batch.total,
                 completed: batch.completed,
                 failed: batch.failed,
+                bytesLoaded: sumLoadedBytes(),
+                bytesTotal: batch.bytesTotal,
                 currentFileName: file.name,
                 errorMessage: batch.firstError,
               });
@@ -992,6 +1051,8 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
       batch.total = 0;
       batch.completed = 0;
       batch.failed = 0;
+      batch.bytesTotal = 0;
+      batch.bytesLoadedByFile.clear();
       batch.firstError = null;
       batch.createdBlockIds = [];
       batch.lastArenaSync = null;
@@ -1075,20 +1136,33 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
       onDragLeave={handleCanvasDragLeave}
       onDrop={handleCanvasDrop}
     >
-      {/* Drag-and-drop Upload Veil */}
-      {isFileDragging && (
-        <div className="pointer-events-none fixed inset-4 z-40 flex items-center justify-center rounded-[3px] border-2 border-dashed border-arena-fg bg-arena-bg/90">
-          <div className="flex flex-col items-center gap-2 text-center">
-            <Upload className="h-6 w-6 text-arena-fg" aria-hidden="true" />
-            <p className="text-sm font-medium text-arena-fg">
-              Drop files to upload to {channel?.title ?? "this channel"}
-            </p>
-            <p className="text-xs text-arena-fg-muted">
-              PNG, JPEG, WebP, GIF, AVIF, HEIC, SVG, PDF, MP4, WebM, MOV, MP3, M4A, WAV, OGG, FLAC, TXT, Markdown
-            </p>
-          </div>
-        </div>
-      )}
+      {/* Drag-and-drop Upload Veil — Portaled at z-[58], clears desktop header */}
+      {isClient &&
+        createPortal(
+          <AnimatePresence>
+            {isFileDragging && (
+              <motion.div
+                key="channel-drag-upload-veil"
+                variants={backdropVariants}
+                initial="hidden"
+                animate="visible"
+                exit="exit"
+                className="pointer-events-none fixed inset-4 z-[58] flex items-center justify-center rounded-[var(--arena-radius-2)] border-2 border-dashed border-arena-fg bg-arena-bg/92 min-[521px]:top-[67px]"
+              >
+                <div className="flex max-w-md flex-col items-center gap-2 px-6 text-center">
+                  <Upload className="h-6 w-6 text-arena-fg" aria-hidden="true" />
+                  <p className="text-sm font-medium text-arena-fg">
+                    Drop files to upload to {channel?.title ?? "this channel"}
+                  </p>
+                  <p className="text-xs text-arena-fg-muted">
+                    Images (PNG, JPEG, WebP, GIF, AVIF, JXL, TIFF, PSD, HEIC, SVG), Video, Audio, PDF, 3D, Fonts, Data &amp; Archives · up to 500 MB
+                  </p>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>,
+          document.body
+        )}
 
       <main className="arena-page-shell">
         {loading ? (

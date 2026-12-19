@@ -259,6 +259,8 @@ export interface BridgeRemoteBlockPreview {
   sourceUrl: string | null;
   previewImageUrl: string | null;
   thumbnailUrl: string | null;
+  imageContentType?: string | null;
+  attachmentUrl?: string | null;
   attachmentFilename: string | null;
   attachmentContentType: string | null;
   attachmentFileSize: number | null;

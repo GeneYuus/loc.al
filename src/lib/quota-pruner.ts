@@ -54,7 +54,7 @@ export const DEFAULT_ONLINE_BLOCK_CAP = 200;
 export const DEFAULT_PRUNE_HIGH_WATER = 185;
 export const DEFAULT_PRUNE_LOW_WATER = 160;
 
-const MAX_IMAGE_MIRROR_BYTES = 25 * 1024 * 1024;
+const MAX_IMAGE_MIRROR_BYTES = 50 * 1024 * 1024;
 const MAX_ATTACHMENT_MIRROR_BYTES = 50 * 1024 * 1024;
 
 export interface PruneCandidateRecord {

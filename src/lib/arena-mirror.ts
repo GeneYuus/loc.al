@@ -161,7 +161,8 @@ function isArenaBlockSubject(subject: unknown): subject is ArenaBlock {
     type === "Text" ||
     type === "Link" ||
     type === "Attachment" ||
-    type === "Embed"
+    type === "Embed" ||
+    type === "Media"
   );
 }
 
