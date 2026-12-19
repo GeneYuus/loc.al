@@ -162,6 +162,7 @@ export interface BlockSummary {
   altText: string | null;
   localFilePath: string | null;
   thumbFilePath: string | null;
+  fallbackMediaUrls?: string[];
   mimeType: string | null;
   fileSizeBytes: number | null;
   width: number | null;
@@ -904,6 +905,12 @@ export interface DiscoveryFeedItem {
   authorSlug: string | null;
   thumbPath: string | null;
   remoteThumbUrl: string | null;
+  localFilePath?: string | null;
+  originalImageUrl?: string | null;
+  attachmentUrl?: string | null;
+  mimeType?: string | null;
+  embedHtml?: string | null;
+  fallbackMediaUrls?: string[];
   connectionsCount: number;
   publishedAt: string;
   lastShownAt: string | null;

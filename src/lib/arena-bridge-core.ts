@@ -72,7 +72,7 @@ import type {
 } from "@/lib/types";
 
 import { BLOCK_REPAIR_VERSION } from "@/lib/block-repair";
-import { isSafeHttpUrl } from "@/lib/media-url";
+import { isSafeHttpUrl, toMediaUrl } from "@/lib/media-url";
 
 if (typeof window !== "undefined") {
   throw new Error("arena-bridge-core must never be imported in client code.");
@@ -644,8 +644,11 @@ async function inspectLocalVaultTarget(params: {
       descriptionMd: b.descriptionMd,
       contentMd: b.contentMd,
       sourceUrl: b.sourceUrl,
-      thumbnailUrl: b.thumbFilePath || b.localFilePath,
-      previewImageUrl: b.localFilePath || b.thumbFilePath,
+      thumbnailUrl: toMediaUrl(b.thumbFilePath || b.localFilePath),
+      previewImageUrl: toMediaUrl(b.localFilePath || b.thumbFilePath),
+      imageContentType: b.mimeType?.startsWith("image/") ? b.mimeType : null,
+      attachmentUrl:
+        b.type === "Attachment" ? toMediaUrl(b.localFilePath) : null,
       attachmentFilename:
         b.type === "Attachment" ? b.title || b.localFilePath : null,
       attachmentContentType: b.mimeType,

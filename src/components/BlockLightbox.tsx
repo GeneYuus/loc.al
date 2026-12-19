@@ -263,8 +263,22 @@ export function BlockLightbox({
   );
   const [block, setBlock] = useState<BlockDetail | null>(initialResolved.detail);
   const [loadedBlockId, setLoadedBlockId] = useState<string | null>(
-    initialResolved.detail && !initialResolved.isOptimistic ? (blockId ?? null) : null
+    initialResolved.detail && !initialResolved.isOptimistic ? blockId ?? null : null
   );
+  const [healedMediaState, setHealedMediaState] = useState<{
+    key: string;
+    localMediaUrl: string | null;
+    thumbMediaUrl: string | null;
+    mimeType: string | null;
+    fallbackMediaUrls: string[];
+  } | null>(null);
+  const [pdfHealSettledKey, setPdfHealSettledKey] = useState<string | null>(
+    null
+  );
+  const [linkPreviewIdx, setLinkPreviewIdx] = useState<{
+    key: string;
+    index: number;
+  }>({ key: "", index: 0 });
   const [reloadTick, setReloadTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -636,16 +650,112 @@ export function BlockLightbox({
     };
   }, [blockId, isEphemeralDiscovery, reloadTick]);
 
-  // Fetch deep inspection metadata (EXIF/ICC/megapixels, archive tree, CSV/JSON preview, local-only reason)
-  const inspectableBlockId =
-    !isEphemeralDiscovery &&
-    block &&
-    block.localFilePath &&
-    (block.type === "Image" ||
-      block.type === "Attachment" ||
-      block.type === "Media")
-      ? block.id
+  const currentItemKey = isEphemeralDiscovery
+    ? discoveryItem?.id ?? ""
+    : blockId ?? "";
+  const activeHealedMedia =
+    healedMediaState && healedMediaState.key === currentItemKey
+      ? healedMediaState
       : null;
+
+  const requestMediaHeal = useCallback(
+    async (mode: "image" | "asset"): Promise<string[]> => {
+      if (!currentItemKey) return [];
+      const payload: {
+        blockId?: string;
+        discoveryItemId?: string;
+        arenaBlockId?: number;
+        mode: "image" | "asset";
+      } = { mode };
+
+      if (isEphemeralDiscovery && discoveryItem) {
+        if (discoveryItem.discoveryItemId) {
+          payload.discoveryItemId = discoveryItem.discoveryItemId;
+        }
+        if (typeof discoveryItem.arenaBlockId === "number") {
+          payload.arenaBlockId = discoveryItem.arenaBlockId;
+        }
+      } else if (block) {
+        if (!block.id.startsWith("arena-")) {
+          payload.blockId = block.id;
+        }
+        if (typeof block.arenaBlockId === "number") {
+          payload.arenaBlockId = block.arenaBlockId;
+        }
+      } else if (blockId && !blockId.startsWith("arena-")) {
+        payload.blockId = blockId;
+      }
+
+      if (
+        !payload.blockId &&
+        !payload.discoveryItemId &&
+        typeof payload.arenaBlockId !== "number"
+      ) {
+        return [];
+      }
+
+      try {
+        const res = await fetch("/api/media/heal", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) return [];
+        const data = (await res.json()) as {
+          localMediaUrl?: string | null;
+          thumbMediaUrl?: string | null;
+          mimeType?: string | null;
+          fallbackMediaUrls?: string[];
+        };
+        const fallbacks = Array.isArray(data.fallbackMediaUrls)
+          ? data.fallbackMediaUrls.filter((u): u is string => isSafeHttpUrl(u))
+          : [];
+        setHealedMediaState({
+          key: currentItemKey,
+          localMediaUrl: data.localMediaUrl ?? null,
+          thumbMediaUrl: data.thumbMediaUrl ?? null,
+          mimeType: data.mimeType ?? null,
+          fallbackMediaUrls: fallbacks,
+        });
+        return Array.from(
+          new Set(
+            [data.localMediaUrl, data.thumbMediaUrl, ...fallbacks].filter(
+              (u): u is string => Boolean(u && u.trim())
+            )
+          )
+        );
+      } catch {
+        return [];
+      }
+    },
+    [block, blockId, currentItemKey, discoveryItem, isEphemeralDiscovery]
+  );
+
+  // Fetch deep inspection metadata (EXIF/ICC/megapixels, archive tree, CSV/JSON preview, local-only reason)
+  // Now also supports ephemeral Explore Are.na items (`arena-<id>`) so EPUBs & archives inspect inline!
+  const inspectableBlockId = (() => {
+    if (isEphemeralDiscovery && discoveryItem) {
+      if (
+        typeof discoveryItem.arenaBlockId === "number" &&
+        (discoveryItem.type === "Attachment" ||
+          discoveryItem.type === "Image" ||
+          discoveryItem.type === "Media")
+      ) {
+        return `arena-${discoveryItem.arenaBlockId}`;
+      }
+      return null;
+    }
+    if (
+      block &&
+      (block.localFilePath || block.arenaBlockId) &&
+      (block.type === "Image" ||
+        block.type === "Attachment" ||
+        block.type === "Media")
+    ) {
+      return block.id;
+    }
+    return null;
+  })();
   const inspectionKey = inspectableBlockId
     ? `${inspectableBlockId}:${reloadTick}`
     : null;
@@ -936,14 +1046,52 @@ export function BlockLightbox({
   };
 
   // Unified display view for either local block or ephemeral Discovery item
-  const blockPresentation = useMemo(
-    () => (block ? resolveBlockPresentation(block) : null),
-    [block]
-  );
+  const blockPresentation = useMemo(() => {
+    if (isEphemeralDiscovery && discoveryItem) {
+      const effectiveLocal =
+        activeHealedMedia?.localMediaUrl ||
+        discoveryItem.localFilePath ||
+        (discoveryItem.type === "Attachment"
+          ? discoveryItem.attachmentUrl || null
+          : null) ||
+        discoveryItem.originalImageUrl ||
+        discoveryItem.thumbPath ||
+        discoveryItem.remoteThumbUrl ||
+        null;
+      const effectiveThumb =
+        activeHealedMedia?.thumbMediaUrl ||
+        discoveryItem.thumbPath ||
+        discoveryItem.remoteThumbUrl ||
+        null;
+      return resolveBlockPresentation({
+        type: discoveryItem.type,
+        title: discoveryItem.title,
+        descriptionMd: discoveryItem.descriptionMd,
+        contentMd: discoveryItem.contentMd,
+        sourceUrl: discoveryItem.sourceUrl,
+        embedHtml: discoveryItem.embedHtml ?? null,
+        localFilePath: effectiveLocal,
+        thumbFilePath: effectiveThumb,
+        mimeType: activeHealedMedia?.mimeType ?? discoveryItem.mimeType ?? null,
+        linkedChannelId: null,
+        linkedChannel: null,
+      });
+    }
+    if (!block) return null;
+    if (activeHealedMedia) {
+      return resolveBlockPresentation({
+        ...block,
+        localFilePath: activeHealedMedia.localMediaUrl ?? block.localFilePath,
+        thumbFilePath: activeHealedMedia.thumbMediaUrl ?? block.thumbFilePath,
+        mimeType: activeHealedMedia.mimeType ?? block.mimeType,
+      });
+    }
+    return resolveBlockPresentation(block);
+  }, [activeHealedMedia, block, discoveryItem, isEphemeralDiscovery]);
 
-  const displayType = isEphemeralDiscovery
-    ? discoveryItem!.type
-    : blockPresentation?.effectiveType ?? block?.type ?? "Block";
+  const displayType =
+    blockPresentation?.effectiveType ??
+    (isEphemeralDiscovery ? discoveryItem!.type : block?.type ?? "Block");
   const displayTitle = isEphemeralDiscovery
     ? discoveryItem!.title
     : block?.title ?? null;
@@ -954,7 +1102,10 @@ export function BlockLightbox({
     ? discoveryItem!.contentMd
     : block?.contentMd ?? null;
   const displayWebSnippet = isEphemeralDiscovery
-    ? discoveryItem!.contentMd || discoveryItem!.descriptionMd || null
+    ? blockPresentation?.webSnippet ??
+      discoveryItem!.contentMd ??
+      discoveryItem!.descriptionMd ??
+      null
     : blockPresentation?.webSnippet ?? displayContent ?? displayDescription ?? null;
   const displayAuthor = isEphemeralDiscovery
     ? discoveryItem!.authorName || discoveryItem!.authorSlug || "Are.na"
@@ -962,6 +1113,9 @@ export function BlockLightbox({
   const displayDate = isEphemeralDiscovery
     ? discoveryItem!.publishedAt
     : block?.createdAt ?? null;
+  const displayMimeType =
+    activeHealedMedia?.mimeType ??
+    (isEphemeralDiscovery ? discoveryItem!.mimeType ?? null : block?.mimeType ?? null);
 
   const mirroredDate = (() => {
     if (
@@ -984,19 +1138,110 @@ export function BlockLightbox({
     return block.localAddedAt;
   })();
 
-  const originalMediaUrl = isEphemeralDiscovery
-    ? toMediaUrl(discoveryItem!.thumbPath) ||
-      (isSafeHttpUrl(discoveryItem!.remoteThumbUrl) ? discoveryItem!.remoteThumbUrl : null)
-    : blockPresentation?.originalMediaUrl ?? toMediaUrl(block?.localFilePath);
+  const originalMediaUrl =
+    activeHealedMedia?.localMediaUrl ||
+    blockPresentation?.originalMediaUrl ||
+    (isEphemeralDiscovery
+      ? toMediaUrl(discoveryItem!.localFilePath || discoveryItem!.thumbPath) ||
+        (isSafeHttpUrl(discoveryItem!.attachmentUrl)
+          ? discoveryItem!.attachmentUrl
+          : null) ||
+        (isSafeHttpUrl(discoveryItem!.originalImageUrl)
+          ? discoveryItem!.originalImageUrl
+          : null) ||
+        (isSafeHttpUrl(discoveryItem!.remoteThumbUrl)
+          ? discoveryItem!.remoteThumbUrl
+          : null)
+      : toMediaUrl(block?.localFilePath));
 
-  const previewImageUrl = isEphemeralDiscovery
-    ? originalMediaUrl
-    : blockPresentation?.previewImageUrl ??
-      toMediaUrl(block?.localFilePath || block?.thumbFilePath);
+  const previewImageUrl =
+    activeHealedMedia?.thumbMediaUrl ||
+    blockPresentation?.previewImageUrl ||
+    (isEphemeralDiscovery
+      ? toMediaUrl(discoveryItem!.thumbPath) ||
+        (isSafeHttpUrl(discoveryItem!.remoteThumbUrl)
+          ? discoveryItem!.remoteThumbUrl
+          : null) ||
+        (isSafeHttpUrl(discoveryItem!.originalImageUrl)
+          ? discoveryItem!.originalImageUrl
+          : null)
+      : toMediaUrl(block?.thumbFilePath || block?.localFilePath));
 
-  const lightboxImageUrl = isEphemeralDiscovery
-    ? originalMediaUrl
-    : blockPresentation?.lightboxImageUrl ?? previewImageUrl;
+  const lightboxImageUrl = blockPresentation?.lightboxImageUrl ?? previewImageUrl;
+
+  // Ordered fallback URLs (local thumb -> healed URLs -> Are.na CDN resolutions)
+  const imageFallbackUrls = useMemo(() => {
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    const push = (candidate: string | null | undefined) => {
+      if (!candidate || typeof candidate !== "string") return;
+      const trimmed = candidate.trim();
+      if (!trimmed || seen.has(trimmed)) return;
+      seen.add(trimmed);
+      ordered.push(trimmed);
+    };
+    push(previewImageUrl);
+    if (activeHealedMedia) {
+      push(activeHealedMedia.thumbMediaUrl);
+      push(activeHealedMedia.localMediaUrl);
+      for (const u of activeHealedMedia.fallbackMediaUrls) push(u);
+    }
+    if (isEphemeralDiscovery && discoveryItem) {
+      push(toMediaUrl(discoveryItem.thumbPath));
+      push(discoveryItem.originalImageUrl);
+      push(discoveryItem.remoteThumbUrl);
+      if (discoveryItem.fallbackMediaUrls) {
+        for (const u of discoveryItem.fallbackMediaUrls) push(u);
+      }
+    } else if (block) {
+      push(toMediaUrl(block.thumbFilePath));
+      if (block.fallbackMediaUrls) {
+        for (const u of block.fallbackMediaUrls) push(u);
+      }
+    }
+    return ordered;
+  }, [activeHealedMedia, block, discoveryItem, isEphemeralDiscovery, previewImageUrl]);
+
+  // Auto-heal remote S3/Are.na PDFs into local same-origin storage so inline framing always works
+  const pdfNeedsLocalHeal = Boolean(
+    displayType === "Attachment" &&
+      blockPresentation?.isPdfFile &&
+      originalMediaUrl &&
+      /^https?:\/\//i.test(originalMediaUrl) &&
+      !activeHealedMedia?.localMediaUrl &&
+      (isEphemeralDiscovery
+        ? Boolean(discoveryItem?.discoveryItemId || discoveryItem?.arenaBlockId)
+        : Boolean(block?.id || block?.arenaBlockId))
+  );
+
+  const isHealingPdf = Boolean(
+    pdfNeedsLocalHeal &&
+      currentItemKey &&
+      pdfHealSettledKey !== currentItemKey
+  );
+
+  useEffect(() => {
+    if (!pdfNeedsLocalHeal || !currentItemKey) return;
+    let cancelled = false;
+    const timerId = window.setTimeout(() => {
+      void requestMediaHeal("asset").finally(() => {
+        if (!cancelled) {
+          setPdfHealSettledKey(currentItemKey);
+        }
+      });
+    }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timerId);
+    };
+  }, [currentItemKey, pdfNeedsLocalHeal, requestMediaHeal]);
+
+  const isEpubArchive = Boolean(
+    blockPresentation?.isArchiveFile &&
+      ((displayMimeType ?? "").toLowerCase() === "application/epub+zip" ||
+        /\.epub(?:\?|$|#)/i.test(originalMediaUrl ?? "") ||
+        /\.epub$/i.test((displayTitle ?? "").trim()))
+  );
 
   const rawSourceUrl = isEphemeralDiscovery
     ? discoveryItem!.sourceUrl
@@ -1177,16 +1422,19 @@ export function BlockLightbox({
                       ? previewImageUrl
                       : null
                   }
+                  fallbackSrcs={imageFallbackUrls}
                   downloadUrl={originalMediaUrl}
+                  arenaUrl={arenaProvenanceUrl}
                   alt={block?.altText || displayTitle || "Image block"}
                   title={displayTitle}
-                  mimeType={block?.mimeType}
+                  mimeType={displayMimeType}
                   knownWidth={resolvedWidth}
                   knownHeight={resolvedHeight}
                   megapixels={resolvedMp}
                   isAnimated={blockPresentation?.isAnimatedImage}
                   chipLabel={blockPresentation?.attachmentChip}
                   onZoomStateChange={setStageZoomed}
+                  onRequestHeal={() => requestMediaHeal("image")}
                 />
               ) : (
                 <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-8 py-12 text-center">
@@ -1194,9 +1442,9 @@ export function BlockLightbox({
                   <p className="text-sm font-medium text-arena-fg">
                     {displayTitle || "Image block"}
                   </p>
-                  {block?.mimeType && (
+                  {displayMimeType && (
                     <p className="arena-mono-axis text-xs text-arena-fg-muted">
-                      {block.mimeType}
+                      {displayMimeType}
                     </p>
                   )}
                   {originalMediaUrl && (
@@ -1220,37 +1468,48 @@ export function BlockLightbox({
             )}
 
             {/* LINK */}
-            {displayType === "Link" && (
-              <div className="flex w-full max-w-2xl flex-col items-center gap-4 px-4 min-[521px]:px-0">
-                {previewImageUrl && (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={previewImageUrl}
-                    alt={block?.altText || displayTitle || "Link preview"}
-                    decoding="async"
-                    fetchPriority="high"
-                    referrerPolicy="no-referrer"
-                    className="max-[520px]:max-h-[38dvh] w-auto max-w-full object-contain min-[521px]:max-h-[58dvh]"
-                  />
-                )}
-                {displayWebSnippet && (
-                  <div className="w-full max-w-[58ch] rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-6 py-5">
-                    <MarkdownProse content={displayWebSnippet} />
-                  </div>
-                )}
-                {safeSourceUrl && (
-                  <a
-                    href={safeSourceUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex max-w-full items-center gap-2 border-b border-arena-border pb-1 text-sm text-arena-fg hover:border-arena-fg"
-                  >
-                    <span className="truncate">{safeSourceUrl}</span>
-                    <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  </a>
-                )}
-              </div>
-            )}
+            {displayType === "Link" && (() => {
+              const linkIdx =
+                linkPreviewIdx.key === currentItemKey ? linkPreviewIdx.index : 0;
+              const linkPreviewSrc = imageFallbackUrls[linkIdx] ?? null;
+              return (
+                <div className="flex w-full max-w-2xl flex-col items-center gap-4 px-4 min-[521px]:px-0">
+                  {linkPreviewSrc && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={linkPreviewSrc}
+                      alt={block?.altText || displayTitle || "Link preview"}
+                      decoding="async"
+                      fetchPriority="high"
+                      referrerPolicy="no-referrer"
+                      onError={() =>
+                        setLinkPreviewIdx({
+                          key: currentItemKey,
+                          index: linkIdx + 1,
+                        })
+                      }
+                      className="max-[520px]:max-h-[38dvh] w-auto max-w-full object-contain min-[521px]:max-h-[58dvh]"
+                    />
+                  )}
+                  {displayWebSnippet && (
+                    <div className="w-full max-w-[58ch] rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-6 py-5">
+                      <MarkdownProse content={displayWebSnippet} />
+                    </div>
+                  )}
+                  {safeSourceUrl && (
+                    <a
+                      href={safeSourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex max-w-full items-center gap-2 border-b border-arena-border pb-1 text-sm text-arena-fg hover:border-arena-fg"
+                    >
+                      <span className="truncate">{safeSourceUrl}</span>
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* MEDIA */}
             {displayType === "Media" && (
@@ -1273,7 +1532,7 @@ export function BlockLightbox({
                     url={originalMediaUrl}
                     title={displayTitle || "Video"}
                     fileSizeBytes={block?.fileSizeBytes}
-                    mimeType={block?.mimeType}
+                    mimeType={displayMimeType}
                     posterUrl={
                       previewImageUrl && previewImageUrl !== originalMediaUrl
                         ? previewImageUrl
@@ -1286,7 +1545,7 @@ export function BlockLightbox({
                     url={originalMediaUrl}
                     title={displayTitle || "Audio"}
                     fileSizeBytes={block?.fileSizeBytes}
-                    mimeType={block?.mimeType}
+                    mimeType={displayMimeType}
                   />
                 ) : previewImageUrl ? (
                   <ZoomPanImageStage
@@ -1294,15 +1553,18 @@ export function BlockLightbox({
                     fallbackSrc={
                       previewImageUrl !== lightboxImageUrl ? previewImageUrl : null
                     }
+                    fallbackSrcs={imageFallbackUrls}
                     downloadUrl={originalMediaUrl}
+                    arenaUrl={arenaProvenanceUrl}
                     alt={block?.altText || displayTitle || "Media preview"}
                     title={displayTitle}
-                    mimeType={block?.mimeType}
+                    mimeType={displayMimeType}
                     knownWidth={resolvedWidth}
                     knownHeight={resolvedHeight}
                     megapixels={resolvedMp}
                     chipLabel={blockPresentation?.attachmentChip}
                     onZoomStateChange={setStageZoomed}
+                    onRequestHeal={() => requestMediaHeal("image")}
                   />
                 ) : null}
 
@@ -1328,6 +1590,16 @@ export function BlockLightbox({
                     url={originalMediaUrl}
                     title={displayTitle || "PDF Attachment"}
                     fileSizeBytes={block?.fileSizeBytes}
+                    coverImageUrl={
+                      previewImageUrl && previewImageUrl !== originalMediaUrl
+                        ? previewImageUrl
+                        : imageFallbackUrls.find((u) => u !== originalMediaUrl) ?? null
+                    }
+                    coverFallbackUrls={imageFallbackUrls.filter(
+                      (u) => u !== originalMediaUrl
+                    )}
+                    arenaUrl={arenaProvenanceUrl}
+                    healing={isHealingPdf}
                   />
                 ) : originalMediaUrl && blockPresentation?.isVideoFile ? (
                   <EnhancedMediaPlayer
@@ -1335,7 +1607,7 @@ export function BlockLightbox({
                     url={originalMediaUrl}
                     title={displayTitle || "Video attachment"}
                     fileSizeBytes={block?.fileSizeBytes}
-                    mimeType={block?.mimeType}
+                    mimeType={displayMimeType}
                   />
                 ) : originalMediaUrl && blockPresentation?.isAudioFile ? (
                   <EnhancedMediaPlayer
@@ -1343,13 +1615,13 @@ export function BlockLightbox({
                     url={originalMediaUrl}
                     title={displayTitle || "Audio attachment"}
                     fileSizeBytes={block?.fileSizeBytes}
-                    mimeType={block?.mimeType}
+                    mimeType={displayMimeType}
                   />
                 ) : originalMediaUrl && blockPresentation?.isFontFile ? (
                   <FontSpecimenViewer
                     url={originalMediaUrl}
                     title={displayTitle || "Font"}
-                    mimeType={block?.mimeType}
+                    mimeType={displayMimeType}
                     fileSizeBytes={block?.fileSizeBytes}
                   />
                 ) : originalMediaUrl && blockPresentation?.isModel3dFile ? (
@@ -1363,13 +1635,23 @@ export function BlockLightbox({
                     archive={inspection?.archive ?? null}
                     loading={inspectionLoading}
                     title={displayTitle || "Archive"}
+                    coverImageUrl={
+                      previewImageUrl && previewImageUrl !== originalMediaUrl
+                        ? previewImageUrl
+                        : imageFallbackUrls.find((u) => u !== originalMediaUrl) ?? null
+                    }
+                    coverFallbackUrls={imageFallbackUrls.filter(
+                      (u) => u !== originalMediaUrl
+                    )}
+                    arenaUrl={arenaProvenanceUrl}
+                    isEpub={isEpubArchive}
                   />
                 ) : blockPresentation?.isStructuredDataFile ? (
                   <DataDocumentViewer
                     data={inspection?.structuredData ?? null}
                     loading={inspectionLoading}
                     title={displayTitle || "Document"}
-                    mimeType={block?.mimeType}
+                    mimeType={displayMimeType}
                   />
                 ) : previewImageUrl ? (
                   <ZoomPanImageStage
@@ -1377,15 +1659,18 @@ export function BlockLightbox({
                     fallbackSrc={
                       previewImageUrl !== lightboxImageUrl ? previewImageUrl : null
                     }
+                    fallbackSrcs={imageFallbackUrls}
                     downloadUrl={originalMediaUrl}
+                    arenaUrl={arenaProvenanceUrl}
                     alt={block?.altText || displayTitle || "Attachment preview"}
                     title={displayTitle}
-                    mimeType={block?.mimeType}
+                    mimeType={displayMimeType}
                     knownWidth={resolvedWidth}
                     knownHeight={resolvedHeight}
                     megapixels={resolvedMp}
                     chipLabel={blockPresentation?.attachmentChip}
                     onZoomStateChange={setStageZoomed}
+                    onRequestHeal={() => requestMediaHeal("image")}
                   />
                 ) : (
                   <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-8 py-12 text-center">

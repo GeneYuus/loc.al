@@ -1,14 +1,16 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Download, Grid, Minus, Plus, RotateCcw } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Download, ExternalLink, Grid, Minus, Plus, RefreshCw, RotateCcw } from "lucide-react";
 import { ArenaIcon } from "@/components/ArenaIcon";
 import { cn } from "@/lib/utils";
 
 export interface ZoomPanImageStageProps {
   src: string;
   fallbackSrc?: string | null;
+  fallbackSrcs?: string[];
   downloadUrl?: string | null;
+  arenaUrl?: string | null;
   alt: string;
   title?: string | null;
   mimeType?: string | null;
@@ -18,6 +20,7 @@ export interface ZoomPanImageStageProps {
   isAnimated?: boolean;
   chipLabel?: string | null;
   onZoomStateChange?: (zoomed: boolean) => void;
+  onRequestHeal?: () => Promise<string[] | string | null>;
 }
 
 const MIN_MANUAL_SCALE = 0.25;
@@ -27,10 +30,31 @@ function clampScale(scale: number): number {
   return Math.min(MAX_MANUAL_SCALE, Math.max(MIN_MANUAL_SCALE, scale));
 }
 
+function isNonBrowserNativeImageFormat(
+  mimeType: string | null | undefined,
+  url: string
+): boolean {
+  const mime = (mimeType ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+  if (
+    mime === "image/vnd.adobe.photoshop" ||
+    mime === "image/tiff" ||
+    mime === "image/heic" ||
+    mime === "image/heif" ||
+    mime === "image/jxl"
+  ) {
+    return true;
+  }
+  return /\.(?:psd|tiff?|heic|heif|jxl|dng|cr2|nef|arw|raw|eps|ai)(?:\?|$|#)/i.test(
+    url
+  );
+}
+
 export function ZoomPanImageStage({
   src,
   fallbackSrc,
+  fallbackSrcs,
   downloadUrl,
+  arenaUrl,
   alt,
   title,
   mimeType,
@@ -40,9 +64,13 @@ export function ZoomPanImageStage({
   isAnimated = false,
   chipLabel,
   onZoomStateChange,
+  onRequestHeal,
 }: ZoomPanImageStageProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const [failedSrcs, setFailedSrcs] = useState<string[]>([]);
+  const [healedUrls, setHealedUrls] = useState<string[]>([]);
+  const [healing, setHealing] = useState(false);
+  const healAttemptedRef = useRef(false);
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(
     knownWidth && knownHeight ? { w: knownWidth, h: knownHeight } : null
   );
@@ -51,7 +79,7 @@ export function ZoomPanImageStage({
     h: 600,
   });
 
-  // Reset state cleanly whenever the image source changes
+  // Reset state cleanly whenever the primary image source changes
   const [prevSrc, setPrevSrc] = useState(src);
   const [zoomMode, setZoomMode] = useState<"fit" | "manual">("fit");
   const [pixelScale, setPixelScale] = useState(1);
@@ -62,6 +90,8 @@ export function ZoomPanImageStage({
   if (prevSrc !== src) {
     setPrevSrc(src);
     setFailedSrcs([]);
+    setHealedUrls([]);
+    setHealing(false);
     setNaturalSize(
       knownWidth && knownHeight ? { w: knownWidth, h: knownHeight } : null
     );
@@ -71,6 +101,10 @@ export function ZoomPanImageStage({
     setPixelated(false);
     setDragging(false);
   }
+
+  useEffect(() => {
+    healAttemptedRef.current = false;
+  }, [src]);
 
   const dragStartRef = useRef<{
     pointerId: number;
@@ -96,11 +130,64 @@ export function ZoomPanImageStage({
     return () => observer.disconnect();
   }, []);
 
-  const activeSrc = !failedSrcs.includes(src)
-    ? src
-    : fallbackSrc && !failedSrcs.includes(fallbackSrc)
-      ? fallbackSrc
-      : null;
+  const candidates = useMemo(() => {
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    const push = (candidate: string | null | undefined) => {
+      if (!candidate || typeof candidate !== "string") return;
+      const trimmed = candidate.trim();
+      if (!trimmed || seen.has(trimmed)) return;
+      seen.add(trimmed);
+      ordered.push(trimmed);
+    };
+    push(src);
+    push(fallbackSrc);
+    for (const url of healedUrls) push(url);
+    if (fallbackSrcs) {
+      for (const url of fallbackSrcs) push(url);
+    }
+    return ordered;
+  }, [fallbackSrc, fallbackSrcs, healedUrls, src]);
+
+  const activeSrc =
+    candidates.find((candidate) => !failedSrcs.includes(candidate)) ?? null;
+
+  const triggerHeal = useCallback(async () => {
+    if (!onRequestHeal || healAttemptedRef.current) return;
+    healAttemptedRef.current = true;
+    setHealing(true);
+    try {
+      const result = await onRequestHeal();
+      const nextUrls = Array.isArray(result)
+        ? result.filter(Boolean)
+        : typeof result === "string" && result.trim()
+          ? [result.trim()]
+          : [];
+      if (nextUrls.length > 0) {
+        setHealedUrls((prev) => Array.from(new Set([...nextUrls, ...prev])));
+        setFailedSrcs((prev) => prev.filter((u) => !nextUrls.includes(u)));
+      }
+    } catch {
+      // Best-effort heal
+    } finally {
+      setHealing(false);
+    }
+  }, [onRequestHeal]);
+
+  // Auto-trigger one-shot heal from Are.na CDN when all current candidates fail
+  useEffect(() => {
+    if (!activeSrc && onRequestHeal && !healAttemptedRef.current && !healing) {
+      void triggerHeal();
+    }
+  }, [activeSrc, healing, onRequestHeal, triggerHeal]);
+
+  const handleManualRetry = useCallback(() => {
+    healAttemptedRef.current = false;
+    setFailedSrcs([]);
+    if (onRequestHeal) {
+      void triggerHeal();
+    }
+  }, [onRequestHeal, triggerHeal]);
 
   const effectiveWidth = naturalSize?.w ?? knownWidth ?? null;
   const effectiveHeight = naturalSize?.h ?? knownHeight ?? null;
@@ -211,6 +298,19 @@ export function ZoomPanImageStage({
   );
 
   if (!activeSrc) {
+    if (healing) {
+      return (
+        <div className="flex w-full max-w-md flex-col items-center gap-2.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-8 py-12 text-center">
+          <ArenaIcon name="Asterisk" size={16} />
+          <p className="text-xs text-arena-fg-muted">
+            Fetching image from Are.na…
+          </p>
+        </div>
+      );
+    }
+
+    const nonNativeFormat = isNonBrowserNativeImageFormat(mimeType, src);
+
     return (
       <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-8 py-12 text-center">
         <div className="flex items-center gap-2 text-arena-fg-muted">
@@ -225,23 +325,46 @@ export function ZoomPanImageStage({
           {title || "Image block"}
         </p>
         <p className="text-xs text-arena-fg-muted">
-          This browser cannot render this format inline. Original bytes are preserved losslessly.
+          {nonNativeFormat
+            ? "This browser cannot render this format inline. Original bytes are preserved losslessly."
+            : "Image could not be loaded right now. Try reloading or opening the original."}
         </p>
         {mimeType && (
           <p className="arena-mono-axis text-[11px] text-arena-fg-subtle">
             {mimeType}
           </p>
         )}
-        {downloadUrl && (
-          <a
-            href={downloadUrl}
-            download={title || undefined}
-            className="mt-1 inline-flex items-center gap-1.5 text-xs text-arena-fg-muted hover:text-arena-fg hover:underline"
+        <div className="mt-1 flex flex-wrap items-center justify-center gap-4 text-xs">
+          <button
+            type="button"
+            onClick={handleManualRetry}
+            className="inline-flex cursor-pointer items-center gap-1.5 text-arena-fg hover:underline"
           >
-            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Download original</span>
-          </a>
-        )}
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Retry</span>
+          </button>
+          {arenaUrl && (
+            <a
+              href={arenaUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 text-arena-fg-muted hover:text-arena-fg hover:underline"
+            >
+              <span>Open on Are.na</span>
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            </a>
+          )}
+          {downloadUrl && (
+            <a
+              href={downloadUrl}
+              download={title || undefined}
+              className="inline-flex items-center gap-1.5 text-arena-fg-muted hover:text-arena-fg hover:underline"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Download original</span>
+            </a>
+          )}
+        </div>
       </div>
     );
   }

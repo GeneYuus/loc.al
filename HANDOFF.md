@@ -1211,4 +1211,34 @@
 - **Production Build (`compile_applet` / `npm run build`)**: Build succeeded cleanly (`0 errors`).
 - **Unresolved Items**: None.
 
+---
+
+## 39. Pass 54 Update — Explore Media Serving, GIF Preservation, Are.na CDN Auto-Heal & Unified PDF/EPUB Lightbox Viewers
+
+### Commit Message
+`fix(media,explore,lightbox): authorize discovery-cache media, preserve GIFs and attachments on Explore, add Are.na CDN auto-heal, and unify PDF/EPUB cover fallbacks`
+
+### Root Causes Addressed
+1. **Production Explore 404s**: `/api/media/[...key]` previously checked only `blocks.localFilePath`, `blocks.thumbFilePath`, and `users.avatarPath` — never `discoveryItems.thumbPath` or `metadataJson->>'cachedAssetPath'` — causing every cached Explore thumbnail (`discovery-cache/*`) to fail closed with `404` while user-owned blocks rendered fine.
+2. **Explore Lightbox Viewer Bypass & Stripped Media Metadata**: `BlockLightbox` previously skipped `resolveBlockPresentation` for ephemeral Explore items (`isEphemeralDiscovery`), and Explore ingestion flattened animated GIFs into static WebP thumbnails while dropping attachment/PDF/EPUB URLs and Are.na CDN fallback chains.
+3. **False Unsupported-Format Blame**: `ZoomPanImageStage` blamed browser format support whenever an `<img>` failed to load (even for standard JPEG/PNG/GIF/WebP files hitting a 404 or transient CDN miss) instead of cycling fallback URLs, auto-healing from Are.na, and reporting honest load errors.
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/media-heal.ts`: Viewer-gated (`visibleBlockSql`) vault block auto-heal (`healVaultBlockMedia`) and Explore cache auto-heal (`healDiscoveryItemMedia`) fetching exclusively from stored block/snapshot URLs or live Are.na v3 metadata via `ssrfSafeFetch`, validating bytes via `detectAllowedFileType` / `storeMediaBuffer` / `cacheDiscoveryAssetFromUrl`, and invalidating the media auth cache.
+  - `src/app/api/media/heal/route.ts`: CSRF-protected (`isAllowedCookieOrigin`) `POST /api/media/heal` endpoint validated with `zod` for on-demand image and attachment healing.
+  - `src/lib/pass54.test.ts`: 8 `node:test` suites covering `discovery-cache` fail-closed authorization, safe header MIME sniffing (refusing HTML/SVG/PE/ELF), inline vs. sandboxed response headers, magic-byte detection on noisy scraped URLs while still blocking `.jar`/`.apk`/scripts/binaries, animated GIF preservation in `discovery-cache/`, Are.na v2/v3 snapshot fallback URL extraction, extensionless image + title-hinted PDF/EPUB classification, and route/viewer static invariants.
+- **Modified**:
+  - `src/lib/media-access.ts`, `src/app/api/media/[...key]/route.ts`, `src/lib/storage.ts`: Authorized referenced `discovery-cache/` keys via two parallel indexed lookups (`thumbPath` and `metadataJson->>'cachedAssetPath'`, preserving Pass 48's split-OR invariant and failing closed on unreferenced files), added 64-byte safe inline MIME sniffing (`sniffSafeInlineMimeFromHeader`) for extensionless/`.bin` rasters/PDFs/media while keeping SVG/HTML/unknown strictly sandboxed, added `.apng`/`.jfif`/`.pjpeg`/`.heif`, and prioritized strong safe binary magic headers ahead of noisy URL extensions while keeping native executables, scripts, and `.jar`/`.apk`/`.war` ZIPs strictly blocked.
+  - `src/lib/types.ts`, `src/lib/arena-bridge-parser.ts`, `src/lib/cache-budget.ts`, `src/lib/discovery-arena.ts`, `src/app/api/feed/discovery/route.ts`, `src/lib/demo-store.ts`, `src/lib/arena-bridge-core.ts`, `src/app/api/blocks/[id]/route.ts`, `src/app/api/blocks/[id]/inspect/route.ts`: Preserved animated GIFs and animated WebPs verbatim in `discovery-cache/`, added `cacheDiscoveryAssetFromUrl` (32 MB cap, SSRF-safe) + auth cache invalidation on GC, persisted full Are.na attachment/embed/fallback CDN metadata on Explore items & permalinks, and enabled `/api/blocks/arena-<id>/inspect` + vault block auto-heal before ZIP/EPUB/image inspection.
+  - `src/lib/block-media.ts`, `src/components/viewers/ZoomPanImageStage.tsx`, `src/components/viewers/InlinePdfViewer.tsx`, `src/components/viewers/ArchiveTreeViewer.tsx`, `src/components/BlockLightbox.tsx`, `src/components/DiscoveryFeedPanel.tsx`, `src/components/BlockCard.tsx`: Unified `resolveBlockPresentation` across vault and Explore Lightbox items, added multi-candidate URL fallbacks + one-shot background auto-heal across Lightbox, Explore grid, and channel grid cards, added `Document | Cover` toggle and cover preview fallbacks to `InlinePdfViewer` and `ArchiveTreeViewer` (including automatic same-origin caching of remote Are.na PDFs), and restricted `ZoomPanImageStage` unsupported-format copy strictly to genuinely non-browser-native formats (PSD/TIFF/HEIC/JXL/RAW/EPS/AI).
+
+### Exact Verification Outputs (Pass 54)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **346 pass, 0 fail** across 51 files in `9.80s` (all 338 prior tests + 8 new tests in `src/lib/pass54.test.ts`).
+- **ESLint (`lint_applet` / `eslint .`)**: Exit code `0` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: Build succeeded cleanly (`0 errors`).
+- **Unresolved Items**: None.
+
+
 

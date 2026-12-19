@@ -204,6 +204,75 @@ export function DiscoveryFeedPanel({
   const [promotedMap, setPromotedMap] = useState<
     Record<string, { localBlockId: string; channelTitle?: string }>
   >({});
+  const [failedPreviewMap, setFailedPreviewMap] = useState<
+    Record<string, string[]>
+  >({});
+  const [healedPreviewMap, setHealedPreviewMap] = useState<
+    Record<string, string[]>
+  >({});
+  const healTriggeredRef = useRef<Set<string>>(new Set());
+
+  const handleExploreImageError = useCallback(
+    (item: DiscoveryFeedItem, failedUrl: string) => {
+      setFailedPreviewMap((prev) => {
+        const existing = prev[item.id] ?? [];
+        if (existing.includes(failedUrl)) return prev;
+        return { ...prev, [item.id]: [...existing, failedUrl] };
+      });
+
+      // Quiet one-shot background auto-heal whenever a local cached preview fails
+      if (
+        failedUrl.startsWith("/api/media/") &&
+        !healTriggeredRef.current.has(item.id) &&
+        (item.localBlockId || item.discoveryItemId || item.arenaBlockId)
+      ) {
+        healTriggeredRef.current.add(item.id);
+        void fetch("/api/media/heal", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...(item.localBlockId ? { blockId: item.localBlockId } : {}),
+            ...(item.discoveryItemId
+              ? { discoveryItemId: item.discoveryItemId }
+              : {}),
+            ...(typeof item.arenaBlockId === "number"
+              ? { arenaBlockId: item.arenaBlockId }
+              : {}),
+            mode: "image",
+          }),
+        })
+          .then((res) => (res.ok ? res.json() : null))
+          .then(
+            (
+              data: {
+                thumbMediaUrl?: string | null;
+                localMediaUrl?: string | null;
+                fallbackMediaUrls?: string[];
+              } | null
+            ) => {
+              if (!data) return;
+              const nextUrls = Array.from(
+                new Set(
+                  [
+                    data.thumbMediaUrl,
+                    data.localMediaUrl,
+                    ...(data.fallbackMediaUrls ?? []),
+                  ].filter((u): u is string => Boolean(u && u.trim()))
+                )
+              );
+              if (nextUrls.length > 0) {
+                setHealedPreviewMap((prev) => ({
+                  ...prev,
+                  [item.id]: nextUrls,
+                }));
+              }
+            }
+          )
+          .catch(() => {});
+      }
+    },
+    []
+  );
 
   const activePromoteItem = useMemo(
     () =>
@@ -522,10 +591,15 @@ export function DiscoveryFeedPanel({
           descriptionMd: item.descriptionMd,
           contentMd: item.contentMd,
           sourceUrl: item.sourceUrl,
-          embedHtml: null,
-          localFilePath: item.thumbPath || item.remoteThumbUrl,
+          embedHtml: item.embedHtml ?? null,
+          localFilePath:
+            item.localFilePath ||
+            item.attachmentUrl ||
+            item.originalImageUrl ||
+            item.thumbPath ||
+            item.remoteThumbUrl,
           thumbFilePath: item.thumbPath || item.remoteThumbUrl,
-          mimeType: null,
+          mimeType: item.mimeType ?? null,
           fileSizeBytes: null,
           width: null,
           height: null,
@@ -540,6 +614,7 @@ export function DiscoveryFeedPanel({
             item.source === "local_vault" ? "mine" : "external_arena",
           connectionCount: item.connectionsCount,
           commentCount: 0,
+          fallbackMediaUrls: item.fallbackMediaUrls,
           createdAt: item.publishedAt,
           updatedAt: item.publishedAt,
         };
@@ -573,6 +648,7 @@ export function DiscoveryFeedPanel({
       openBlockModal,
       openDiscoveryModal,
       promotedMap,
+      setPromotedMap,
       visibleBlockItems,
     ]
   );
@@ -780,9 +856,20 @@ export function DiscoveryFeedPanel({
               const effectiveLocalBlockId =
                 item.localBlockId ?? promoted?.localBlockId ?? null;
               const isLocalVault = effectiveLocalBlockId !== null;
-              const previewSrc = item.thumbPath
-                ? toMediaUrl(item.thumbPath)
-                : item.remoteThumbUrl;
+              const previewCandidates = Array.from(
+                new Set(
+                  [
+                    item.thumbPath ? toMediaUrl(item.thumbPath) : null,
+                    ...(healedPreviewMap[item.id] ?? []),
+                    item.remoteThumbUrl,
+                    item.originalImageUrl,
+                    ...(item.fallbackMediaUrls ?? []),
+                  ].filter((u): u is string => Boolean(u && u.trim()))
+                )
+              );
+              const failedForItem = failedPreviewMap[item.id] ?? [];
+              const previewSrc =
+                previewCandidates.find((u) => !failedForItem.includes(u)) ?? null;
               const excerpt = item.descriptionMd || item.contentMd;
               const isPromoteOpen = openPromoteId === item.id;
 
@@ -818,6 +905,7 @@ export function DiscoveryFeedPanel({
                           decoding="async"
                           fetchPriority={entryIdx < 4 ? "high" : undefined}
                           referrerPolicy="no-referrer"
+                          onError={() => handleExploreImageError(item, previewSrc)}
                           className="max-h-full max-w-full object-contain transition-opacity duration-200 group-hover:opacity-90"
                         />
                       ) : (

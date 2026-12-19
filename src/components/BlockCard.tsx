@@ -78,20 +78,78 @@ function BlockCardInner({
 }: BlockCardProps) {
   const [connectOpen, setConnectOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const [failedUrls, setFailedUrls] = useState<string[]>([]);
+  const [healedUrls, setHealedUrls] = useState<string[]>([]);
+  const healTriggeredRef = useRef(false);
 
   const activeMenuTriggerRef = useRef<HTMLElement | null>(null);
   const activeConnectTriggerRef = useRef<HTMLElement | null>(null);
 
   const presentation = resolveBlockPresentation(block);
   const effectiveType = presentation.effectiveType;
-  const previewImageUrl = presentation.previewImageUrl;
-  const imgFailed = Boolean(previewImageUrl && failedUrl === previewImageUrl);
+  const previewCandidates = Array.from(
+    new Set(
+      [
+        presentation.previewImageUrl,
+        presentation.isImageFile ? presentation.originalMediaUrl : null,
+        ...healedUrls,
+        ...(block.fallbackMediaUrls ?? []),
+      ].filter((u): u is string => Boolean(u && u.trim()))
+    )
+  );
+  const previewImageUrl =
+    previewCandidates.find((u) => !failedUrls.includes(u)) ?? null;
+  const handleImageError = (failed: string) => {
+    setFailedUrls((prev) => (prev.includes(failed) ? prev : [...prev, failed]));
+    if (
+      failed.startsWith("/api/media/") &&
+      !healTriggeredRef.current &&
+      (block.arenaBlockId || block.origin === "arena_bridged")
+    ) {
+      healTriggeredRef.current = true;
+      void fetch("/api/media/heal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          blockId: block.id,
+          ...(typeof block.arenaBlockId === "number"
+            ? { arenaBlockId: block.arenaBlockId }
+            : {}),
+          mode: "image",
+        }),
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then(
+          (
+            data: {
+              thumbMediaUrl?: string | null;
+              localMediaUrl?: string | null;
+              fallbackMediaUrls?: string[];
+            } | null
+          ) => {
+            if (!data) return;
+            const next = Array.from(
+              new Set(
+                [
+                  data.thumbMediaUrl,
+                  data.localMediaUrl,
+                  ...(data.fallbackMediaUrls ?? []),
+                ].filter((u): u is string => Boolean(u && u.trim()))
+              )
+            );
+            if (next.length > 0) {
+              setHealedUrls(next);
+            }
+          }
+        )
+        .catch(() => {});
+    }
+  };
   const safeSourceUrl = presentation.safeSourceUrl;
   const host = presentation.hostname;
   const displayTitle = presentation.displayTitle;
 
-  const hasThumb = Boolean(previewImageUrl && !imgFailed);
+  const hasThumb = Boolean(previewImageUrl);
   const useBorderedFrame =
     effectiveType === "Channel" ||
     effectiveType === "Text" ||
@@ -193,7 +251,7 @@ function BlockCardInner({
                 decoding="async"
                 fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
-                onError={() => setFailedUrl(previewImageUrl)}
+                onError={() => handleImageError(previewImageUrl)}
                 className="max-h-full max-w-full object-contain"
               />
             ) : (
@@ -236,7 +294,7 @@ function BlockCardInner({
                 decoding="async"
                 fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
-                onError={() => setFailedUrl(previewImageUrl)}
+                onError={() => handleImageError(previewImageUrl)}
                 className="max-h-full max-w-full object-contain"
               />
               <span
@@ -282,7 +340,7 @@ function BlockCardInner({
                 decoding="async"
                 fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
-                onError={() => setFailedUrl(previewImageUrl)}
+                onError={() => handleImageError(previewImageUrl)}
                 className="max-h-full max-w-full object-contain"
               />
               <span
@@ -330,7 +388,7 @@ function BlockCardInner({
                 decoding="async"
                 fetchPriority={priority ? "high" : undefined}
                 referrerPolicy="no-referrer"
-                onError={() => setFailedUrl(previewImageUrl)}
+                onError={() => handleImageError(previewImageUrl)}
                 className="max-h-full max-w-full object-contain"
               />
             ) : (

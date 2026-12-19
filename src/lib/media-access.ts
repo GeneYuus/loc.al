@@ -27,10 +27,10 @@ export interface MediaAccessDecision {
 export function evaluateMediaAccessPolicy(
   references: readonly MediaReferenceRecord[],
   viewerUserId: string | null,
-  options?: { isUserAvatar?: boolean }
+  options?: { isUserAvatar?: boolean; isDiscoveryCache?: boolean }
 ): MediaAccessDecision {
   if (references.length === 0) {
-    if (options?.isUserAvatar) {
+    if (options?.isUserAvatar || options?.isDiscoveryCache) {
       return { allowed: true, isPrivateOnly: false };
     }
     return { allowed: false, isPrivateOnly: true };
@@ -68,12 +68,16 @@ export function evaluateMediaAccessPolicy(
 
 const INLINE_SAFE_EXTENSIONS = new Set([
   ".png",
+  ".apng",
   ".jpg",
   ".jpeg",
+  ".jfif",
+  ".pjpeg",
   ".webp",
   ".gif",
   ".avif",
   ".heic",
+  ".heif",
   ".bmp",
   ".ico",
   ".jxl",
@@ -104,6 +108,114 @@ const INLINE_SAFE_EXTENSIONS = new Set([
 ]);
 
 /**
+ * Strictly non-scriptable binary MIME types safe to recover from magic bytes when
+ * a stored file lacks a recognized filename extension (e.g. `.bin`).
+ * Explicitly excludes HTML, SVG, XML, and executable formats.
+ */
+const INLINE_SAFE_SNIFFED_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+  "image/avif",
+  "image/bmp",
+  "image/x-icon",
+  "application/pdf",
+  "video/mp4",
+  "video/webm",
+  "video/quicktime",
+  "audio/mpeg",
+  "audio/wav",
+  "audio/ogg",
+  "audio/flac",
+  "audio/mp4",
+]);
+
+function startsWithMagic(buf: Buffer, sig: readonly number[], offset = 0): boolean {
+  if (buf.length < offset + sig.length) return false;
+  for (let i = 0; i < sig.length; i++) {
+    if (buf[offset + i] !== sig[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * Sniffs a safe raster image, PDF, audio, or video Content-Type from the first
+ * <=64 bytes of a stored file whose extension is missing or generic (`.bin`).
+ * Never returns active/scriptable types like HTML or SVG.
+ */
+export function sniffSafeInlineMimeFromHeader(header: Buffer): string | null {
+  if (!Buffer.isBuffer(header) || header.length < 4) return null;
+  if (startsWithMagic(header, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
+    return "image/png";
+  }
+  if (startsWithMagic(header, [0xff, 0xd8, 0xff])) {
+    return "image/jpeg";
+  }
+  if (
+    startsWithMagic(header, [0x52, 0x49, 0x46, 0x46], 0) &&
+    startsWithMagic(header, [0x57, 0x45, 0x42, 0x50], 8)
+  ) {
+    return "image/webp";
+  }
+  if (
+    startsWithMagic(header, [0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) ||
+    startsWithMagic(header, [0x47, 0x49, 0x46, 0x38, 0x39, 0x61])
+  ) {
+    return "image/gif";
+  }
+  if (startsWithMagic(header, [0x42, 0x4d])) {
+    return "image/bmp";
+  }
+  if (startsWithMagic(header, [0x00, 0x00, 0x01, 0x00])) {
+    return "image/x-icon";
+  }
+  if (startsWithMagic(header, [0x25, 0x50, 0x44, 0x46, 0x2d])) {
+    return "application/pdf";
+  }
+  if (header.length >= 12 && startsWithMagic(header, [0x66, 0x74, 0x79, 0x70], 4)) {
+    const brand = header.toString("ascii", 8, 12);
+    const compat = header.toString("ascii", 16, Math.min(header.length, 48));
+    if (brand === "avif" || brand === "avis" || compat.includes("avif")) {
+      return "image/avif";
+    }
+    if (brand === "M4A " || brand === "M4B ") {
+      return "audio/mp4";
+    }
+    if (brand === "qt  ") {
+      return "video/quicktime";
+    }
+    if (
+      brand !== "heic" &&
+      brand !== "heix" &&
+      brand !== "hevc" &&
+      brand !== "mif1"
+    ) {
+      return "video/mp4";
+    }
+  }
+  if (startsWithMagic(header, [0x1a, 0x45, 0xdf, 0xa3])) {
+    return "video/webm";
+  }
+  if (
+    startsWithMagic(header, [0x52, 0x49, 0x46, 0x46], 0) &&
+    startsWithMagic(header, [0x57, 0x41, 0x56, 0x45], 8)
+  ) {
+    return "audio/wav";
+  }
+  if (startsWithMagic(header, [0x4f, 0x67, 0x67, 0x53])) {
+    return "audio/ogg";
+  }
+  if (startsWithMagic(header, [0x66, 0x4c, 0x61, 0x43])) {
+    return "audio/flac";
+  }
+  if (startsWithMagic(header, [0x49, 0x44, 0x33])) {
+    return "audio/mpeg";
+  }
+  return null;
+}
+
+/**
  * Builds hardened response headers for streamed media assets, switching to
  * `Cache-Control: private` for private-only files, sandboxing SVG/HTML, and
  * serving obscure/archive binary files as sandboxed downloads.
@@ -115,7 +227,10 @@ export function buildMediaResponseHeaders(params: {
   isPrivateOnly: boolean;
 }): Record<string, string> {
   const normalizedExt = params.ext.toLowerCase();
-  const isInlineSafe = INLINE_SAFE_EXTENSIONS.has(normalizedExt);
+  const baseMime = params.contentType.split(";")[0]?.trim().toLowerCase() ?? "";
+  const isInlineSafe =
+    INLINE_SAFE_EXTENSIONS.has(normalizedExt) ||
+    INLINE_SAFE_SNIFFED_MIMES.has(baseMime);
   const headers: Record<string, string> = {
     "Content-Type": params.contentType,
     "Content-Disposition": isInlineSafe ? "inline" : "attachment",
@@ -127,10 +242,15 @@ export function buildMediaResponseHeaders(params: {
     "X-Content-Type-Options": "nosniff",
   };
 
-  if (normalizedExt === ".svg") {
+  if (normalizedExt === ".svg" || baseMime === "image/svg+xml") {
     headers["Content-Security-Policy"] =
       "default-src 'none'; style-src 'unsafe-inline'; sandbox";
-  } else if (normalizedExt === ".html" || normalizedExt === ".htm" || !isInlineSafe) {
+  } else if (
+    normalizedExt === ".html" ||
+    normalizedExt === ".htm" ||
+    baseMime === "text/html" ||
+    !isInlineSafe
+  ) {
     headers["Content-Security-Policy"] = "default-src 'none'; sandbox";
   }
 

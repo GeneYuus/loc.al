@@ -2600,6 +2600,12 @@ interface RawDemoDiscoveryCandidate extends DiscoveryRankCandidate {
   authorSlug: string | null;
   thumbPath: string | null;
   remoteThumbUrl: string | null;
+  localFilePath: string | null;
+  originalImageUrl: string | null;
+  attachmentUrl: string | null;
+  mimeType: string | null;
+  embedHtml: string | null;
+  fallbackMediaUrls: string[];
 }
 
 export async function getDemoDiscoveryFeed(options: {
@@ -2658,6 +2664,12 @@ export async function getDemoDiscoveryFeed(options: {
       authorSlug: block.authorUsername || author.username,
       thumbPath: block.thumbFilePath || block.localFilePath,
       remoteThumbUrl: null,
+      localFilePath: block.localFilePath,
+      originalImageUrl: null,
+      attachmentUrl: null,
+      mimeType: block.mimeType,
+      embedHtml: block.embedHtml,
+      fallbackMediaUrls: [],
       connectionsCount,
       publishedAt: new Date(block.createdAt),
       lastShownAt: block.discoveryLastShownAt
@@ -2692,6 +2704,12 @@ export async function getDemoDiscoveryFeed(options: {
         authorSlug: item.authorSlug,
         thumbPath: item.thumbPath,
         remoteThumbUrl: item.remoteThumbUrl,
+        localFilePath: item.thumbPath || item.remoteThumbUrl,
+        originalImageUrl: item.remoteThumbUrl,
+        attachmentUrl: null,
+        mimeType: null,
+        embedHtml: null,
+        fallbackMediaUrls: item.remoteThumbUrl ? [item.remoteThumbUrl] : [],
         connectionsCount: item.connectionsCount,
         publishedAt: new Date(item.publishedAt),
         lastShownAt: item.lastShownAt ? new Date(item.lastShownAt) : null,
@@ -2718,6 +2736,12 @@ export async function getDemoDiscoveryFeed(options: {
     authorSlug: entry.item.authorSlug,
     thumbPath: entry.item.thumbPath,
     remoteThumbUrl: entry.item.remoteThumbUrl,
+    localFilePath: entry.item.localFilePath,
+    originalImageUrl: entry.item.originalImageUrl,
+    attachmentUrl: entry.item.attachmentUrl,
+    mimeType: entry.item.mimeType,
+    embedHtml: entry.item.embedHtml,
+    fallbackMediaUrls: entry.item.fallbackMediaUrls,
     connectionsCount: entry.item.connectionsCount,
     publishedAt:
       entry.item.publishedAt instanceof Date

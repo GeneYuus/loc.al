@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
 import sharp from "sharp";
 import { db } from "@/db";
-import { blocks } from "@/db/schema";
+import { blocks, discoveryItems } from "@/db/schema";
 import {
   apiErrorResponse,
   ensureDbAndOwner,
@@ -23,6 +23,8 @@ import {
   type ExtractedImageSpecs,
   type StructuredDataPreviewResult,
 } from "@/lib/media-decoders";
+import { healDiscoveryItemMedia, healVaultBlockMedia } from "@/lib/media-heal";
+import { parseArenaBlockPermalinkId } from "@/lib/pagination";
 import { resolveMediaPath, SHARP_MAX_INPUT_PIXELS } from "@/lib/storage";
 import type { BlockType } from "@/lib/types";
 
@@ -371,13 +373,67 @@ export async function GET(
       });
     }
 
-    if (!isValidUuid(id)) {
+    const arenaPermalinkId = parseArenaBlockPermalinkId(id);
+    if (!isValidUuid(id) && arenaPermalinkId === null) {
       return NextResponse.json({ error: "Invalid block ID." }, { status: 400 });
     }
 
     await ensureDbAndOwner();
     const session = await getOptionalSession(request);
     const viewerId = session?.user.id ?? null;
+
+    // Support inspecting ephemeral Explore / Are.na blocks (`arena-<id>`) by healing into discovery-cache/
+    if (arenaPermalinkId !== null) {
+      const [localMatch] = await db
+        .select({ id: blocks.id })
+        .from(blocks)
+        .where(and(eq(blocks.arenaBlockId, arenaPermalinkId), visibleBlockSql(viewerId)))
+        .limit(1);
+
+      if (!localMatch) {
+        const [discRow] = await db
+          .select()
+          .from(discoveryItems)
+          .where(eq(discoveryItems.arenaBlockId, arenaPermalinkId))
+          .limit(1);
+
+        const healed = await healDiscoveryItemMedia({
+          discoveryItemId: discRow?.id ?? null,
+          arenaBlockId: arenaPermalinkId,
+          viewerId,
+          mode: "asset",
+        });
+
+        if (!healed || !healed.localFilePath) {
+          return NextResponse.json({
+            blockId: id,
+            localOnlyReason: null,
+            imageSpecs: null,
+            archive: null,
+            structuredData: null,
+          });
+        }
+
+        const inspection = await inspectLocalFile({
+          blockId: id,
+          blockType: discRow?.type ?? "Attachment",
+          localFilePath: healed.localFilePath,
+          mimeType: healed.mimeType,
+          fileSizeBytes: healed.fileSizeBytes,
+          width: null,
+          height: null,
+        });
+
+        return NextResponse.json(inspection, {
+          headers: { "Cache-Control": "private, max-age=60" },
+        });
+      }
+    }
+
+    const targetLookup =
+      arenaPermalinkId !== null
+        ? and(eq(blocks.arenaBlockId, arenaPermalinkId), visibleBlockSql(viewerId))
+        : and(eq(blocks.id, id), visibleBlockSql(viewerId));
 
     const [row] = await db
       .select({
@@ -389,22 +445,44 @@ export async function GET(
         width: blocks.width,
         height: blocks.height,
         syncState: blocks.syncState,
+        arenaBlockId: blocks.arenaBlockId,
         arenaSnapshotJson: blocks.arenaSnapshotJson,
       })
       .from(blocks)
-      .where(and(eq(blocks.id, id), visibleBlockSql(viewerId)))
+      .where(targetLookup)
       .limit(1);
 
     if (!row) {
       return NextResponse.json({ error: "Block not found." }, { status: 404 });
     }
 
+    let effectiveLocalFilePath = row.localFilePath;
+    let effectiveMimeType = row.mimeType;
+    let effectiveFileSize = row.fileSizeBytes;
+
+    // Auto-heal unmirrored or missing local Are.na attachments/images before inspecting
+    if (
+      row.arenaBlockId &&
+      (!effectiveLocalFilePath || /^https?:\/\//i.test(effectiveLocalFilePath))
+    ) {
+      const healed = await healVaultBlockMedia({
+        blockId: row.id,
+        viewerId,
+        mode: "asset",
+      }).catch(() => null);
+      if (healed?.localFilePath) {
+        effectiveLocalFilePath = healed.localFilePath;
+        effectiveMimeType = healed.mimeType ?? effectiveMimeType;
+        effectiveFileSize = healed.fileSizeBytes ?? effectiveFileSize;
+      }
+    }
+
     const inspection = await inspectLocalFile({
       blockId: row.id,
       blockType: row.type,
-      localFilePath: row.localFilePath,
-      mimeType: row.mimeType,
-      fileSizeBytes: row.fileSizeBytes,
+      localFilePath: effectiveLocalFilePath,
+      mimeType: effectiveMimeType,
+      fileSizeBytes: effectiveFileSize,
       width: row.width,
       height: row.height,
       syncState: row.syncState,

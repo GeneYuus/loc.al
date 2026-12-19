@@ -18,7 +18,10 @@ import {
   parseJsonBody,
 } from "@/lib/api-helpers";
 import { inspectArenaTarget } from "@/lib/arena-bridge";
-import { extractRemoteChannelsFromSnapshot } from "@/lib/arena-bridge-parser";
+import {
+  extractFallbackMediaUrlsFromSnapshot,
+  extractRemoteChannelsFromSnapshot,
+} from "@/lib/arena-bridge-parser";
 import {
   canMutateOwnedResource,
   canViewChannel,
@@ -223,6 +226,9 @@ async function loadBlockDetail(
     altText: row.block.altText,
     localFilePath: row.block.localFilePath,
     thumbFilePath: row.block.thumbFilePath,
+    fallbackMediaUrls: extractFallbackMediaUrlsFromSnapshot(
+      row.block.arenaSnapshotJson
+    ),
     mimeType: row.block.mimeType,
     fileSizeBytes: row.block.fileSizeBytes,
     width: row.block.width,
@@ -282,9 +288,22 @@ async function loadArenaPermalinkFallback(
       sourceUrl: remote.sourceUrl,
       embedHtml: remote.embedHtml,
       altText: null,
-      localFilePath: remote.previewImageUrl || remote.thumbnailUrl,
+      localFilePath:
+        remote.type === "Attachment" && remote.attachmentUrl
+          ? remote.attachmentUrl
+          : remote.previewImageUrl || remote.thumbnailUrl,
       thumbFilePath: remote.thumbnailUrl || remote.previewImageUrl,
-      mimeType: remote.attachmentContentType,
+      fallbackMediaUrls: Array.from(
+        new Set(
+          [remote.previewImageUrl, remote.thumbnailUrl].filter(
+            (u): u is string => typeof u === "string" && /^https?:\/\//i.test(u)
+          )
+        )
+      ),
+      mimeType:
+        remote.type === "Attachment"
+          ? remote.attachmentContentType || remote.imageContentType || null
+          : remote.imageContentType || remote.attachmentContentType || null,
       fileSizeBytes: remote.attachmentFileSize,
       width: null,
       height: null,
@@ -365,6 +384,37 @@ export async function GET(
         .limit(1);
 
       if (cached) {
+        const meta =
+          cached.metadataJson && typeof cached.metadataJson === "object"
+            ? (cached.metadataJson as Record<string, unknown>)
+            : null;
+        const cachedAssetPath =
+          typeof meta?.cachedAssetPath === "string" ? meta.cachedAssetPath : null;
+        const attachmentUrl =
+          typeof meta?.attachmentUrl === "string" ? meta.attachmentUrl : null;
+        const originalImageUrl =
+          typeof meta?.originalImageUrl === "string"
+            ? meta.originalImageUrl
+            : cached.remoteThumbUrl;
+        const embedHtml =
+          typeof meta?.embedHtml === "string" ? meta.embedHtml : null;
+        const mimeType =
+          (typeof meta?.cachedAssetMimeType === "string" && meta.cachedAssetMimeType) ||
+          (typeof meta?.attachmentContentType === "string" && meta.attachmentContentType) ||
+          (typeof meta?.imageContentType === "string" && meta.imageContentType) ||
+          null;
+        const metaFallbacks = Array.isArray(meta?.fallbackMediaUrls)
+          ? meta.fallbackMediaUrls.filter(
+              (u): u is string => typeof u === "string" && /^https?:\/\//i.test(u)
+            )
+          : [];
+        const fallbackMediaUrls = Array.from(
+          new Set(
+            [...metaFallbacks, originalImageUrl, cached.remoteThumbUrl].filter(
+              (u): u is string => typeof u === "string" && /^https?:\/\//i.test(u)
+            )
+          )
+        );
         const authorHandle = (cached.authorSlug || cached.authorName || "arena")
           .toLowerCase()
           .replace(/[^a-z0-9._-]+/g, "-")
@@ -380,12 +430,23 @@ export async function GET(
           descriptionMd: cached.descriptionMd,
           contentMd: cached.contentMd,
           sourceUrl: cached.sourceUrl,
-          embedHtml: null,
+          embedHtml,
           altText: null,
-          localFilePath: cached.thumbPath || cached.remoteThumbUrl,
+          localFilePath:
+            cachedAssetPath ||
+            (cached.type === "Attachment" ? attachmentUrl : null) ||
+            cached.thumbPath ||
+            originalImageUrl ||
+            cached.remoteThumbUrl,
           thumbFilePath: cached.thumbPath || cached.remoteThumbUrl,
-          mimeType: null,
-          fileSizeBytes: cached.thumbBytes || null,
+          fallbackMediaUrls,
+          mimeType,
+          fileSizeBytes:
+            (typeof meta?.attachmentFileSize === "number"
+              ? meta.attachmentFileSize
+              : null) ||
+            cached.thumbBytes ||
+            null,
           width: null,
           height: null,
           linkedChannelId: null,

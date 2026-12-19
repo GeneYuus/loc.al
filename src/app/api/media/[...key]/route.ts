@@ -1,10 +1,10 @@
 import { createReadStream, promises as fs } from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { blocks, channels, connections, users } from "@/db/schema";
+import { blocks, channels, connections, discoveryItems, users } from "@/db/schema";
 import {
   getOptionalSession,
   LEGACY_SESSION_COOKIE_NAME,
@@ -20,6 +20,7 @@ import {
   hashMediaSessionToken,
   setCachedMediaAuth,
   setCachedMediaSessionUserId,
+  sniffSafeInlineMimeFromHeader,
   type MediaReferenceRecord,
 } from "@/lib/media-access";
 import { resolveMediaPath } from "@/lib/storage";
@@ -29,12 +30,16 @@ export const dynamic = "force-dynamic";
 
 const MIME_BY_EXT: Record<string, string> = {
   ".png": "image/png",
+  ".apng": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
+  ".jfif": "image/jpeg",
+  ".pjpeg": "image/jpeg",
   ".webp": "image/webp",
   ".gif": "image/gif",
   ".avif": "image/avif",
   ".heic": "image/heic",
+  ".heif": "image/heif",
   ".bmp": "image/bmp",
   ".tiff": "image/tiff",
   ".tif": "image/tiff",
@@ -111,6 +116,30 @@ function buildEtag(filename: string, size: number, mtimeMs: number): string {
     return `"sha256-${hashMatch[1]}-${size}"`;
   }
   return `"${size.toString(16)}-${Math.floor(mtimeMs).toString(16)}"`;
+}
+
+async function resolveContentTypeForFile(
+  absolutePath: string,
+  ext: string
+): Promise<string> {
+  const fromExt = MIME_BY_EXT[ext];
+  if (fromExt) return fromExt;
+
+  let handle: Awaited<ReturnType<typeof fs.open>> | null = null;
+  try {
+    handle = await fs.open(absolutePath, "r");
+    const buf = Buffer.alloc(64);
+    const { bytesRead } = await handle.read(buf, 0, 64, 0);
+    if (bytesRead > 0) {
+      const sniffed = sniffSafeInlineMimeFromHeader(buf.subarray(0, bytesRead));
+      if (sniffed) return sniffed;
+    }
+  } catch {
+    // Fall back safely to octet-stream
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+  return "application/octet-stream";
 }
 
 async function resolveMediaViewerId(
@@ -222,17 +251,41 @@ async function resolveProductionMediaAccess(
   }
 
   if (references.length === 0) {
-    const [avatarMatch] = await db
-      .select({ id: users.id })
-      .from(users)
-      .where(inArray(users.avatarPath, keyCandidates))
-      .limit(1);
+    const isDiscoveryPath = normalizedKey.startsWith("discovery-cache/");
+    const [avatarMatch, discoveryThumbMatch, discoveryAssetMatch] =
+      await Promise.all([
+        db
+          .select({ id: users.id })
+          .from(users)
+          .where(inArray(users.avatarPath, keyCandidates))
+          .limit(1),
+        isDiscoveryPath
+          ? db
+              .select({ id: discoveryItems.id })
+              .from(discoveryItems)
+              .where(inArray(discoveryItems.thumbPath, keyCandidates))
+              .limit(1)
+          : Promise.resolve([]),
+        isDiscoveryPath
+          ? db
+              .select({ id: discoveryItems.id })
+              .from(discoveryItems)
+              .where(
+                sql`(${discoveryItems.metadataJson}->>'cachedAssetPath') IN (${normalizedKey}, ${`/${normalizedKey}`})`
+              )
+              .limit(1)
+          : Promise.resolve([]),
+      ]);
 
-    const isUserAvatar = Boolean(avatarMatch);
+    const isUserAvatar = Boolean(avatarMatch[0]);
+    const isDiscoveryCache = Boolean(
+      discoveryThumbMatch[0] || discoveryAssetMatch[0]
+    );
     const decision = evaluateMediaAccessPolicy(references, null, {
       isUserAvatar,
+      isDiscoveryCache,
     });
-    if (isUserAvatar && decision.allowed) {
+    if ((isUserAvatar || isDiscoveryCache) && decision.allowed) {
       setCachedMediaAuth(normalizedKey, {
         isPublic: true,
         ownerIds: [],
@@ -308,7 +361,7 @@ export async function GET(
     }
 
     const ext = path.extname(absolutePath).toLowerCase();
-    const contentType = MIME_BY_EXT[ext] ?? "application/octet-stream";
+    const contentType = await resolveContentTypeForFile(absolutePath, ext);
     const filename = path.basename(absolutePath);
     etag = buildEtag(filename, stat.size, stat.mtimeMs);
     baseHeaders = buildMediaResponseHeaders({
@@ -354,7 +407,7 @@ export async function GET(
 
   if (!baseHeaders) {
     const ext = path.extname(absolutePath).toLowerCase();
-    const contentType = MIME_BY_EXT[ext] ?? "application/octet-stream";
+    const contentType = await resolveContentTypeForFile(absolutePath, ext);
     const filename = path.basename(absolutePath);
     etag = buildEtag(filename, stat.size, stat.mtimeMs);
 

@@ -35,10 +35,25 @@ export async function cacheViewedArenaBlocks(
   let cachedCount = 0;
 
   for (const block of unique.values()) {
-    const remoteThumbUrl = block.thumbnailUrl || block.previewImageUrl || null;
+    const isGif = Boolean(
+      block.imageContentType?.toLowerCase() === "image/gif" ||
+        /\.gif(?:\?|$|#)/i.test(block.previewImageUrl || "") ||
+        /\.gif(?:\?|$|#)/i.test(block.thumbnailUrl || "")
+    );
+    const remoteThumbUrl = isGif
+      ? block.previewImageUrl || block.thumbnailUrl || null
+      : block.thumbnailUrl || block.previewImageUrl || null;
     const thumb = remoteThumbUrl
       ? await mirrorDiscoveryThumbnailFromUrl(remoteThumbUrl)
       : null;
+
+    const fallbackMediaUrls = Array.from(
+      new Set(
+        [block.previewImageUrl, block.thumbnailUrl].filter(
+          (u): u is string => typeof u === "string" && /^https?:\/\//i.test(u.trim())
+        )
+      )
+    );
 
     const published = block.updatedAt ? new Date(block.updatedAt) : new Date();
     const validPublished = Number.isNaN(published.getTime())
@@ -65,6 +80,15 @@ export async function cacheViewedArenaBlocks(
         metadataJson: {
           arenaUrl: block.arenaUrl,
           rawArenaType: block.rawArenaType,
+          originalImageUrl: block.previewImageUrl || null,
+          thumbnailUrl: block.thumbnailUrl || null,
+          imageContentType: block.imageContentType ?? null,
+          attachmentUrl: block.attachmentUrl ?? null,
+          attachmentFilename: block.attachmentFilename ?? null,
+          attachmentContentType: block.attachmentContentType ?? null,
+          attachmentFileSize: block.attachmentFileSize ?? null,
+          embedHtml: block.embedHtml ?? null,
+          fallbackMediaUrls,
         },
       });
       cachedCount += 1;

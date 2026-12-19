@@ -1,13 +1,17 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { BookOpen, FileText, Folder, Search } from "lucide-react";
+import { BookOpen, ExternalLink, FileText, Folder, Search } from "lucide-react";
 import type { ArchiveInspectionResult } from "@/lib/media-decoders";
 
 export interface ArchiveTreeViewerProps {
   archive: ArchiveInspectionResult | null;
   loading: boolean;
   title: string;
+  coverImageUrl?: string | null;
+  coverFallbackUrls?: string[];
+  arenaUrl?: string | null;
+  isEpub?: boolean;
 }
 
 function formatBytes(bytes: number): string {
@@ -23,8 +27,33 @@ export function ArchiveTreeViewer({
   archive,
   loading,
   title,
+  coverImageUrl,
+  coverFallbackUrls,
+  arenaUrl,
+  isEpub = false,
 }: ArchiveTreeViewerProps) {
   const [query, setQuery] = useState("");
+  const [failedCovers, setFailedCovers] = useState<string[]>([]);
+
+  const coverCandidates = useMemo(() => {
+    const list: string[] = [];
+    const seen = new Set<string>();
+    const push = (candidate: string | null | undefined) => {
+      if (!candidate) return;
+      const trimmed = candidate.trim();
+      if (!trimmed || seen.has(trimmed)) return;
+      seen.add(trimmed);
+      list.push(trimmed);
+    };
+    push(coverImageUrl);
+    if (coverFallbackUrls) {
+      for (const u of coverFallbackUrls) push(u);
+    }
+    return list;
+  }, [coverFallbackUrls, coverImageUrl]);
+
+  const activeCover =
+    coverCandidates.find((c) => !failedCovers.includes(c)) ?? null;
 
   const filteredEntries = useMemo(() => {
     if (!archive) return [];
@@ -39,19 +68,70 @@ export function ArchiveTreeViewer({
 
   if (loading && !archive) {
     return (
-      <div className="flex w-full max-w-3xl items-center justify-center border border-arena-border bg-arena-bg py-16 text-xs text-arena-fg-muted">
-        Reading archive directory…
+      <div className="flex w-full max-w-3xl flex-col items-center justify-center gap-4 border border-arena-border bg-arena-bg px-6 py-12 text-center">
+        {activeCover && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={activeCover}
+            alt={title || "Archive cover"}
+            referrerPolicy="no-referrer"
+            onError={() =>
+              setFailedCovers((prev) =>
+                prev.includes(activeCover) ? prev : [...prev, activeCover]
+              )
+            }
+            className="max-h-[44dvh] w-auto max-w-full object-contain"
+          />
+        )}
+        <p className="text-xs text-arena-fg-muted">
+          {isEpub ? "Reading EPUB chapters & files…" : "Reading archive directory…"}
+        </p>
       </div>
     );
   }
 
   if (!archive) {
     return (
-      <div className="flex w-full max-w-md flex-col items-center gap-2 border border-arena-border bg-arena-bg px-8 py-10 text-center">
-        <p className="text-sm font-medium text-arena-fg">{title}</p>
-        <p className="text-xs text-arena-fg-muted">
-          Archive directory could not be read inline. Download the original file below.
+      <div className="flex w-full max-w-xl flex-col items-center gap-3.5 border border-arena-border bg-arena-bg px-8 py-10 text-center">
+        {activeCover && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={activeCover}
+            alt={title || "Cover preview"}
+            referrerPolicy="no-referrer"
+            onError={() =>
+              setFailedCovers((prev) =>
+                prev.includes(activeCover) ? prev : [...prev, activeCover]
+              )
+            }
+            className="max-h-[48dvh] w-auto max-w-full object-contain"
+          />
+        )}
+        <div className="flex items-center gap-2 text-arena-fg-muted">
+          <BookOpen className="h-4 w-4" aria-hidden="true" />
+          <span className="arena-mono-axis border border-arena-border px-1.5 py-0.5 text-[10px] font-medium uppercase text-arena-fg">
+            {isEpub ? "EPUB" : "ARCHIVE"}
+          </span>
+        </div>
+        <p className="arena-wrap-anywhere text-sm font-medium text-arena-fg">
+          {title}
         </p>
+        <p className="text-xs text-arena-fg-muted">
+          {activeCover
+            ? "Showing cover preview. Download the original file below to read offline."
+            : "Archive directory could not be read inline. Download the original file below."}
+        </p>
+        {arenaUrl && (
+          <a
+            href={arenaUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-xs text-arena-fg-muted hover:text-arena-fg hover:underline"
+          >
+            <span>Open on Are.na</span>
+            <ExternalLink className="h-3 w-3" aria-hidden="true" />
+          </a>
+        )}
       </div>
     );
   }
@@ -70,30 +150,47 @@ export function ArchiveTreeViewer({
   return (
     <div className="flex w-full max-w-3xl flex-col border border-arena-border bg-arena-bg">
       {/* EPUB Book Header when present */}
-      {archive.epub && (
+      {(archive.epub || activeCover) && (
         <div className="border-b border-arena-border bg-arena-surface/40 px-4 py-3.5">
-          <div className="flex items-start gap-2.5">
-            <BookOpen
-              className="mt-0.5 h-4 w-4 shrink-0 text-arena-fg-muted"
-              aria-hidden="true"
-            />
+          <div className="flex items-start gap-3">
+            {activeCover ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={activeCover}
+                alt={archive.epub?.title || title}
+                referrerPolicy="no-referrer"
+                onError={() =>
+                  setFailedCovers((prev) =>
+                    prev.includes(activeCover) ? prev : [...prev, activeCover]
+                  )
+                }
+                className="h-20 w-auto max-w-[72px] shrink-0 border border-arena-border object-cover"
+              />
+            ) : (
+              <BookOpen
+                className="mt-0.5 h-4 w-4 shrink-0 text-arena-fg-muted"
+                aria-hidden="true"
+              />
+            )}
             <div className="min-w-0 flex-1 space-y-1">
               <p className="truncate text-sm font-medium text-arena-fg">
-                {archive.epub.title || title}
+                {archive.epub?.title || title}
               </p>
-              <p className="arena-mono-axis text-[11px] text-arena-fg-muted">
-                {[
-                  archive.epub.author,
-                  archive.epub.language ? archive.epub.language.toUpperCase() : null,
-                  archive.epub.chapterCount > 0
-                    ? `${archive.epub.chapterCount} ${
-                        archive.epub.chapterCount === 1 ? "chapter" : "chapters"
-                      }`
-                    : null,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </p>
+              {archive.epub && (
+                <p className="arena-mono-axis text-[11px] text-arena-fg-muted">
+                  {[
+                    archive.epub.author,
+                    archive.epub.language ? archive.epub.language.toUpperCase() : null,
+                    archive.epub.chapterCount > 0
+                      ? `${archive.epub.chapterCount} ${
+                          archive.epub.chapterCount === 1 ? "chapter" : "chapters"
+                        }`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+              )}
             </div>
           </div>
         </div>

@@ -4,6 +4,10 @@ import { db } from "@/db";
 import { blocks, connections, discoveryItems, users } from "@/db/schema";
 import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
 import {
+  extractAttachmentUrlFromSnapshot,
+  extractFallbackMediaUrlsFromSnapshot,
+} from "@/lib/arena-bridge-parser";
+import {
   DEFAULT_USER_PREFERENCES,
   getOptionalSession,
   visibleBlockSql,
@@ -43,6 +47,12 @@ interface RawDiscoveryCandidate extends DiscoveryRankCandidate {
   authorSlug: string | null;
   thumbPath: string | null;
   remoteThumbUrl: string | null;
+  localFilePath: string | null;
+  originalImageUrl: string | null;
+  attachmentUrl: string | null;
+  mimeType: string | null;
+  embedHtml: string | null;
+  fallbackMediaUrls: string[];
 }
 
 export async function GET(request: NextRequest) {
@@ -111,6 +121,9 @@ export async function GET(request: NextRequest) {
           sourceUrl: blocks.sourceUrl,
           thumbFilePath: blocks.thumbFilePath,
           localFilePath: blocks.localFilePath,
+          mimeType: blocks.mimeType,
+          embedHtml: blocks.embedHtml,
+          arenaSnapshotJson: blocks.arenaSnapshotJson,
           arenaBlockId: blocks.arenaBlockId,
           createdAt: blocks.createdAt,
           discoveryLastShownAt: blocks.discoveryLastShownAt,
@@ -160,6 +173,16 @@ export async function GET(request: NextRequest) {
       if (scope === "network" && isMine) continue;
       if (scope === "mine" && !isMine) continue;
 
+      const fallbackMediaUrls = extractFallbackMediaUrlsFromSnapshot(
+        row.arenaSnapshotJson
+      );
+      const attachmentUrl = extractAttachmentUrlFromSnapshot(
+        row.arenaSnapshotJson
+      );
+      const isAnimatedGif =
+        (row.mimeType ?? "").toLowerCase() === "image/gif" ||
+        /\.gif(?:\?|$|#)/i.test(row.localFilePath ?? "");
+
       candidates.push({
         id: `vault:${row.id}`,
         source: "local_vault",
@@ -173,8 +196,16 @@ export async function GET(request: NextRequest) {
         sourceUrl: row.sourceUrl,
         authorName: row.authorFullName || row.authorUsername,
         authorSlug: row.authorUsername,
-        thumbPath: row.thumbFilePath || row.localFilePath,
-        remoteThumbUrl: null,
+        thumbPath: isAnimatedGif
+          ? row.localFilePath || row.thumbFilePath
+          : row.thumbFilePath || row.localFilePath,
+        remoteThumbUrl: fallbackMediaUrls[0] ?? null,
+        localFilePath: row.localFilePath,
+        originalImageUrl: fallbackMediaUrls[0] ?? null,
+        attachmentUrl,
+        mimeType: row.mimeType,
+        embedHtml: row.embedHtml,
+        fallbackMediaUrls,
         connectionsCount: vaultConnCountMap.get(row.id) ?? 0,
         publishedAt: row.createdAt,
         lastShownAt: row.discoveryLastShownAt ?? null,
@@ -197,6 +228,43 @@ export async function GET(request: NextRequest) {
       ) {
         continue;
       }
+
+      const meta =
+        row.metadataJson && typeof row.metadataJson === "object"
+          ? (row.metadataJson as Record<string, unknown>)
+          : null;
+      const cachedAssetPath =
+        typeof meta?.cachedAssetPath === "string" ? meta.cachedAssetPath : null;
+      const originalImageUrl =
+        typeof meta?.originalImageUrl === "string"
+          ? meta.originalImageUrl
+          : row.remoteThumbUrl;
+      const attachmentUrl =
+        typeof meta?.attachmentUrl === "string" ? meta.attachmentUrl : null;
+      const mimeType =
+        (typeof meta?.cachedAssetMimeType === "string" && meta.cachedAssetMimeType) ||
+        (typeof meta?.attachmentContentType === "string" && meta.attachmentContentType) ||
+        (typeof meta?.imageContentType === "string" && meta.imageContentType) ||
+        null;
+      const embedHtml =
+        typeof meta?.embedHtml === "string" ? meta.embedHtml : null;
+      const metaFallbacks = Array.isArray(meta?.fallbackMediaUrls)
+        ? meta.fallbackMediaUrls.filter(
+            (u): u is string => typeof u === "string" && /^https?:\/\//i.test(u)
+          )
+        : [];
+      const fallbackMediaUrls = Array.from(
+        new Set(
+          [
+            ...metaFallbacks,
+            originalImageUrl,
+            row.remoteThumbUrl,
+          ].filter(
+            (u): u is string => typeof u === "string" && /^https?:\/\//i.test(u)
+          )
+        )
+      );
+
       candidates.push({
         id: `ephemeral:${row.id}`,
         source: row.source,
@@ -212,6 +280,12 @@ export async function GET(request: NextRequest) {
         authorSlug: row.authorSlug,
         thumbPath: row.thumbPath,
         remoteThumbUrl: row.remoteThumbUrl,
+        localFilePath: cachedAssetPath || attachmentUrl || row.thumbPath || originalImageUrl || null,
+        originalImageUrl,
+        attachmentUrl,
+        mimeType,
+        embedHtml,
+        fallbackMediaUrls,
         connectionsCount: row.connectionsCount ?? 0,
         publishedAt: row.publishedAt,
         lastShownAt: row.lastShownAt ?? null,
@@ -240,6 +314,12 @@ export async function GET(request: NextRequest) {
       authorSlug: entry.item.authorSlug,
       thumbPath: entry.item.thumbPath,
       remoteThumbUrl: entry.item.remoteThumbUrl,
+      localFilePath: entry.item.localFilePath,
+      originalImageUrl: entry.item.originalImageUrl,
+      attachmentUrl: entry.item.attachmentUrl,
+      mimeType: entry.item.mimeType,
+      embedHtml: entry.item.embedHtml,
+      fallbackMediaUrls: entry.item.fallbackMediaUrls,
       connectionsCount: entry.item.connectionsCount,
       publishedAt:
         entry.item.publishedAt instanceof Date

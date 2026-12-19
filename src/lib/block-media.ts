@@ -862,6 +862,8 @@ export function resolveBlockPresentation(
   const originalMediaUrl = toMediaUrl(block.localFilePath);
   const mime = (block.mimeType ?? "").toLowerCase();
 
+  const trimmedTitle = (block.title ?? "").trim();
+
   const isVideoFile = Boolean(
     originalMediaUrl &&
       (mime.startsWith("video/") ||
@@ -878,7 +880,11 @@ export function resolveBlockPresentation(
   );
   const isPdfFile = Boolean(
     originalMediaUrl &&
-      (mime === "application/pdf" || /\.pdf(?:\?|$|#)/i.test(originalMediaUrl))
+      (mime === "application/pdf" ||
+        /\.pdf(?:\?|$|#)/i.test(originalMediaUrl) ||
+        (effectiveType === "Attachment" &&
+          (!mime || mime === "application/octet-stream") &&
+          /\.pdf$/i.test(trimmedTitle)))
   );
   const isFontFile = Boolean(
     originalMediaUrl &&
@@ -898,7 +904,10 @@ export function resolveBlockPresentation(
         mime.includes("officedocument") ||
         /\.(?:zip|epub|cbz|docx|xlsx|pptx|sketch|fig)(?:\?|$|#)/i.test(
           originalMediaUrl
-        ))
+        ) ||
+        (effectiveType === "Attachment" &&
+          (!mime || mime === "application/octet-stream") &&
+          /\.(?:zip|epub|cbz|docx|xlsx|pptx|sketch|fig)$/i.test(trimmedTitle)))
   );
   const isStructuredDataFile = Boolean(
     originalMediaUrl &&
@@ -923,17 +932,41 @@ export function resolveBlockPresentation(
         /\.gif(?:\?|$|#)/i.test(originalMediaUrl) ||
         (mime === "image/webp" && !block.thumbFilePath))
   );
-  // Browser-renderable raster/vector image formats safe for <img> (including Safari/modern JPEG XL)
-  const isBrowserRenderableImage = Boolean(
-    originalMediaUrl &&
-      ((mime.startsWith("image/") &&
-        mime !== "image/vnd.adobe.photoshop" &&
-        mime !== "image/tiff" &&
-        mime !== "image/heic" &&
-        mime !== "image/heif") ||
-        /\.(?:jpe?g|png|gif|webp|avif|jxl|svg|bmp|ico)(?:\?|$|#)/i.test(
+
+  const isNonBrowserMasterImage = Boolean(
+    mime === "image/vnd.adobe.photoshop" ||
+      mime === "image/tiff" ||
+      mime === "image/heic" ||
+      mime === "image/heif" ||
+      (originalMediaUrl &&
+        /\.(?:psd|tiff?|heic|heif|dng|cr2|nef|arw|raw|eps|ai)(?:\?|$|#)/i.test(
           originalMediaUrl
         ))
+  );
+
+  const isExtensionlessImageBlockUrl = Boolean(
+    originalMediaUrl &&
+      effectiveType === "Image" &&
+      !isNonBrowserMasterImage &&
+      !isVideoFile &&
+      !isAudioFile &&
+      !isPdfFile &&
+      !isFontFile &&
+      !isModel3dFile &&
+      !isArchiveFile &&
+      !isStructuredDataFile
+  );
+
+  // Browser-renderable raster/vector image formats safe for <img> (including Safari/modern JPEG XL
+  // and extensionless Are.na CDN / ImgProxy image URLs)
+  const isBrowserRenderableImage = Boolean(
+    originalMediaUrl &&
+      !isNonBrowserMasterImage &&
+      (mime.startsWith("image/") ||
+        /\.(?:jpe?g|jfif|pjpeg|png|apng|gif|webp|avif|jxl|svg|bmp|ico)(?:\?|$|#)/i.test(
+          originalMediaUrl
+        ) ||
+        isExtensionlessImageBlockUrl)
   );
   const isImageFile = isBrowserRenderableImage;
 
@@ -946,17 +979,19 @@ export function resolveBlockPresentation(
 
   // For Lightbox 100% pixel inspection, prefer the full lossless original whenever browsers render it natively;
   // for non-browser-native masters (TIFF/PSD/HEIC) or when JXL has a server WebP preview, serve the high-DPI preview.
+  const isJxlMaster = Boolean(
+    mime === "image/jxl" ||
+      (originalMediaUrl && /\.jxl(?:\?|$|#)/i.test(originalMediaUrl))
+  );
   const isNativelyDisplayableOriginal = Boolean(
     originalMediaUrl &&
-      ((mime.startsWith("image/") &&
-        mime !== "image/vnd.adobe.photoshop" &&
-        mime !== "image/tiff" &&
-        mime !== "image/heic" &&
-        mime !== "image/heif" &&
-        mime !== "image/jxl") ||
-        /\.(?:jpe?g|png|gif|webp|avif|svg|bmp|ico)(?:\?|$|#)/i.test(
+      !isNonBrowserMasterImage &&
+      !isJxlMaster &&
+      (mime.startsWith("image/") ||
+        /\.(?:jpe?g|jfif|pjpeg|png|apng|gif|webp|avif|svg|bmp|ico)(?:\?|$|#)/i.test(
           originalMediaUrl
-        ))
+        ) ||
+        isExtensionlessImageBlockUrl)
   );
   const lightboxImageUrl = isAnimatedImage
     ? originalMediaUrl

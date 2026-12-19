@@ -245,3 +245,77 @@ export function extractRemoteChannelsFromSnapshot(
 
   return refs;
 }
+
+function asSafeHttpString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  return trimmed;
+}
+
+/**
+ * Extracts ordered, deduplicated Are.na CDN image fallback URLs from a stored
+ * `blocks.arena_snapshot_json` payload (supporting both v3 `image.{src,large,medium,small,square}`
+ * and legacy v2 `image.{original,large,display,thumb,square}` shapes).
+ */
+export function extractFallbackMediaUrlsFromSnapshot(
+  snapshot: Record<string, unknown> | null | undefined,
+  options?: { includeAttachment?: boolean }
+): string[] {
+  if (!snapshot || typeof snapshot !== "object") return [];
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  const pushUrl = (candidate: unknown) => {
+    const safe = asSafeHttpString(candidate);
+    if (!safe || seen.has(safe)) return;
+    seen.add(safe);
+    urls.push(safe);
+  };
+
+  const image = snapshot.image as Record<string, unknown> | undefined;
+  if (image && typeof image === "object") {
+    pushUrl(image.src);
+    pushUrl((image.original as Record<string, unknown> | undefined)?.url);
+    pushUrl((image.large as Record<string, unknown> | undefined)?.src);
+    pushUrl((image.large as Record<string, unknown> | undefined)?.url);
+    pushUrl((image.display as Record<string, unknown> | undefined)?.url);
+    pushUrl((image.medium as Record<string, unknown> | undefined)?.src);
+    pushUrl((image.medium as Record<string, unknown> | undefined)?.url);
+    pushUrl((image.small as Record<string, unknown> | undefined)?.src);
+    pushUrl((image.small as Record<string, unknown> | undefined)?.url);
+    pushUrl((image.thumb as Record<string, unknown> | undefined)?.url);
+    pushUrl((image.square as Record<string, unknown> | undefined)?.src);
+    pushUrl((image.square as Record<string, unknown> | undefined)?.url);
+  }
+
+  pushUrl(snapshot.originalImageUrl);
+  pushUrl(snapshot.previewImageUrl);
+  pushUrl(snapshot.remoteThumbUrl);
+  pushUrl(snapshot.thumbnailUrl);
+
+  if (options?.includeAttachment) {
+    const attachment = snapshot.attachment as Record<string, unknown> | undefined;
+    if (attachment && typeof attachment === "object") {
+      pushUrl(attachment.url);
+    }
+    pushUrl(snapshot.attachmentUrl);
+  }
+
+  return urls;
+}
+
+/**
+ * Extracts the direct remote attachment URL from `arena_snapshot_json`, if present.
+ */
+export function extractAttachmentUrlFromSnapshot(
+  snapshot: Record<string, unknown> | null | undefined
+): string | null {
+  if (!snapshot || typeof snapshot !== "object") return null;
+  const attachment = snapshot.attachment as Record<string, unknown> | undefined;
+  const fromObj =
+    attachment && typeof attachment === "object"
+      ? asSafeHttpString(attachment.url)
+      : null;
+  return fromObj || asSafeHttpString(snapshot.attachmentUrl);
+}
+

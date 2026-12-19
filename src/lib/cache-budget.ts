@@ -5,8 +5,13 @@ import { asc, eq, inArray, sql } from "drizzle-orm";
 import sharp from "sharp";
 import { db } from "@/db";
 import { discoveryItems, type DiscoveryItem } from "@/db/schema";
+import { invalidateMediaAuthCache } from "@/lib/media-access";
 import { ssrfSafeFetch } from "@/lib/scraper";
-import { getMediaRoot } from "@/lib/storage";
+import {
+  detectAllowedFileType,
+  getMediaRoot,
+  isAnimatedWebpBuffer,
+} from "@/lib/storage";
 import type { BlockType, EphemeralDiscoverySource } from "@/lib/types";
 
 if (typeof window !== "undefined") {
@@ -17,8 +22,9 @@ export const DISCOVERY_CACHE_DIR_NAME = "discovery-cache";
 export const DISCOVERY_GC_TRIGGER_RATIO = 0.95;
 export const DISCOVERY_GC_TARGET_RATIO = 0.85;
 export const DEFAULT_DISCOVERY_CACHE_MAX_GB = 10;
-const MAX_DISCOVERY_THUMB_FETCH_BYTES = 10 * 1024 * 1024;
-const DISCOVERY_THUMB_EDGE_PX = 560;
+const MAX_DISCOVERY_THUMB_FETCH_BYTES = 12 * 1024 * 1024;
+const MAX_DISCOVERY_ASSET_FETCH_BYTES = 32 * 1024 * 1024;
+const DISCOVERY_THUMB_EDGE_PX = 800;
 const BYTES_PER_GB = 1024 * 1024 * 1024;
 
 export function getDefaultDiscoveryCacheMaxGb(): number {
@@ -80,8 +86,15 @@ async function writeAtomicFile(targetPath: string, data: Buffer): Promise<void> 
   await fs.rename(tmpPath, targetPath);
 }
 
+function isGifHeader(buffer: Buffer): boolean {
+  if (buffer.length < 6) return false;
+  const sig = buffer.subarray(0, 6).toString("ascii");
+  return sig === "GIF87a" || sig === "GIF89a";
+}
+
 /**
- * Converts an image buffer into a bounded WebP thumbnail inside `<mediaRoot>/discovery-cache/`.
+ * Converts a static image buffer into a bounded WebP thumbnail inside `<mediaRoot>/discovery-cache/`,
+ * while preserving animated GIFs and animated WebPs verbatim so motion plays in Explore.
  */
 export async function cacheDiscoveryThumbnailBuffer(
   buffer: Buffer,
@@ -90,7 +103,43 @@ export async function cacheDiscoveryThumbnailBuffer(
   if (!buffer || buffer.length === 0) return null;
 
   try {
-    const webpBuffer = await sharp(buffer, { limitInputPixels: 40_000_000 })
+    // Preserve animated GIFs and animated WebPs directly without flattening frames
+    if (isGifHeader(buffer) && buffer.length <= MAX_DISCOVERY_THUMB_FETCH_BYTES) {
+      const hash = createHash("sha256").update(buffer).digest("hex");
+      const prefix = hash.slice(0, 2);
+      const thumbPath = `${DISCOVERY_CACHE_DIR_NAME}/${prefix}/${hash}.gif`;
+      const absPath = resolveEphemeralCachePath(thumbPath, mediaRoot);
+      try {
+        const stat = await fs.stat(absPath);
+        return { thumbPath, thumbBytes: stat.size };
+      } catch {
+        await writeAtomicFile(absPath, buffer);
+        return { thumbPath, thumbBytes: buffer.length };
+      }
+    }
+
+    if (
+      isAnimatedWebpBuffer(buffer) &&
+      buffer.length <= MAX_DISCOVERY_THUMB_FETCH_BYTES
+    ) {
+      const hash = createHash("sha256").update(buffer).digest("hex");
+      const prefix = hash.slice(0, 2);
+      const thumbPath = `${DISCOVERY_CACHE_DIR_NAME}/${prefix}/${hash}.webp`;
+      const absPath = resolveEphemeralCachePath(thumbPath, mediaRoot);
+      try {
+        const stat = await fs.stat(absPath);
+        return { thumbPath, thumbBytes: stat.size };
+      } catch {
+        await writeAtomicFile(absPath, buffer);
+        return { thumbPath, thumbBytes: buffer.length };
+      }
+    }
+
+    const webpBuffer = await sharp(buffer, {
+      animated: false,
+      failOn: "none",
+      limitInputPixels: 40_000_000,
+    })
       .rotate()
       .resize({
         width: DISCOVERY_THUMB_EDGE_PX,
@@ -98,7 +147,7 @@ export async function cacheDiscoveryThumbnailBuffer(
         fit: "inside",
         withoutEnlargement: true,
       })
-      .webp({ quality: 80 })
+      .webp({ quality: 82 })
       .toBuffer();
 
     const hash = createHash("sha256").update(webpBuffer).digest("hex");
@@ -120,7 +169,7 @@ export async function cacheDiscoveryThumbnailBuffer(
 
 /**
  * Downloads a remote thumbnail through the SSRF-safe fetcher and stores a compressed
- * ephemeral WebP inside `<MEDIA_ROOT>/discovery-cache/`.
+ * ephemeral WebP (or lossless animated GIF/WebP) inside `<MEDIA_ROOT>/discovery-cache/`.
  */
 export async function mirrorDiscoveryThumbnailFromUrl(
   remoteUrl: string | null | undefined,
@@ -133,12 +182,78 @@ export async function mirrorDiscoveryThumbnailFromUrl(
     const res = await ssrfSafeFetch(remoteUrl.trim(), {
       accept: "image/*,*/*;q=0.8",
       maxBytes: MAX_DISCOVERY_THUMB_FETCH_BYTES,
-      timeoutMs: 8_000,
+      timeoutMs: 10_000,
     });
     if (res.status < 200 || res.status >= 300 || res.body.length === 0) {
       return null;
     }
     return await cacheDiscoveryThumbnailBuffer(res.body, mediaRoot);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Downloads a remote Explore attachment or full-res asset (PDF, EPUB, GIF, image, etc.)
+ * through the SSRF-safe fetcher, validates it via `detectAllowedFileType` (blocking
+ * executables/scripts/HTML), and caches it inside `<MEDIA_ROOT>/discovery-cache/`.
+ */
+export async function cacheDiscoveryAssetFromUrl(
+  remoteUrl: string | null | undefined,
+  options?: { originalFilename?: string; mediaRoot?: string }
+): Promise<{
+  assetPath: string;
+  assetBytes: number;
+  mimeType: string;
+  extension: string;
+} | null> {
+  if (!remoteUrl || !/^https?:\/\//i.test(remoteUrl.trim())) {
+    return null;
+  }
+  const mediaRoot = options?.mediaRoot ?? getMediaRoot();
+  try {
+    const res = await ssrfSafeFetch(remoteUrl.trim(), {
+      accept: "*/*",
+      maxBytes: MAX_DISCOVERY_ASSET_FETCH_BYTES,
+      timeoutMs: 20_000,
+    });
+    if (res.status < 200 || res.status >= 300 || res.body.length === 0) {
+      return null;
+    }
+
+    let urlFilename = options?.originalFilename;
+    if (!urlFilename) {
+      try {
+        const parsed = new URL(res.finalUrl || remoteUrl.trim());
+        urlFilename = decodeURIComponent(path.posix.basename(parsed.pathname));
+      } catch {
+        urlFilename = undefined;
+      }
+    }
+
+    const detected = detectAllowedFileType(res.body, urlFilename);
+    const hash = createHash("sha256").update(res.body).digest("hex");
+    const prefix = hash.slice(0, 2);
+    const assetPath = `${DISCOVERY_CACHE_DIR_NAME}/${prefix}/${hash}.${detected.extension}`;
+    const absPath = resolveEphemeralCachePath(assetPath, mediaRoot);
+
+    try {
+      const stat = await fs.stat(absPath);
+      return {
+        assetPath,
+        assetBytes: stat.size,
+        mimeType: detected.mimeType,
+        extension: detected.extension,
+      };
+    } catch {
+      await writeAtomicFile(absPath, res.body);
+      return {
+        assetPath,
+        assetBytes: res.body.length,
+        mimeType: detected.mimeType,
+        extension: detected.extension,
+      };
+    }
   } catch {
     return null;
   }
@@ -397,6 +512,9 @@ export async function runDiscoveryCacheGc(options?: {
     unreferencedPaths,
     mediaRoot
   );
+  for (const p of unreferencedPaths) {
+    invalidateMediaAuthCache(p);
+  }
 
   return {
     triggered: true,
@@ -426,6 +544,7 @@ export async function clearEphemeralDiscoveryCache(
   const clearedBytes = Number(summary?.bytes ?? 0);
 
   await db.delete(discoveryItems);
+  invalidateMediaAuthCache();
 
   const cacheDir = path.resolve(mediaRoot, DISCOVERY_CACHE_DIR_NAME);
   if (cacheDir.startsWith(path.resolve(mediaRoot) + path.sep)) {

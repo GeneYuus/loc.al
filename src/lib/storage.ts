@@ -565,18 +565,13 @@ export function detectAllowedFileType(
     throw new Error("Cannot store an empty file.");
   }
 
-  const ext = extractNormalizedExtension(originalFilename);
-  if (ext && BLOCKED_EXECUTABLE_EXTENSIONS.has(ext)) {
-    throw new Error(
-      `Unsupported file type: executable or active script files (.${ext}) are not permitted in the media store.`
-    );
-  }
-
   if (isBlockedExecutableBinary(buffer)) {
     throw new Error(
       "Unsupported file type: executable binaries and scripts are not permitted in the media store."
     );
   }
+
+  const ext = extractNormalizedExtension(originalFilename);
 
   // PNG: 89 50 4E 47 0D 0A 1A 0A
   if (startsWithBytes(buffer, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
@@ -730,6 +725,15 @@ export function detectAllowedFileType(
   // ADTS AAC
   if (isLikelyAdtsAac(buffer)) {
     return { mimeType: "audio/aac", extension: "aac", isThumbnailable: false };
+  }
+
+  // Enforce blocked executable/active-script extensions for container archives
+  // (e.g. .jar/.apk/.war), text files, and unknown binaries. Verified safe raster/media/PDF
+  // magic headers above are stored under their canonical safe extension instead.
+  if (ext && BLOCKED_EXECUTABLE_EXTENSIONS.has(ext)) {
+    throw new Error(
+      `Unsupported file type: executable or active script files (.${ext}) are not permitted in the media store.`
+    );
   }
 
   // ZIP-based containers (EPUB, DOCX, XLSX, PPTX, Sketch, Figma, CBZ, USDZ, ZIP)
