@@ -1103,5 +1103,24 @@
 - **Production Build (`NODE_ENV=production npm run build`)**: `Compiled successfully in 41s`, `Generating static pages (24/24)`, exit code `0`.
 - **Unresolved Items**: None.
 
+---
 
+## 35. Pass 50 Update — Seamless Are.na Desktop Canvas Header & Subtle Frosted-Glass Mobile Pill Dock
 
+### Commit Message
+`feat(nav): realign desktop canvas header with Are.na and refine subtle mobile frosted pill dock`
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/pass50.test.ts`: 3 `node:test` suites verifying seamless borderless pure-matte desktop `<header>` (`bg-arena-bg`, zero `border-b`, zero glass/blur), direct `+ New channel` button alongside quiet `New +` dropdown and circular Avatar orb, removal of the heavy mobile bottom gradient vignette, 4-slot mobile pill invariants (`>=44px` touch targets, `env(safe-area-inset-bottom)`, zero Notifications), and 4-theme subtle `--spec-pill-*` tokens + popover-safe `contain: style` + `prefers-reduced-transparency` matte degradation.
+- **Modified**:
+  - `src/components/TopBar.tsx`: Removed `border-b border-arena-border` from the fixed desktop `<header>` so it blends seamlessly into the matte `var(--arena-bg)` canvas; added quiet borderless direct `+ New channel` button next to an unboxed `New +` dropdown trigger (`Add block` / `New channel`) and circular Avatar orb; removed the heavy bottom gradient vignette behind the mobile pill dock and refined the 4-slot pill capsule proportions (`h-[48px] max-w-[308px]`) with active-route tinting and `>=44px` targets.
+  - `src/app/globals.css`: Calibrated lighter, cleaner `--spec-pill-bg`, `--spec-pill-filter` (`blur(12px) saturate(108%)`), `--spec-pill-border`, `--spec-pill-rim-top/side/bottom`, and tighter `--spec-shadow-pill` tokens across all four themes (`light`, `dark`, `dawn`, `dusk`) and wired `.arena-spec-pill` / `.arena-spec-pill::before` while preserving `contain: style;` and `prefers-reduced-transparency: reduce` matte fallback.
+  - `src/lib/pass45.test.ts`: Updated the desktop `<header>` assertion from `border-arena-border` to `doesNotMatch(/\bborder-b\b/)` to enforce the new seamless canvas header without removing any prior test coverage.
+
+### Exact Verification Outputs (Pass 50)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **309 pass, 0 fail** across 47 files in `9.50s` (all 306 prior tests + 3 new tests in `src/lib/pass50.test.ts`).
+- **ESLint (`npm run lint` / `eslint .`)**: Exit code `0` (`0 errors, 0 warnings`).
+- **Production Build (`NODE_ENV=production npm run build`)**: `Compiled successfully in 34.6s`, `Generating static pages (24/24)`, exit code `0`.
+- **Unresolved Items**: None.

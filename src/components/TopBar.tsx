@@ -945,10 +945,10 @@ function TopBarInner({
 
   return (
     <>
-      {/* Desktop Fixed 55px Are.na Top Bar (> 520px) — Pure Matte Tier 0 */}
-      <header className="fixed inset-x-0 top-0 z-[30] hidden h-[55px] border-b border-arena-border bg-arena-bg min-[521px]:block">
+      {/* Desktop Fixed 55px Seamless Matte Canvas Header (> 520px) — Pure Matte Tier 0, No Bottom Border */}
+      <header className="fixed inset-x-0 top-0 z-[30] hidden h-[55px] bg-arena-bg min-[521px]:block">
         <div className="flex h-full w-full items-center justify-between gap-4 px-5 sm:px-6">
-          {/* Left: Are.na Mark + Quiet Inline Search */}
+          {/* Left: Are.na Mark + Quiet Borderless Search */}
           <div className="flex min-w-0 flex-1 items-center gap-3.5">
             <Link
               href="/"
@@ -966,8 +966,21 @@ function TopBarInner({
             />
           </div>
 
-          {/* Right: Pure Are.na New + menu & Circular Avatar Orb */}
-          <div className="flex shrink-0 items-center gap-2.5">
+          {/* Right: Direct + New channel, Quiet New + Menu & Circular Avatar Orb */}
+          <div className="flex shrink-0 items-center gap-3">
+            <button
+              type="button"
+              onClick={handleOpenNewChannel}
+              aria-label="New channel"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap px-1 py-1 text-xs font-medium text-arena-fg-secondary transition-colors hover:text-arena-fg"
+            >
+              <Plus
+                className="h-3.5 w-3.5 text-arena-fg-muted"
+                aria-hidden="true"
+              />
+              <span>New channel</span>
+            </button>
+
             <div ref={desktopCreateRef} className="relative">
               <button
                 type="button"
@@ -979,10 +992,10 @@ function TopBarInner({
                 aria-expanded={desktopCreateOpen}
                 aria-haspopup="menu"
                 className={cn(
-                  "inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border px-2.5 py-1 text-xs font-medium text-arena-fg transition-colors",
+                  "inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-[var(--arena-radius-1)] px-2 py-1 text-xs font-medium transition-colors",
                   desktopCreateOpen
-                    ? "border-arena-fg bg-arena-surface-hover"
-                    : "border-arena-border bg-arena-surface hover:border-arena-border-strong hover:bg-arena-surface-hover"
+                    ? "bg-arena-surface text-arena-fg"
+                    : "text-arena-fg-secondary hover:bg-arena-surface/70 hover:text-arena-fg"
                 )}
               >
                 <span>New</span>
@@ -1072,7 +1085,7 @@ function TopBarInner({
                   "relative inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full border text-[11px] font-medium text-arena-fg transition-colors",
                   profileOpen
                     ? "border-arena-fg bg-arena-surface"
-                    : "border-arena-border-strong bg-arena-surface hover:border-arena-fg"
+                    : "border-arena-border bg-arena-surface hover:border-arena-fg"
                 )}
               >
                 {avatarSrc ? (
@@ -1112,16 +1125,10 @@ function TopBarInner({
         </div>
       </header>
 
-      {/* 55px spacer for fixed desktop top bar */}
+      {/* 55px spacer for fixed desktop canvas header */}
       <div aria-hidden="true" className="hidden h-[55px] min-[521px]:block" />
 
-      {/* Subtle bottom-edge vignette behind floating mobile pill dock (<= 520px) */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-x-0 bottom-0 z-[39] h-20 bg-gradient-to-t from-arena-bg/75 via-arena-bg/25 to-transparent min-[521px]:hidden"
-      />
-
-      {/* Mobile Floating 4-Slot Translucent Pill Dock (<= 520px) */}
+      {/* Mobile Floating 4-Slot Subtle Frosted Pill Dock (<= 520px) */}
       <nav
         ref={mobileMenuRef}
         aria-label="Mobile navigation"
@@ -1203,32 +1210,44 @@ function TopBarInner({
         <LiquidGlassSurface
           variant="pill"
           specularSheen
-          className="pointer-events-auto mx-auto grid h-[52px] max-w-[340px] grid-cols-4 items-center rounded-full px-1.5"
+          className="pointer-events-auto mx-auto grid h-[48px] max-w-[308px] grid-cols-4 items-center rounded-full px-1.5"
         >
           {/* Slot 1: Home */}
           <Link
             href="/"
             aria-label="loc.al Home"
+            aria-current={pathname === "/" ? "page" : undefined}
             onClick={() => {
               setMobileMenuOpen(false);
               setMobileCreateOpen(false);
             }}
-            className="flex h-full min-h-[44px] items-center justify-center rounded-full text-arena-fg transition-opacity active:opacity-70"
+            className={cn(
+              "flex h-full min-h-[44px] items-center justify-center rounded-full transition-opacity active:opacity-70",
+              pathname === "/"
+                ? "text-arena-fg"
+                : "text-arena-fg-secondary hover:text-arena-fg"
+            )}
           >
-            <ArenaIcon name="ArenaLogo" size={18} label="loc.al" />
+            <ArenaIcon name="ArenaLogo" size={17} label="loc.al" />
           </Link>
 
           {/* Slot 2: Search */}
           <Link
             href="/search"
             aria-label="Search loc.al"
+            aria-current={pathname === "/search" ? "page" : undefined}
             onClick={() => {
               setMobileMenuOpen(false);
               setMobileCreateOpen(false);
             }}
-            className="flex h-full min-h-[44px] items-center justify-center rounded-full text-arena-fg-secondary transition-colors hover:text-arena-fg"
+            className={cn(
+              "flex h-full min-h-[44px] items-center justify-center rounded-full transition-colors",
+              pathname === "/search"
+                ? "text-arena-fg"
+                : "text-arena-fg-secondary hover:text-arena-fg"
+            )}
           >
-            <Search className="h-[18px] w-[18px]" aria-hidden="true" />
+            <Search className="h-[17px] w-[17px]" aria-hidden="true" />
           </Link>
 
           {/* Slot 3: + Add block or channel */}
@@ -1249,9 +1268,9 @@ function TopBarInner({
             )}
           >
             {mobileCreateOpen ? (
-              <X className="h-5 w-5" aria-hidden="true" />
+              <X className="h-[18px] w-[18px]" aria-hidden="true" />
             ) : (
-              <Plus className="h-5 w-5" aria-hidden="true" />
+              <Plus className="h-[18px] w-[18px]" aria-hidden="true" />
             )}
           </button>
 
@@ -1269,10 +1288,10 @@ function TopBarInner({
           >
             <span
               className={cn(
-                "relative inline-flex h-7 w-7 items-center justify-center overflow-hidden rounded-full border text-[11px] font-medium text-arena-fg",
+                "relative inline-flex h-[26px] w-[26px] items-center justify-center overflow-hidden rounded-full border text-[10px] font-medium text-arena-fg transition-colors",
                 mobileMenuOpen
                   ? "border-arena-fg bg-arena-surface"
-                  : "border-arena-border-strong bg-arena-surface"
+                  : "border-arena-border bg-arena-surface"
               )}
             >
               {avatarSrc ? (

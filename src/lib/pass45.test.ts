@@ -213,7 +213,7 @@ describe("Pass 45 — Stationary Opacity-Only Motion, Glass Restraint & Specular
     assert.notEqual(headerEnd, -1);
     const headerTagOpen = topBar.slice(headerStart, topBar.indexOf(">", headerStart) + 1);
     assert.match(headerTagOpen, /\bbg-arena-bg\b/);
-    assert.match(headerTagOpen, /\bborder-arena-border\b/);
+    assert.doesNotMatch(headerTagOpen, /\bborder-b\b/);
     assert.doesNotMatch(headerTagOpen, /arena-liquid-glass|arena-spec-surface|backdrop-blur/);
     assert.doesNotMatch(topBar, /rotate-45/);
 

@@ -98,14 +98,18 @@
   /* Restrained Monochrome Specular FX & Frosted Glass tokens (light — Pass 45) */
   --spec-popover-bg: rgba(255, 255, 255, 0.78);
   --spec-modal-bg: rgba(255, 255, 255, 0.84);
-  --spec-pill-bg: rgba(255, 255, 255, 0.74);
+  --spec-pill-bg: rgba(255, 255, 255, 0.56);
   --spec-popover-filter: blur(14px) saturate(110%);
   --spec-modal-filter: blur(18px) saturate(112%);
-  --spec-pill-filter: blur(14px) saturate(110%);
+  --spec-pill-filter: blur(12px) saturate(108%);
   --spec-border: rgba(0, 0, 0, 0.08);
+  --spec-pill-border: rgba(0, 0, 0, 0.065);
   --spec-rim-top: rgba(255, 255, 255, 0.78);
   --spec-rim-side: rgba(255, 255, 255, 0.28);
   --spec-rim-bottom: rgba(0, 0, 0, 0.04);
+  --spec-pill-rim-top: rgba(255, 255, 255, 0.62);
+  --spec-pill-rim-side: rgba(255, 255, 255, 0.20);
+  --spec-pill-rim-bottom: rgba(0, 0, 0, 0.03);
   --spec-sheen-peak: rgba(255, 255, 255, 0.24);
   --spec-sheen-mid: rgba(255, 255, 255, 0.08);
   --spec-shadow-popover:
@@ -115,8 +119,8 @@
     0 16px 36px -12px rgba(0, 0, 0, 0.12),
     0 2px 6px rgba(0, 0, 0, 0.05);
   --spec-shadow-pill:
-    0 8px 22px -8px rgba(0, 0, 0, 0.11),
-    0 1px 4px rgba(0, 0, 0, 0.05);
+    0 4px 16px -6px rgba(0, 0, 0, 0.08),
+    0 1px 2px rgba(0, 0, 0, 0.04);
 
   --arena-glass-bg: var(--spec-popover-bg);
   --arena-glass-bg-elevated: var(--spec-modal-bg);
@@ -174,14 +178,18 @@
   /* Restrained Monochrome Specular FX & Frosted Glass tokens (dark — Pass 45) */
   --spec-popover-bg: rgba(18, 18, 20, 0.78);
   --spec-modal-bg: rgba(16, 16, 18, 0.84);
-  --spec-pill-bg: rgba(18, 18, 20, 0.72);
+  --spec-pill-bg: rgba(20, 20, 22, 0.52);
   --spec-popover-filter: blur(14px) saturate(112%);
   --spec-modal-filter: blur(18px) saturate(115%);
-  --spec-pill-filter: blur(14px) saturate(112%);
+  --spec-pill-filter: blur(12px) saturate(108%);
   --spec-border: rgba(255, 255, 255, 0.09);
+  --spec-pill-border: rgba(255, 255, 255, 0.075);
   --spec-rim-top: rgba(255, 255, 255, 0.18);
   --spec-rim-side: rgba(255, 255, 255, 0.06);
   --spec-rim-bottom: rgba(255, 255, 255, 0.015);
+  --spec-pill-rim-top: rgba(255, 255, 255, 0.13);
+  --spec-pill-rim-side: rgba(255, 255, 255, 0.045);
+  --spec-pill-rim-bottom: rgba(255, 255, 255, 0.01);
   --spec-sheen-peak: rgba(255, 255, 255, 0.07);
   --spec-sheen-mid: rgba(255, 255, 255, 0.02);
   --spec-shadow-popover:
@@ -191,8 +199,8 @@
     0 18px 40px -12px rgba(0, 0, 0, 0.54),
     0 2px 8px rgba(0, 0, 0, 0.32);
   --spec-shadow-pill:
-    0 10px 26px -8px rgba(0, 0, 0, 0.48),
-    0 1px 5px rgba(0, 0, 0, 0.30);
+    0 6px 18px -6px rgba(0, 0, 0, 0.34),
+    0 1px 3px rgba(0, 0, 0, 0.20);
 
   --arena-glass-bg: var(--spec-popover-bg);
   --arena-glass-bg-elevated: var(--spec-modal-bg);
@@ -249,14 +257,18 @@
   /* Restrained Monochrome Specular FX & Frosted Glass tokens (dawn — Pass 45) */
   --spec-popover-bg: rgba(245, 241, 240, 0.80);
   --spec-modal-bg: rgba(248, 244, 243, 0.86);
-  --spec-pill-bg: rgba(245, 241, 240, 0.76);
+  --spec-pill-bg: rgba(245, 241, 240, 0.58);
   --spec-popover-filter: blur(14px) saturate(110%);
   --spec-modal-filter: blur(18px) saturate(112%);
-  --spec-pill-filter: blur(14px) saturate(110%);
+  --spec-pill-filter: blur(12px) saturate(108%);
   --spec-border: rgba(52, 44, 42, 0.09);
+  --spec-pill-border: rgba(52, 44, 42, 0.07);
   --spec-rim-top: rgba(255, 253, 251, 0.76);
   --spec-rim-side: rgba(255, 252, 250, 0.26);
   --spec-rim-bottom: rgba(52, 44, 42, 0.045);
+  --spec-pill-rim-top: rgba(255, 253, 251, 0.60);
+  --spec-pill-rim-side: rgba(255, 252, 250, 0.18);
+  --spec-pill-rim-bottom: rgba(52, 44, 42, 0.03);
   --spec-sheen-peak: rgba(255, 253, 251, 0.24);
   --spec-sheen-mid: rgba(255, 253, 251, 0.08);
   --spec-shadow-popover:
@@ -266,8 +278,8 @@
     0 16px 36px -12px rgba(52, 44, 42, 0.13),
     0 2px 6px rgba(52, 44, 42, 0.06);
   --spec-shadow-pill:
-    0 8px 22px -8px rgba(52, 44, 42, 0.12),
-    0 1px 4px rgba(52, 44, 42, 0.06);
+    0 4px 16px -6px rgba(52, 44, 42, 0.09),
+    0 1px 2px rgba(52, 44, 42, 0.04);
 
   --arena-glass-bg: var(--spec-popover-bg);
   --arena-glass-bg-elevated: var(--spec-modal-bg);
@@ -324,14 +336,18 @@
   /* Restrained Monochrome Specular FX & Frosted Glass tokens (dusk — Pass 45) */
   --spec-popover-bg: rgba(26, 25, 34, 0.80);
   --spec-modal-bg: rgba(24, 23, 32, 0.86);
-  --spec-pill-bg: rgba(28, 27, 36, 0.74);
+  --spec-pill-bg: rgba(28, 27, 36, 0.54);
   --spec-popover-filter: blur(14px) saturate(112%);
   --spec-modal-filter: blur(18px) saturate(115%);
-  --spec-pill-filter: blur(14px) saturate(112%);
+  --spec-pill-filter: blur(12px) saturate(108%);
   --spec-border: rgba(231, 219, 240, 0.10);
+  --spec-pill-border: rgba(231, 219, 240, 0.08);
   --spec-rim-top: rgba(231, 219, 240, 0.19);
   --spec-rim-side: rgba(231, 219, 240, 0.07);
   --spec-rim-bottom: rgba(231, 219, 240, 0.015);
+  --spec-pill-rim-top: rgba(231, 219, 240, 0.14);
+  --spec-pill-rim-side: rgba(231, 219, 240, 0.05);
+  --spec-pill-rim-bottom: rgba(231, 219, 240, 0.01);
   --spec-sheen-peak: rgba(231, 219, 240, 0.075);
   --spec-sheen-mid: rgba(231, 219, 240, 0.025);
   --spec-shadow-popover:
@@ -341,8 +357,8 @@
     0 18px 40px -12px rgba(0, 0, 0, 0.50),
     0 2px 8px rgba(0, 0, 0, 0.28);
   --spec-shadow-pill:
-    0 10px 26px -8px rgba(0, 0, 0, 0.44),
-    0 1px 5px rgba(0, 0, 0, 0.26);
+    0 6px 18px -6px rgba(0, 0, 0, 0.32),
+    0 1px 3px rgba(0, 0, 0, 0.18);
 
   --arena-glass-bg: var(--spec-popover-bg);
   --arena-glass-bg-elevated: var(--spec-modal-bg);
@@ -777,10 +793,20 @@
 
   .arena-spec-pill {
     background-color: var(--spec-pill-bg);
+    border-color: var(--spec-pill-border, var(--spec-border));
     box-shadow: var(--spec-shadow-pill);
     backdrop-filter: var(--spec-pill-filter);
     -webkit-backdrop-filter: var(--spec-pill-filter);
     contain: style;
+  }
+
+  .arena-spec-pill::before {
+    background: linear-gradient(
+      180deg,
+      var(--spec-pill-rim-top, var(--spec-rim-top)) 0%,
+      var(--spec-pill-rim-side, var(--spec-rim-side)) 38%,
+      var(--spec-pill-rim-bottom, var(--spec-rim-bottom)) 100%
+    );
   }
 }
 
