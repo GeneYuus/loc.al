@@ -479,11 +479,9 @@
 }
 
 @layer components {
-  /* Unified density-driven Are.na workspace shell (Pass 37) */
+  /* Unified density-driven Are.na workspace shell (Pass 37, full-bleed fluid axis) */
   .arena-page-shell {
     width: 100%;
-    max-width: 1440px;
-    margin-inline: auto;
     padding-inline: var(--arena-page-px);
     padding-top: var(--arena-page-pt);
     padding-bottom: 48px;

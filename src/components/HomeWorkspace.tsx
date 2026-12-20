@@ -1381,11 +1381,11 @@ export function HomeWorkspace() {
     <div className="min-h-screen bg-arena-bg text-arena-fg">
       <main className="arena-page-shell">
         {/* Exact Are.na Breadcrumb-Switcher Page Header */}
-        <section className="pb-3">
+        <section className="pb-6 min-[521px]:pb-8">
           <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
             <nav
               aria-label="Home views"
-              className="flex flex-wrap items-center gap-x-[0.535em] gap-y-1 text-[1.75rem] leading-[1.25] font-bold max-[520px]:text-[1.2rem] max-[520px]:leading-[1.45]"
+              className="flex flex-wrap items-center gap-x-[0.5em] gap-y-1 text-[1.625rem] leading-[1.25] font-semibold tracking-[-0.015em] max-[520px]:text-[1.2rem] max-[520px]:leading-[1.45]"
             >
               <Link
                 href="/"
@@ -1393,14 +1393,14 @@ export function HomeWorkspace() {
                   e.preventDefault();
                   navigateHome({ view: "feed" });
                 }}
-                className="text-arena-fg-secondary transition-colors hover:text-arena-fg"
+                className="text-arena-fg-muted transition-colors hover:text-arena-fg"
               >
                 loc.al
               </Link>
 
               <span
                 aria-hidden="true"
-                className="inline-block h-[1em] w-[2px] shrink-0 rotate-[22.5deg] bg-arena-border-strong"
+                className="inline-block h-[0.92em] w-[1.5px] shrink-0 rotate-[22.5deg] bg-arena-fg-subtle"
               />
 
               <button
@@ -1411,7 +1411,7 @@ export function HomeWorkspace() {
                   "cursor-pointer transition-colors",
                   activeView === "feed"
                     ? "text-arena-fg"
-                    : "text-arena-fg-subtle hover:text-arena-fg"
+                    : "text-arena-fg-muted hover:text-arena-fg"
                 )}
               >
                 <span>Feed</span>
@@ -1419,7 +1419,7 @@ export function HomeWorkspace() {
 
               <span
                 aria-hidden="true"
-                className="inline-block h-[5px] w-[5px] shrink-0 rounded-full bg-arena-border-strong"
+                className="inline-block h-[4px] w-[4px] shrink-0 rounded-full bg-arena-fg-subtle"
               />
 
               <button
@@ -1430,7 +1430,7 @@ export function HomeWorkspace() {
                   "cursor-pointer transition-colors",
                   activeView === "explore"
                     ? "text-arena-fg"
-                    : "text-arena-fg-subtle hover:text-arena-fg"
+                    : "text-arena-fg-muted hover:text-arena-fg"
                 )}
               >
                 <span>Explore</span>
@@ -1438,7 +1438,7 @@ export function HomeWorkspace() {
 
               <span
                 aria-hidden="true"
-                className="inline-block h-[5px] w-[5px] shrink-0 rounded-full bg-arena-border-strong"
+                className="inline-block h-[4px] w-[4px] shrink-0 rounded-full bg-arena-fg-subtle"
               />
 
               <Link
@@ -1449,7 +1449,7 @@ export function HomeWorkspace() {
                     "sort=updated&visibility=all&origin=all"
                   )
                 )}
-                className="text-arena-fg-subtle transition-colors hover:text-arena-fg"
+                className="text-arena-fg-muted transition-colors hover:text-arena-fg"
               >
                 Profile
               </Link>

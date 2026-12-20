@@ -39,18 +39,18 @@ export function ArenaFilterRail<T extends string = string>({
         variant === "responsive" ? "hidden min-[521px]:block" : "block"
       )}
     >
-      <p className="mb-2 border-b border-arena-border pb-1.5 text-xs text-arena-fg-muted">
+      <p className="mb-1.5 border-b border-arena-border pb-1 text-[11px] font-normal text-arena-fg-muted">
         {label}
       </p>
       <div
         role="radiogroup"
         aria-label={groupLabel}
-        className="space-y-1 border-l border-arena-border pl-2.5"
+        className="space-y-0.5 border-l border-arena-border pl-2.5"
       >
         {options.map((option) => {
           const active = !option.href && option.id === value;
           const itemClass = cn(
-            "relative flex w-full cursor-pointer items-center gap-1.5 text-left text-xs leading-6 whitespace-nowrap transition-colors",
+            "relative flex w-full cursor-pointer items-center gap-1.5 text-left text-xs leading-5 whitespace-nowrap transition-colors",
             active
               ? "font-semibold text-arena-fg"
               : "text-arena-fg-muted hover:text-arena-fg"

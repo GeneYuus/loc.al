@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Download, ExternalLink, Grid, Minus, Plus, RefreshCw, RotateCcw } from "lucide-react";
+import { Download, ExternalLink, RefreshCw } from "lucide-react";
 import { ArenaIcon } from "@/components/ArenaIcon";
 import { cn } from "@/lib/utils";
 
@@ -23,12 +23,9 @@ export interface ZoomPanImageStageProps {
   onRequestHeal?: () => Promise<string[] | string | null>;
 }
 
-const MIN_MANUAL_SCALE = 0.25;
-const MAX_MANUAL_SCALE = 8;
-
-function clampScale(scale: number): number {
-  return Math.min(MAX_MANUAL_SCALE, Math.max(MIN_MANUAL_SCALE, scale));
-}
+const MIN_ZOOM_RATIO = 1;
+const MAX_PIXEL_SCALE = 8;
+const FIT_SNAP_EPSILON = 0.015;
 
 function isNonBrowserNativeImageFormat(
   mimeType: string | null | undefined,
@@ -49,6 +46,17 @@ function isNonBrowserNativeImageFormat(
   );
 }
 
+function getTouchDistance(t1: Touch, t2: Touch): number {
+  return Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+}
+
+function getTouchMidpoint(t1: Touch, t2: Touch): { x: number; y: number } {
+  return {
+    x: (t1.clientX + t2.clientX) / 2,
+    y: (t1.clientY + t2.clientY) / 2,
+  };
+}
+
 export function ZoomPanImageStage({
   src,
   fallbackSrc,
@@ -67,6 +75,8 @@ export function ZoomPanImageStage({
   onRequestHeal,
 }: ZoomPanImageStageProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
+
   const [failedSrcs, setFailedSrcs] = useState<string[]>([]);
   const [healedUrls, setHealedUrls] = useState<string[]>([]);
   const [healing, setHealing] = useState(false);
@@ -81,11 +91,10 @@ export function ZoomPanImageStage({
 
   // Reset state cleanly whenever the primary image source changes
   const [prevSrc, setPrevSrc] = useState(src);
-  const [zoomMode, setZoomMode] = useState<"fit" | "manual">("fit");
-  const [pixelScale, setPixelScale] = useState(1);
+  const [zoomRatio, setZoomRatio] = useState(MIN_ZOOM_RATIO);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [pixelated, setPixelated] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [pinching, setPinching] = useState(false);
 
   if (prevSrc !== src) {
     setPrevSrc(src);
@@ -95,24 +104,51 @@ export function ZoomPanImageStage({
     setNaturalSize(
       knownWidth && knownHeight ? { w: knownWidth, h: knownHeight } : null
     );
-    setZoomMode("fit");
-    setPixelScale(1);
+    setZoomRatio(MIN_ZOOM_RATIO);
     setPan({ x: 0, y: 0 });
-    setPixelated(false);
     setDragging(false);
+    setPinching(false);
   }
 
   useEffect(() => {
     healAttemptedRef.current = false;
   }, [src]);
 
-  const dragStartRef = useRef<{
+  // Synchronous mirrors for smooth high-frequency wheel/touch gesture math
+  const zoomRatioRef = useRef(zoomRatio);
+  const panRef = useRef(pan);
+  useEffect(() => {
+    zoomRatioRef.current = zoomRatio;
+  }, [zoomRatio]);
+  useEffect(() => {
+    panRef.current = pan;
+  }, [pan]);
+
+  const mouseDragRef = useRef<{
     pointerId: number;
     clientX: number;
     clientY: number;
     originX: number;
     originY: number;
   } | null>(null);
+
+  const touchGestureRef = useRef<
+    | {
+        mode: "pinch";
+        startDist: number;
+        startRatio: number;
+        lastMidX: number;
+        lastMidY: number;
+      }
+    | {
+        mode: "pan";
+        startX: number;
+        startY: number;
+        originX: number;
+        originY: number;
+      }
+    | null
+  >(null);
 
   useEffect(() => {
     const el = viewportRef.current;
@@ -201,94 +237,324 @@ export function ZoomPanImageStage({
         )
       : 1;
 
-  const displayedScale = zoomMode === "fit" ? fitScale : pixelScale;
-  const isZoomed = zoomMode === "manual";
-  const displayPercent = Math.max(1, Math.round(displayedScale * 100));
+  const maxZoomRatio = Math.max(
+    MAX_PIXEL_SCALE,
+    fitScale > 0 ? MAX_PIXEL_SCALE / fitScale : MAX_PIXEL_SCALE
+  );
+
+  const isZoomed = zoomRatio > MIN_ZOOM_RATIO + FIT_SNAP_EPSILON;
+  const displayPercent = Math.max(1, Math.round(fitScale * zoomRatio * 100));
 
   useEffect(() => {
-    onZoomStateChange?.(isZoomed);
-  }, [isZoomed, onZoomStateChange]);
+    onZoomStateChange?.(isZoomed || pinching);
+  }, [isZoomed, onZoomStateChange, pinching]);
 
-  const resetToFit = useCallback(() => {
-    setZoomMode("fit");
-    setPixelScale(1);
-    setPan({ x: 0, y: 0 });
-  }, []);
+  const clampPanForRatio = useCallback(
+    (nextX: number, nextY: number, ratio: number): { x: number; y: number } => {
+      if (ratio <= MIN_ZOOM_RATIO + FIT_SNAP_EPSILON) {
+        return { x: 0, y: 0 };
+      }
+      const el = viewportRef.current;
+      const img = imgRef.current;
+      const vw = el?.clientWidth || viewportSize.w;
+      const vh = el?.clientHeight || viewportSize.h;
+      const baseW =
+        img?.offsetWidth ||
+        (effectiveWidth ? effectiveWidth * fitScale : vw);
+      const baseH =
+        img?.offsetHeight ||
+        (effectiveHeight ? effectiveHeight * fitScale : vh);
 
-  const applyPresetScale = useCallback((scale: number) => {
-    setZoomMode("manual");
-    setPixelScale(clampScale(scale));
-    setPan({ x: 0, y: 0 });
-  }, []);
+      const scaledW = baseW * ratio;
+      const scaledH = baseH * ratio;
+      const maxX = Math.max(0, (scaledW - vw) / 2);
+      const maxY = Math.max(0, (scaledH - vh) / 2);
 
-  const stepZoom = useCallback(
-    (factor: number) => {
-      const base = zoomMode === "fit" ? fitScale : pixelScale;
-      const next = clampScale(base * factor);
-      if (Math.abs(next - fitScale) < 0.04 && next <= fitScale) {
-        resetToFit();
+      return {
+        x: Math.max(-maxX, Math.min(maxX, nextX)),
+        y: Math.max(-maxY, Math.min(maxY, nextY)),
+      };
+    },
+    [effectiveHeight, effectiveWidth, fitScale, viewportSize.h, viewportSize.w]
+  );
+
+  const commitZoomState = useCallback(
+    (nextRatioRaw: number, nextPanRaw: { x: number; y: number }) => {
+      const clampedRatio = Math.min(
+        maxZoomRatio,
+        Math.max(MIN_ZOOM_RATIO, nextRatioRaw)
+      );
+      if (clampedRatio <= MIN_ZOOM_RATIO + FIT_SNAP_EPSILON) {
+        zoomRatioRef.current = MIN_ZOOM_RATIO;
+        panRef.current = { x: 0, y: 0 };
+        setZoomRatio(MIN_ZOOM_RATIO);
+        setPan({ x: 0, y: 0 });
         return;
       }
-      setZoomMode("manual");
-      setPixelScale(next);
+      const clampedPan = clampPanForRatio(
+        nextPanRaw.x,
+        nextPanRaw.y,
+        clampedRatio
+      );
+      zoomRatioRef.current = clampedRatio;
+      panRef.current = clampedPan;
+      setZoomRatio(clampedRatio);
+      setPan(clampedPan);
     },
-    [fitScale, pixelScale, resetToFit, zoomMode]
+    [clampPanForRatio, maxZoomRatio]
   );
 
-  const handleWheel = useCallback(
-    (e: React.WheelEvent<HTMLDivElement>) => {
-      if (!e.ctrlKey && !e.metaKey && zoomMode === "fit") return;
+  const zoomAroundClientPoint = useCallback(
+    (
+      nextRatioRaw: number,
+      clientX: number,
+      clientY: number,
+      extraPanX = 0,
+      extraPanY = 0
+    ) => {
+      const el = viewportRef.current;
+      const oldRatio = zoomRatioRef.current;
+      const oldPan = panRef.current;
+      const clampedRatio = Math.min(
+        maxZoomRatio,
+        Math.max(MIN_ZOOM_RATIO, nextRatioRaw)
+      );
+
+      if (!el || clampedRatio <= MIN_ZOOM_RATIO + FIT_SNAP_EPSILON) {
+        commitZoomState(MIN_ZOOM_RATIO, { x: 0, y: 0 });
+        return;
+      }
+
+      const rect = el.getBoundingClientRect();
+      const offsetX = clientX - (rect.left + rect.width / 2);
+      const offsetY = clientY - (rect.top + rect.height / 2);
+      const ratioFactor = clampedRatio / oldRatio;
+
+      const nextX =
+        offsetX - (offsetX - oldPan.x) * ratioFactor + extraPanX;
+      const nextY =
+        offsetY - (offsetY - oldPan.y) * ratioFactor + extraPanY;
+
+      commitZoomState(clampedRatio, { x: nextX, y: nextY });
+    },
+    [commitZoomState, maxZoomRatio]
+  );
+
+  const resetToFit = useCallback(() => {
+    commitZoomState(MIN_ZOOM_RATIO, { x: 0, y: 0 });
+  }, [commitZoomState]);
+
+  // Direct desktop mouse wheel / trackpad scroll-to-zoom (non-passive so modal never scrolls behind)
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el || !activeSrc) return;
+
+    const handleNativeWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
-      stepZoom(factor);
+      e.stopPropagation();
+
+      const rawDelta =
+        e.deltaMode === 1
+          ? e.deltaY * 16
+          : e.deltaMode === 2
+            ? e.deltaY * 400
+            : e.deltaY;
+      const clampedDelta = Math.max(-180, Math.min(180, rawDelta));
+      const sensitivity = e.ctrlKey ? 0.01 : 0.0028;
+      const factor = Math.exp(-clampedDelta * sensitivity);
+      const nextRatio = zoomRatioRef.current * factor;
+
+      zoomAroundClientPoint(nextRatio, e.clientX, e.clientY);
+    };
+
+    el.addEventListener("wheel", handleNativeWheel, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", handleNativeWheel);
+    };
+  }, [activeSrc, zoomAroundClientPoint]);
+
+  // Mobile two-finger pinch-to-zoom & single-finger pan (non-passive for native-feel pinch)
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el || !activeSrc) return;
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        e.preventDefault();
+        const t1 = e.touches[0];
+        const t2 = e.touches[1];
+        const dist = Math.max(1, getTouchDistance(t1, t2));
+        const mid = getTouchMidpoint(t1, t2);
+        touchGestureRef.current = {
+          mode: "pinch",
+          startDist: dist,
+          startRatio: zoomRatioRef.current,
+          lastMidX: mid.x,
+          lastMidY: mid.y,
+        };
+        setPinching(true);
+        return;
+      }
+
+      if (
+        e.touches.length === 1 &&
+        zoomRatioRef.current > MIN_ZOOM_RATIO + FIT_SNAP_EPSILON
+      ) {
+        const t = e.touches[0];
+        touchGestureRef.current = {
+          mode: "pan",
+          startX: t.clientX,
+          startY: t.clientY,
+          originX: panRef.current.x,
+          originY: panRef.current.y,
+        };
+      } else {
+        touchGestureRef.current = null;
+      }
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      const gesture = touchGestureRef.current;
+      if (!gesture) return;
+
+      if (e.touches.length === 2) {
+        e.preventDefault();
+        const t1 = e.touches[0];
+        const t2 = e.touches[1];
+        const dist = Math.max(1, getTouchDistance(t1, t2));
+        const mid = getTouchMidpoint(t1, t2);
+
+        if (gesture.mode !== "pinch") {
+          touchGestureRef.current = {
+            mode: "pinch",
+            startDist: dist,
+            startRatio: zoomRatioRef.current,
+            lastMidX: mid.x,
+            lastMidY: mid.y,
+          };
+          setPinching(true);
+          return;
+        }
+
+        const nextRatio = gesture.startRatio * (dist / gesture.startDist);
+        const dx = mid.x - gesture.lastMidX;
+        const dy = mid.y - gesture.lastMidY;
+        gesture.lastMidX = mid.x;
+        gesture.lastMidY = mid.y;
+
+        zoomAroundClientPoint(nextRatio, mid.x, mid.y, dx, dy);
+        return;
+      }
+
+      if (
+        e.touches.length === 1 &&
+        gesture.mode === "pan" &&
+        zoomRatioRef.current > MIN_ZOOM_RATIO + FIT_SNAP_EPSILON
+      ) {
+        e.preventDefault();
+        const t = e.touches[0];
+        commitZoomState(zoomRatioRef.current, {
+          x: gesture.originX + (t.clientX - gesture.startX),
+          y: gesture.originY + (t.clientY - gesture.startY),
+        });
+      }
+    };
+
+    const handleTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length === 0) {
+        touchGestureRef.current = null;
+        setPinching(false);
+        return;
+      }
+
+      // Transition smoothly from 2-finger pinch down to 1-finger pan if still zoomed
+      if (
+        e.touches.length === 1 &&
+        zoomRatioRef.current > MIN_ZOOM_RATIO + FIT_SNAP_EPSILON
+      ) {
+        const t = e.touches[0];
+        touchGestureRef.current = {
+          mode: "pan",
+          startX: t.clientX,
+          startY: t.clientY,
+          originX: panRef.current.x,
+          originY: panRef.current.y,
+        };
+        setPinching(false);
+      } else if (e.touches.length < 2) {
+        touchGestureRef.current = null;
+        setPinching(false);
+      }
+    };
+
+    el.addEventListener("touchstart", handleTouchStart, { passive: false });
+    el.addEventListener("touchmove", handleTouchMove, { passive: false });
+    el.addEventListener("touchend", handleTouchEnd);
+    el.addEventListener("touchcancel", handleTouchEnd);
+
+    return () => {
+      el.removeEventListener("touchstart", handleTouchStart);
+      el.removeEventListener("touchmove", handleTouchMove);
+      el.removeEventListener("touchend", handleTouchEnd);
+      el.removeEventListener("touchcancel", handleTouchEnd);
+    };
+  }, [activeSrc, commitZoomState, zoomAroundClientPoint]);
+
+  const handleDoubleClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (zoomRatioRef.current <= MIN_ZOOM_RATIO + FIT_SNAP_EPSILON) {
+        // Inspect closely around the clicked point: at least 2x fit or 100% native pixels
+        const targetRatio = Math.max(2, fitScale > 0 ? 1 / fitScale : 2);
+        zoomAroundClientPoint(targetRatio, e.clientX, e.clientY);
+      } else {
+        resetToFit();
+      }
     },
-    [stepZoom, zoomMode]
+    [fitScale, resetToFit, zoomAroundClientPoint]
   );
 
-  const handleDoubleClick = useCallback(() => {
-    if (zoomMode === "fit") {
-      // If image already fits at >= 95% of actual pixels, jump to 200% for inspection
-      applyPresetScale(fitScale >= 0.95 ? 2 : 1);
-    } else {
-      resetToFit();
-    }
-  }, [applyPresetScale, fitScale, resetToFit, zoomMode]);
-
+  // Desktop mouse click-and-drag panning while zoomed
   const handlePointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      if (zoomMode !== "manual" || e.button !== 0) return;
+      if (
+        e.pointerType !== "mouse" ||
+        e.button !== 0 ||
+        zoomRatioRef.current <= MIN_ZOOM_RATIO + FIT_SNAP_EPSILON
+      ) {
+        return;
+      }
       e.preventDefault();
       e.currentTarget.setPointerCapture(e.pointerId);
-      dragStartRef.current = {
+      mouseDragRef.current = {
         pointerId: e.pointerId,
         clientX: e.clientX,
         clientY: e.clientY,
-        originX: pan.x,
-        originY: pan.y,
+        originX: panRef.current.x,
+        originY: panRef.current.y,
       };
       setDragging(true);
-    },
-    [pan.x, pan.y, zoomMode]
-  );
-
-  const handlePointerMove = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      const drag = dragStartRef.current;
-      if (!drag || drag.pointerId !== e.pointerId) return;
-      e.preventDefault();
-      setPan({
-        x: drag.originX + (e.clientX - drag.clientX),
-        y: drag.originY + (e.clientY - drag.clientY),
-      });
     },
     []
   );
 
+  const handlePointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const drag = mouseDragRef.current;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      e.preventDefault();
+      commitZoomState(zoomRatioRef.current, {
+        x: drag.originX + (e.clientX - drag.clientX),
+        y: drag.originY + (e.clientY - drag.clientY),
+      });
+    },
+    [commitZoomState]
+  );
+
   const handlePointerUp = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      const drag = dragStartRef.current;
+      const drag = mouseDragRef.current;
       if (!drag || drag.pointerId !== e.pointerId) return;
-      dragStartRef.current = null;
+      mouseDragRef.current = null;
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
@@ -375,34 +641,46 @@ export function ZoomPanImageStage({
       ? Number(((effectiveWidth * effectiveHeight) / 1_000_000).toFixed(1))
       : null);
 
+  const prefixParts = [
+    effectiveWidth && effectiveHeight
+      ? `${effectiveWidth} × ${effectiveHeight}`
+      : null,
+    computedMp && computedMp >= 0.1 ? `${computedMp} MP` : null,
+  ].filter((part): part is string => Boolean(part));
+
+  const suffixParts = [
+    isAnimated ? "Animated" : null,
+    chipLabel && chipLabel !== "JPG" && chipLabel !== "PNG" ? chipLabel : null,
+  ].filter((part): part is string => Boolean(part));
+
   return (
     <div className="flex w-full min-w-0 flex-col items-center gap-2.5">
-      {/* Interactive Stage */}
+      {/* Borderless Gesture-Driven Image Stage (scroll to zoom on desktop, pinch to zoom on mobile) */}
       <div
         ref={viewportRef}
-        onWheel={handleWheel}
         onDoubleClick={handleDoubleClick}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
         title={
-          zoomMode === "fit"
-            ? "Double-click to inspect at 100% pixels"
-            : "Drag to pan · Double-click to fit"
+          isZoomed
+            ? "Scroll or pinch to zoom · Drag to pan · Double-click to fit"
+            : "Scroll or pinch to zoom · Double-click to inspect"
         }
         className={cn(
           "relative flex w-full items-center justify-center overflow-hidden select-none",
-          zoomMode === "manual"
+          isZoomed
             ? cn(
-                "h-[calc(50dvh-4.5rem)] min-[521px]:h-[calc(100dvh-10.5rem)] border border-arena-border bg-arena-surface/40",
+                "touch-none h-[calc(50dvh-3.5rem)] min-[521px]:h-[calc(100dvh-8.5rem)]",
                 dragging ? "cursor-grabbing" : "cursor-grab"
               )
-            : "max-[520px]:max-h-[calc(50dvh-4.5rem)] min-[521px]:max-h-[calc(100dvh-10.5rem)] cursor-zoom-in"
+            : "touch-pan-y max-[520px]:max-h-[calc(50dvh-3.5rem)] min-[521px]:max-h-[calc(100dvh-8.5rem)] cursor-zoom-in"
         )}
       >
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
+          ref={imgRef}
           src={activeSrc}
           alt={alt}
           draggable={false}
@@ -424,133 +702,57 @@ export function ZoomPanImageStage({
             );
           }}
           style={
-            zoomMode === "manual" && effectiveWidth && effectiveHeight
+            isZoomed
               ? {
-                  width: `${Math.round(effectiveWidth * pixelScale)}px`,
-                  height: `${Math.round(effectiveHeight * pixelScale)}px`,
-                  maxWidth: "none",
-                  maxHeight: "none",
-                  transform: `translate3d(${pan.x}px, ${pan.y}px, 0)`,
-                  imageRendering:
-                    pixelated && pixelScale >= 1.5 ? "pixelated" : "auto",
+                  transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoomRatio})`,
+                  transformOrigin: "center center",
                 }
-              : zoomMode === "manual"
-                ? {
-                    transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${pixelScale})`,
-                    imageRendering:
-                      pixelated && pixelScale >= 1.5 ? "pixelated" : "auto",
-                  }
-                : undefined
+              : undefined
           }
           className={cn(
-            zoomMode === "fit"
-              ? "max-[520px]:max-h-[calc(50dvh-4.5rem)] w-auto max-w-full object-contain min-[521px]:max-h-[calc(100dvh-10.5rem)]"
-              : "shrink-0 will-change-transform"
+            "max-[520px]:max-h-[calc(50dvh-3.5rem)] w-auto max-w-full object-contain min-[521px]:max-h-[calc(100dvh-8.5rem)]",
+            isZoomed && "will-change-transform"
           )}
         />
       </div>
 
-      {/* Quiet Editorial Matte Inspection Controls */}
-      <div className="flex w-full max-w-2xl flex-wrap items-center justify-center gap-x-3 gap-y-1.5 px-2 text-[11px] text-arena-fg-muted">
-        <div
-          role="group"
-          aria-label="Image zoom controls"
-          className="inline-flex items-center border border-arena-border bg-arena-bg"
-        >
+      {/* Quiet Editorial Matte Metadata & Zoom Readout (click zoom level to reset to Fit) */}
+      <div
+        aria-live="polite"
+        className="arena-mono-axis flex w-full max-w-2xl flex-wrap items-center justify-center gap-x-1.5 gap-y-1 px-2 text-[11px] text-arena-fg-subtle tabular-nums"
+      >
+        {prefixParts.map((part, idx) => (
+          <React.Fragment key={part}>
+            {idx > 0 && <span aria-hidden="true">·</span>}
+            <span>{part}</span>
+          </React.Fragment>
+        ))}
+
+        {prefixParts.length > 0 && <span aria-hidden="true">·</span>}
+
+        {isZoomed ? (
           <button
             type="button"
             onClick={resetToFit}
-            aria-pressed={zoomMode === "fit"}
-            className={cn(
-              "cursor-pointer px-2 py-1 text-[11px] transition-colors",
-              zoomMode === "fit"
-                ? "bg-arena-surface font-medium text-arena-fg"
-                : "text-arena-fg-muted hover:text-arena-fg"
-            )}
+            title="Reset zoom to fit"
+            aria-label={`Zoom ${displayPercent}%, click to reset to fit`}
+            className="inline-flex cursor-pointer items-center gap-1 font-medium text-arena-fg underline decoration-arena-border-strong underline-offset-2 transition-colors hover:decoration-arena-fg focus:outline-none focus-visible:ring-1 focus-visible:ring-arena-focus tabular-nums"
           >
-            Fit
+            <span>{displayPercent}%</span>
+            <span className="font-normal text-arena-fg-muted">Reset</span>
           </button>
-          {[1, 2, 4].map((preset) => {
-            const active =
-              zoomMode === "manual" && Math.abs(pixelScale - preset) < 0.01;
-            return (
-              <button
-                key={preset}
-                type="button"
-                onClick={() => applyPresetScale(preset)}
-                aria-pressed={active}
-                className={cn(
-                  "arena-mono-axis cursor-pointer border-l border-arena-border px-2 py-1 text-[11px] transition-colors",
-                  active
-                    ? "bg-arena-surface font-medium text-arena-fg"
-                    : "text-arena-fg-muted hover:text-arena-fg"
-                )}
-              >
-                {preset * 100}%
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => stepZoom(1 / 1.35)}
-            aria-label="Zoom out"
-            className="cursor-pointer border-l border-arena-border px-1.5 py-1 text-arena-fg-muted transition-colors hover:text-arena-fg"
-          >
-            <Minus className="h-3 w-3" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onClick={() => stepZoom(1.35)}
-            aria-label="Zoom in"
-            className="cursor-pointer border-l border-arena-border px-1.5 py-1 text-arena-fg-muted transition-colors hover:text-arena-fg"
-          >
-            <Plus className="h-3 w-3" aria-hidden="true" />
-          </button>
-          {zoomMode === "manual" && pixelScale >= 1.5 && (
-            <button
-              type="button"
-              onClick={() => setPixelated((p) => !p)}
-              aria-pressed={pixelated}
-              title="Toggle crisp pixel-grid rendering"
-              className={cn(
-                "inline-flex cursor-pointer items-center gap-1 border-l border-arena-border px-2 py-1 text-[11px] transition-colors",
-                pixelated
-                  ? "bg-arena-surface font-medium text-arena-fg"
-                  : "text-arena-fg-muted hover:text-arena-fg"
-              )}
-            >
-              <Grid className="h-3 w-3" aria-hidden="true" />
-              <span>Pixels</span>
-            </button>
-          )}
-          {zoomMode === "manual" && (
-            <button
-              type="button"
-              onClick={resetToFit}
-              aria-label="Reset zoom and pan"
-              title="Reset view"
-              className="cursor-pointer border-l border-arena-border px-1.5 py-1 text-arena-fg-muted transition-colors hover:text-arena-fg"
-            >
-              <RotateCcw className="h-3 w-3" aria-hidden="true" />
-            </button>
-          )}
-        </div>
+        ) : (
+          <span aria-label={`Zoom ${displayPercent}%`} className="tabular-nums">
+            {displayPercent}%
+          </span>
+        )}
 
-        <span className="arena-mono-axis text-[11px] text-arena-fg-subtle">
-          {[
-            effectiveWidth && effectiveHeight
-              ? `${effectiveWidth} × ${effectiveHeight}`
-              : null,
-            computedMp && computedMp >= 0.1 ? `${computedMp} MP` : null,
-            `${displayPercent}%`,
-            isAnimated ? "Animated" : null,
-            chipLabel && chipLabel !== "JPG" && chipLabel !== "PNG"
-              ? chipLabel
-              : null,
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </span>
+        {suffixParts.map((part) => (
+          <React.Fragment key={part}>
+            <span aria-hidden="true">·</span>
+            <span>{part}</span>
+          </React.Fragment>
+        ))}
       </div>
     </div>
   );

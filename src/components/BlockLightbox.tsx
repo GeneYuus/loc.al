@@ -1378,16 +1378,36 @@ export function BlockLightbox({
       {/* Left / Top Stage: Borderless Are.na Gallery Canvas */}
       <div
         onTouchStart={(e) => {
-          if (stageZoomed || blockPresentation?.isModel3dFile) return;
+          if (
+            e.touches.length > 1 ||
+            stageZoomed ||
+            blockPresentation?.isModel3dFile
+          ) {
+            touchStartRef.current = null;
+            return;
+          }
           const touch = e.touches[0];
           if (touch) {
             touchStartRef.current = { x: touch.clientX, y: touch.clientY };
           }
         }}
+        onTouchMove={(e) => {
+          if (e.touches.length > 1) {
+            touchStartRef.current = null;
+          }
+        }}
         onTouchEnd={(e) => {
           const start = touchStartRef.current;
           touchStartRef.current = null;
-          if (!start || mode !== "modal" || stageZoomed || blockPresentation?.isModel3dFile) return;
+          if (
+            !start ||
+            e.touches.length > 0 ||
+            mode !== "modal" ||
+            stageZoomed ||
+            blockPresentation?.isModel3dFile
+          ) {
+            return;
+          }
           const touch = e.changedTouches[0];
           if (!touch) return;
           const dx = touch.clientX - start.x;

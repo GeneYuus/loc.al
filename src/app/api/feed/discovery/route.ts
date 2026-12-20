@@ -75,6 +75,20 @@ export async function GET(request: NextRequest) {
     const rawScope = searchParams.get("scope");
     const scope: DiscoveryScope =
       rawScope === "mine" || rawScope === "all" ? rawScope : "network";
+    const rawSort = searchParams.get("sort");
+    const sort: "ranked" | "recent" =
+      rawSort === "recent" ? "recent" : "ranked";
+
+    const rawAsOf = searchParams.get("asOf");
+    const parsedAsOf = rawAsOf ? Number.parseInt(rawAsOf, 10) : Number.NaN;
+    const nowEpoch = Date.now();
+    // Clamp client-provided session snapshot to within +/- 24h of server time
+    const asOfMs =
+      Number.isFinite(parsedAsOf) &&
+      Math.abs(nowEpoch - parsedAsOf) <= 24 * 60 * 60 * 1000
+        ? parsedAsOf
+        : null;
+    const asOfDate = asOfMs !== null ? new Date(asOfMs) : undefined;
 
     if (isDemoModeEnabled()) {
       const demoResponse = await getDemoDiscoveryFeed({
@@ -82,6 +96,8 @@ export async function GET(request: NextRequest) {
         cursor,
         limit,
         scope,
+        sort,
+        asOf: asOfMs,
       });
       return NextResponse.json(demoResponse);
     }
@@ -296,6 +312,9 @@ export async function GET(request: NextRequest) {
     const ranked = rankDiscoveryCandidates(candidates, {
       seed,
       halfLifeDays,
+      now: asOfDate,
+      sessionStartedAt: asOfDate ?? null,
+      sort,
     });
     const page = paginateRankedCandidates(ranked, cursor, limit);
 

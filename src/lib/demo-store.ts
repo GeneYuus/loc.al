@@ -2613,6 +2613,8 @@ export async function getDemoDiscoveryFeed(options: {
   cursor?: number;
   limit?: number;
   scope?: DiscoveryScope;
+  sort?: "ranked" | "recent";
+  asOf?: number | null;
 }): Promise<DiscoveryFeedResponse> {
   const store = await ensureDemoStoreLoaded();
   const seed =
@@ -2625,6 +2627,12 @@ export async function getDemoDiscoveryFeed(options: {
     options.scope === "mine" || options.scope === "all"
       ? options.scope
       : "network";
+  const sort: "ranked" | "recent" =
+    options.sort === "recent" ? "recent" : "ranked";
+  const asOfDate =
+    typeof options.asOf === "number" && Number.isFinite(options.asOf)
+      ? new Date(options.asOf)
+      : undefined;
   const halfLifeDays = normalizeHalfLifeDays(
     store.preferences.discoveryHalfLifeDays
   );
@@ -2718,7 +2726,13 @@ export async function getDemoDiscoveryFeed(options: {
     }
   }
 
-  const ranked = rankDiscoveryCandidates(candidates, { seed, halfLifeDays });
+  const ranked = rankDiscoveryCandidates(candidates, {
+    seed,
+    halfLifeDays,
+    now: asOfDate,
+    sessionStartedAt: asOfDate ?? null,
+    sort,
+  });
   const page = paginateRankedCandidates(ranked, cursor, limit);
 
   const items: DiscoveryFeedItem[] = page.items.map((entry) => ({

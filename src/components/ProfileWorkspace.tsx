@@ -982,16 +982,37 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                                 >
                                   {channel.title}
                                 </h2>
-                                <p className="mt-2 max-w-full truncate text-xs font-semibold text-arena-fg">
+                                <p
+                                  className={cn(
+                                    "mt-2 max-w-full truncate text-xs font-semibold",
+                                    channel.visibility === "closed"
+                                      ? "text-arena-fg-secondary"
+                                      : VISIBILITY_TEXT[channel.visibility]
+                                  )}
+                                >
                                   by {channel.ownerUsername}
                                 </p>
-                                <p className="arena-mono-axis mt-0.5 text-xs text-arena-fg-muted">
+                                <p
+                                  className={cn(
+                                    "arena-mono-axis mt-0.5 text-xs",
+                                    channel.visibility === "closed"
+                                      ? "text-arena-fg-muted"
+                                      : VISIBILITY_TEXT[channel.visibility]
+                                  )}
+                                >
                                   {channel.blockCount}{" "}
                                   {channel.blockCount === 1
                                     ? "block"
                                     : "blocks"}
                                 </p>
-                                <p className="mt-0.5 text-xs text-arena-fg-muted">
+                                <p
+                                  className={cn(
+                                    "mt-0.5 text-xs",
+                                    channel.visibility === "closed"
+                                      ? "text-arena-fg-muted"
+                                      : VISIBILITY_TEXT[channel.visibility]
+                                  )}
+                                >
                                   {relativeUpdated}
                                 </p>
                               </div>

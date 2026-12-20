@@ -44,22 +44,15 @@ describe("Pass 50: Seamless Are.na desktop canvas header & subtle frosted-glass 
     assert.doesNotMatch(headerTagOpen, /border-arena-border/);
     assert.doesNotMatch(headerTagOpen, /backdrop-blur|arena-spec-surface|arena-liquid-glass/);
 
-    // Left: Are.na mark + borderless Search
+    // Left: Are.na mark aligned to --arena-page-px + borderless Search
+    assert.match(headerBody, /w-\[calc\(var\(--arena-page-px\)-16px\)\]/);
     assert.match(headerBody, /ArenaIcon name="ArenaLogo"/);
     assert.match(headerBody, /<TopBarSearchBox/);
 
-    // Right: direct + New channel button + quiet New + dropdown + circular Avatar orb
+    // Right: single Are.na-style New channel + button + circular Avatar orb (no duplicate New + trigger)
     assert.match(headerBody, /onClick=\{handleOpenNewChannel\}[\s\S]*?aria-label="New channel"[\s\S]*?<span>New channel<\/span>/);
-    assert.match(headerBody, /aria-label="Create new block or channel"/);
-    assert.match(headerBody, /aria-label="Create menu"/);
+    assert.doesNotMatch(headerBody, /aria-label="Create new block or channel"/);
     assert.match(headerBody, /aria-label="Profile and settings menu"/);
-
-    // Zero boxed rectangular border chrome on the New + trigger
-    const createBtnStart = headerBody.indexOf('aria-label="Create new block or channel"');
-    assert.notEqual(createBtnStart, -1);
-    const createBtnClose = headerBody.indexOf("</button>", createBtnStart);
-    const createBtnMarkup = headerBody.slice(createBtnStart, createBtnClose);
-    assert.doesNotMatch(createBtnMarkup, /\bborder-arena-border\b/);
     assert.doesNotMatch(topBar, /rotate-45/);
   });
 

@@ -23,6 +23,17 @@ export interface DiscoveryRankOptions {
   seed: number;
   halfLifeDays?: number;
   now?: Date;
+  /**
+   * Session snapshot timestamp (Date or epoch ms). When provided, impressions
+   * recorded at or after this timestamp (during the current scroll session)
+   * do not penalize items on subsequent paginated cursor requests.
+   */
+  sessionStartedAt?: Date | number | null;
+  /**
+   * "ranked" (default): deterministic recency-skewed seeded shuffle.
+   * "recent": strictly monotonic newest-first by publishedAt (tie-break by id).
+   */
+  sort?: "ranked" | "recent";
 }
 
 export interface RankedDiscoveryResult<T extends DiscoveryRankCandidate> {
@@ -47,8 +58,9 @@ export function normalizeHalfLifeDays(raw?: number | null): number {
   return Math.max(3, Math.min(90, Math.round(raw)));
 }
 
-function toTimestampMs(value: Date | string | null | undefined): number | null {
-  if (!value) return null;
+function toTimestampMs(value: Date | string | number | null | undefined): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
   const ms = value instanceof Date ? value.getTime() : new Date(value).getTime();
   return Number.isFinite(ms) ? ms : null;
 }
@@ -132,7 +144,11 @@ export function scoreDiscoveryCandidate<T extends DiscoveryRankCandidate>(
   candidate: T,
   options: DiscoveryRankOptions
 ): RankedDiscoveryResult<T> {
-  const nowMs = (options.now ?? new Date()).getTime();
+  const sessionStartMs = toTimestampMs(options.sessionStartedAt);
+  const nowMs =
+    (options.now ? options.now.getTime() : null) ??
+    sessionStartMs ??
+    Date.now();
   const halfLifeDays = normalizeHalfLifeDays(options.halfLifeDays);
   const recencyDecay = computeRecencyDecay(
     candidate.publishedAt,
@@ -140,9 +156,19 @@ export function scoreDiscoveryCandidate<T extends DiscoveryRankCandidate>(
     nowMs
   );
   const connectionBoost = computeConnectionBoost(candidate.connectionsCount);
+
+  // Ignore impressions logged during the active scroll session so pagination stays invariant
+  const shownMs = toTimestampMs(candidate.lastShownAt);
+  const shownDuringSession =
+    sessionStartMs !== null && shownMs !== null && shownMs >= sessionStartMs;
+  const effectiveLastShownAt = shownDuringSession ? null : candidate.lastShownAt;
+  const effectiveSeenCount = shownDuringSession
+    ? Math.max(0, Math.floor(candidate.seenCount || 0) - 1)
+    : candidate.seenCount;
+
   const noveltyFactor = computeNoveltyFactor(
-    candidate.lastShownAt,
-    candidate.seenCount,
+    effectiveLastShownAt,
+    effectiveSeenCount,
     nowMs
   );
   const jitter = computeSeededJitter(options.seed, candidate.id);
@@ -165,6 +191,15 @@ export function rankDiscoveryCandidates<T extends DiscoveryRankCandidate>(
   const scored = candidates.map((candidate) =>
     scoreDiscoveryCandidate(candidate, options)
   );
+  if (options.sort === "recent") {
+    scored.sort((a, b) => {
+      const aMs = toTimestampMs(a.item.publishedAt) ?? 0;
+      const bMs = toTimestampMs(b.item.publishedAt) ?? 0;
+      if (bMs !== aMs) return bMs - aMs;
+      return a.item.id.localeCompare(b.item.id);
+    });
+    return scored;
+  }
   scored.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
     return a.item.id.localeCompare(b.item.id);

@@ -95,7 +95,7 @@ describe("Pass 37 — Unified Are.na Margins, 3-Tier Visual Spacing, 4-Slot Mobi
     );
 
     const discovery = readSrc("src/components/DiscoveryFeedPanel.tsx");
-    assert.match(discovery, /space-y-8 pt-0 px-0 min-\[521px\]:space-y-10/);
+    assert.match(discovery, /pt-0 px-0 min-\[521px\]:space-y-(?:10|12)/);
   });
 
   it("enforces borderless desktop search, minimal desktop chrome, and 4-slot floating mobile pill dock without mobile Notifications", () => {

@@ -161,7 +161,7 @@ describe("Pass 53: Overlapping-layer coordinator, universal portaling & adaptive
     assert.equal(flippedDown.top, 58);
   });
 
-  it("portals all 5 TopBar desktop dropdowns and mobile dock sheets to document.body at z-[50] with exclusive coordination", () => {
+  it("portals all 4 TopBar desktop dropdowns and mobile dock sheets to document.body at z-[50] with exclusive coordination", () => {
     const topBar = readSource("src/components/TopBar.tsx");
 
     assert.match(topBar, /import\s*\{\s*createPortal\s*\}\s*from\s*"react-dom"/);
@@ -170,13 +170,12 @@ describe("Pass 53: Overlapping-layer coordinator, universal portaling & adaptive
 
     const portalMatches = topBar.match(/createPortal\(/g) ?? [];
     assert.ok(
-      portalMatches.length >= 5,
-      `Expected >= 5 createPortal() mounts in TopBar.tsx, found ${portalMatches.length}`
+      portalMatches.length >= 4,
+      `Expected >= 4 createPortal() mounts in TopBar.tsx, found ${portalMatches.length}`
     );
 
     for (const key of [
       "topbar-search-dropdown",
-      "desktop-create-menu",
       "topbar-profile-menu",
       "mobile-create-sheet",
       "mobile-profile-sheet",
