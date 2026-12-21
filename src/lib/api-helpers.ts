@@ -85,6 +85,15 @@ export function sanitizeServerError(error: unknown): {
       };
     }
 
+    if (/^Failed query:/i.test(rawMsg)) {
+      console.error("[loc.al] Database query error:", rawMsg);
+      return {
+        message: "A database error occurred while processing this request.",
+        status: 500,
+        isDbUnavailable: false,
+      };
+    }
+
     return {
       message: rawMsg || "Internal server error",
       status: 500,

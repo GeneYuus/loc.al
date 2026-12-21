@@ -138,6 +138,9 @@ export function groupArenaActivities(
 /**
  * Merges local reverse-chronological channel activity groups and grouped live
  * Are.na feed activities into a single chronological timeline (newest first).
+ * When `filter === "all"`, deduplicates live Are.na block connections that are
+ * already represented in a mirrored local channel group so mirrored external
+ * channels do not appear twice back-to-back.
  * Pure client-safe helper with zero server-only imports.
  */
 export function mergeUnifiedFeedItems(
@@ -146,6 +149,8 @@ export function mergeUnifiedFeedItems(
   filter: "all" | "local" | "arena" = "all"
 ): UnifiedFeedEntry[] {
   const entries: UnifiedFeedEntry[] = [];
+  const localChannelIdBlocks = new Set<string>();
+  const localChannelSlugBlocks = new Set<string>();
 
   if (filter === "all" || filter === "local") {
     for (const group of localGroups) {
@@ -155,18 +160,117 @@ export function mergeUnifiedFeedItems(
         key: `local:${group.id}`,
         localGroup: group,
       });
+
+      if (filter === "all") {
+        const channelArenaId =
+          typeof group.channel.arenaChannelId === "number"
+            ? group.channel.arenaChannelId
+            : null;
+        const ownerSlug = normalizeSlug(group.channel.ownerUsername);
+        const channelSlug = normalizeSlug(group.channel.slug);
+        const slugPrefix =
+          ownerSlug && channelSlug ? `${ownerSlug}/${channelSlug}` : null;
+
+        for (const block of group.blocks) {
+          if (typeof block.arenaBlockId !== "number") continue;
+          if (channelArenaId !== null) {
+            localChannelIdBlocks.add(`${channelArenaId}:${block.arenaBlockId}`);
+          }
+          if (slugPrefix) {
+            localChannelSlugBlocks.add(`${slugPrefix}:${block.arenaBlockId}`);
+          }
+        }
+      }
     }
   }
 
   if (filter === "all" || filter === "arena") {
     const groupedArena = groupArenaActivities(arenaActivities);
     for (const arenaGroup of groupedArena) {
+      let effectiveGroup = arenaGroup;
+
+      if (
+        filter === "all" &&
+        arenaGroup.targetChannel &&
+        !arenaGroup.commentBody &&
+        arenaGroup.blocks.length > 0 &&
+        (localChannelIdBlocks.size > 0 || localChannelSlugBlocks.size > 0)
+      ) {
+        const targetId =
+          typeof arenaGroup.targetChannel.arenaChannelId === "number"
+            ? arenaGroup.targetChannel.arenaChannelId
+            : null;
+        const targetOwner = normalizeSlug(arenaGroup.targetChannel.ownerSlug);
+        const targetSlug = normalizeSlug(arenaGroup.targetChannel.slug);
+        const targetSlugPrefix =
+          targetOwner && targetSlug ? `${targetOwner}/${targetSlug}` : null;
+
+        const isRepresentedLocally = (arenaBlockId: number): boolean => {
+          if (
+            targetId !== null &&
+            localChannelIdBlocks.has(`${targetId}:${arenaBlockId}`)
+          ) {
+            return true;
+          }
+          if (
+            targetSlugPrefix &&
+            localChannelSlugBlocks.has(`${targetSlugPrefix}:${arenaBlockId}`)
+          ) {
+            return true;
+          }
+          return false;
+        };
+
+        const remainingBlocks = arenaGroup.blocks.filter(
+          (b) => !isRepresentedLocally(b.arenaBlockId)
+        );
+
+        if (remainingBlocks.length === 0) {
+          continue;
+        }
+
+        if (remainingBlocks.length < arenaGroup.blocks.length) {
+          const remainingBlockIds = new Set(
+            remainingBlocks.map((b) => b.arenaBlockId)
+          );
+          const remainingActivities = arenaGroup.activities.filter(
+            (act) =>
+              !act.block || remainingBlockIds.has(act.block.arenaBlockId)
+          );
+          const effectiveActivities =
+            remainingActivities.length > 0
+              ? remainingActivities
+              : arenaGroup.activities;
+          let latestCreatedAt = effectiveActivities[0].createdAt;
+          let earliestCreatedAt = effectiveActivities[0].createdAt;
+          for (const act of effectiveActivities) {
+            const ms = parseTimestampMs(act.createdAt);
+            if (ms > parseTimestampMs(latestCreatedAt)) {
+              latestCreatedAt = act.createdAt;
+            }
+            if (ms < parseTimestampMs(earliestCreatedAt)) {
+              earliestCreatedAt = act.createdAt;
+            }
+          }
+
+          effectiveGroup = {
+            ...arenaGroup,
+            primaryActivityId: effectiveActivities[0].id,
+            latestCreatedAt,
+            earliestCreatedAt,
+            connectedCount: remainingBlocks.length,
+            blocks: remainingBlocks,
+            activities: effectiveActivities,
+          };
+        }
+      }
+
       entries.push({
         source: "arena",
-        sortTimeMs: parseTimestampMs(arenaGroup.latestCreatedAt),
-        key: `arena:${arenaGroup.id}`,
-        arenaGroup,
-        arenaActivity: arenaGroup.activities[0],
+        sortTimeMs: parseTimestampMs(effectiveGroup.latestCreatedAt),
+        key: `arena:${effectiveGroup.id}`,
+        arenaGroup: effectiveGroup,
+        arenaActivity: effectiveGroup.activities[0],
       });
     }
   }

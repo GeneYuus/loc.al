@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { arenaBridgeErrorResponse } from "@/lib/api-helpers";
 import { normalizeArenaActivity } from "@/lib/arena-mirror";
 import { createArenaV3ClientForUser } from "@/lib/arena-v3-client";
@@ -10,6 +10,14 @@ import type { ArenaFeedResponse, BridgeRemoteBlockPreview } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+function scheduleAfterResponse(task: () => Promise<void>) {
+  try {
+    after(task);
+  } catch {
+    void task().catch(() => {});
+  }
+}
 
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
@@ -66,18 +74,23 @@ export async function GET(request: NextRequest) {
       normalizeArenaActivity(activity)
     );
 
-    // Organically cache viewed Are.na blocks into ephemeral discovery pool (user-driven only)
+    // Organically cache viewed Are.na blocks into ephemeral discovery pool
+    // after flushing the response so refresh never stalls on thumbnail fetches.
     const viewedBlocks: BridgeRemoteBlockPreview[] = items
       .map((item) => item.block)
       .filter((block): block is BridgeRemoteBlockPreview => block !== null);
     if (viewedBlocks.length > 0) {
-      if (demoMode) {
-        await cacheDemoDiscoveryBlocks(viewedBlocks.slice(0, 12)).catch(() => {});
-      } else {
-        await cacheViewedArenaBlocks(viewedBlocks, { maxItems: 12 }).catch(
-          () => {}
-        );
-      }
+      scheduleAfterResponse(async () => {
+        if (demoMode) {
+          await cacheDemoDiscoveryBlocks(viewedBlocks.slice(0, 12)).catch(
+            () => {}
+          );
+        } else {
+          await cacheViewedArenaBlocks(viewedBlocks, { maxItems: 12 }).catch(
+            () => {}
+          );
+        }
+      });
     }
 
     const payload: ArenaFeedResponse = {

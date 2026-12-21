@@ -120,7 +120,7 @@ export async function GET(request: NextRequest) {
               setweight(to_tsvector('english', coalesce(${channels.descriptionMd}, '')), 'B'),
               websearch_to_tsquery('english', ${q})
             )`
-        : sql<number>`0`;
+        : null;
 
       return db
         .select({
@@ -138,14 +138,17 @@ export async function GET(request: NextRequest) {
           lastSyncedAt: channels.lastSyncedAt,
           createdAt: channels.createdAt,
           updatedAt: channels.updatedAt,
-          rank: channelRankSql,
         })
         .from(channels)
         .innerJoin(users, eq(channels.ownerId, users.id))
         .where(
           channelConditions.length > 0 ? and(...channelConditions) : undefined
         )
-        .orderBy(desc(channelRankSql), desc(channels.updatedAt))
+        .orderBy(
+          ...(channelRankSql
+            ? [desc(channelRankSql), desc(channels.updatedAt)]
+            : [desc(channels.updatedAt)])
+        )
         .limit(limit);
     })();
 
@@ -190,19 +193,22 @@ export async function GET(request: NextRequest) {
             similarity(coalesce(${blocks.title}, ''), ${q})
           )`
         : sql<number>`ts_rank_cd(${blocks.searchTsv}, websearch_to_tsquery('english', ${q}))`
-      : sql<number>`0`;
+      : null;
 
     const blockPromise = db
       .select({
         block: BLOCK_SUMMARY_COLUMNS,
         authorUsername: users.username,
         authorFullName: users.fullName,
-        rank: blockRankSql,
       })
       .from(blocks)
       .innerJoin(users, eq(blocks.authorId, users.id))
       .where(blockConditions.length > 0 ? and(...blockConditions) : undefined)
-      .orderBy(desc(blockRankSql), desc(blocks.createdAt))
+      .orderBy(
+        ...(blockRankSql
+          ? [desc(blockRankSql), desc(blocks.createdAt)]
+          : [desc(blocks.createdAt)])
+      )
       .limit(limit);
 
     // 3. Prepare Comments query (joined to parent block so Type, Origin & visibility filters apply)
@@ -239,7 +245,7 @@ export async function GET(request: NextRequest) {
             similarity(${comments.bodyMd}, ${q})
           )`
         : sql<number>`ts_rank_cd(to_tsvector('english', ${comments.bodyMd}), websearch_to_tsquery('english', ${q}))`
-      : sql<number>`0`;
+      : null;
 
     const commentPromise = db
       .select({
@@ -253,7 +259,6 @@ export async function GET(request: NextRequest) {
         authorFullName: users.fullName,
         bodyMd: comments.bodyMd,
         createdAt: comments.createdAt,
-        rank: commentRankSql,
       })
       .from(comments)
       .innerJoin(blocks, eq(comments.blockId, blocks.id))
@@ -261,7 +266,11 @@ export async function GET(request: NextRequest) {
       .where(
         commentConditions.length > 0 ? and(...commentConditions) : undefined
       )
-      .orderBy(desc(commentRankSql), desc(comments.createdAt))
+      .orderBy(
+        ...(commentRankSql
+          ? [desc(commentRankSql), desc(comments.createdAt)]
+          : [desc(comments.createdAt)])
+      )
       .limit(limit);
 
     // Execute all 3 primary search queries concurrently

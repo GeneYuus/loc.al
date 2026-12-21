@@ -1475,6 +1475,25 @@ export async function mirrorAndUpsertArenaBlock(
         }
       }
 
+      const fastRemoteConnector =
+        options.prefetchedBlock?.connection?.connected_by ?? null;
+      const isMirroredFastConn = Boolean(
+        fastRemoteConnector || options.fallbackExternalAuthorId
+      );
+      const fastCreds =
+        isMirroredFastConn && !resolvedActorCredForFastPath
+          ? await resolveArenaTokenForUser(options.actorUserId ?? null)
+          : resolvedActorCredForFastPath;
+      const fastConnectionActorId = isMirroredFastConn
+        ? await upsertArenaUser(fastRemoteConnector, {
+            localOwnerId: connectedById,
+            myArenaUserId: fastCreds?.arenaUserId ?? null,
+            myArenaSlug:
+              options.myArenaSlug ?? fastCreds?.arenaUsername ?? null,
+            fallbackExternalUserId: options.fallbackExternalAuthorId ?? null,
+          })
+        : connectedById;
+
       const connectedChannelIds: string[] = [];
       const channelIds = Array.from(new Set(options.localChannelIds ?? []));
 
@@ -1498,7 +1517,7 @@ export async function mirrorAndUpsertArenaBlock(
           .values({
             channelId,
             blockId: preExisting.id,
-            connectedById,
+            connectedById: fastConnectionActorId,
             position: targetPosition,
             isPinned: Boolean(options.isPinned),
             arenaConnectionId: options.arenaConnectionId ?? null,
@@ -1509,6 +1528,9 @@ export async function mirrorAndUpsertArenaBlock(
           .onConflictDoUpdate({
             target: [connections.channelId, connections.blockId],
             set: {
+              ...(isMirroredFastConn
+                ? { connectedById: fastConnectionActorId }
+                : {}),
               ...(options.position !== undefined
                 ? { position: options.position }
                 : {}),
@@ -1915,6 +1937,23 @@ export async function mirrorAndUpsertArenaBlock(
     fallbackNow: now,
   });
 
+  const fullRemoteConnector =
+    options.prefetchedBlock?.connection?.connected_by ??
+    remoteBlock.connection?.connected_by ??
+    null;
+  const isMirroredFullConn = Boolean(
+    fullRemoteConnector || options.fallbackExternalAuthorId
+  );
+  const fullConnectionActorId = isMirroredFullConn
+    ? await upsertArenaUser(fullRemoteConnector, {
+        localOwnerId: connectedById,
+        myArenaUserId: resolvedActorCred.arenaUserId ?? null,
+        myArenaSlug:
+          options.myArenaSlug ?? resolvedActorCred.arenaUsername ?? null,
+        fallbackExternalUserId: options.fallbackExternalAuthorId ?? null,
+      })
+    : connectedById;
+
   const connectedChannelIds: string[] = [];
   const channelIds = Array.from(new Set(options.localChannelIds ?? []));
 
@@ -1935,7 +1974,7 @@ export async function mirrorAndUpsertArenaBlock(
       .values({
         channelId,
         blockId: localBlockId,
-        connectedById,
+        connectedById: fullConnectionActorId,
         position: targetPosition,
         isPinned: Boolean(options.isPinned),
         arenaConnectionId: options.arenaConnectionId ?? null,
@@ -1945,6 +1984,9 @@ export async function mirrorAndUpsertArenaBlock(
       .onConflictDoUpdate({
         target: [connections.channelId, connections.blockId],
         set: {
+          ...(isMirroredFullConn
+            ? { connectedById: fullConnectionActorId }
+            : {}),
           ...(options.position !== undefined ? { position: options.position } : {}),
           ...(options.isPinned !== undefined ? { isPinned: options.isPinned } : {}),
           ...(options.arenaConnectionId !== undefined

@@ -201,6 +201,7 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
   onConnectionsChanged,
 }: FeedLocalBlockCardProps) {
   const [connectOpen, setConnectOpen] = useState(false);
+  const [popoverMounted, setPopoverMounted] = useState(false);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const connectTriggerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -467,6 +468,7 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
           onConnectToggle={(e) => {
             e.stopPropagation();
             connectTriggerRef.current = e.currentTarget;
+            setPopoverMounted(true);
             setConnectOpen((prev) => !prev);
           }}
           authorLabel={authorLabel}
@@ -477,23 +479,25 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
         />
       </div>
 
-      <ConnectPopover
-        blockId={
-          effectiveType === "Channel" && block.linkedChannel
-            ? undefined
-            : block.id
-        }
-        linkedChannelId={
-          effectiveType === "Channel" && block.linkedChannel
-            ? block.linkedChannel.id
-            : undefined
-        }
-        blockTitle={displayTitle}
-        open={connectOpen}
-        triggerRef={connectTriggerRef}
-        onClose={() => setConnectOpen(false)}
-        onConnectionsChanged={onConnectionsChanged}
-      />
+      {(connectOpen || popoverMounted) && (
+        <ConnectPopover
+          blockId={
+            effectiveType === "Channel" && block.linkedChannel
+              ? undefined
+              : block.id
+          }
+          linkedChannelId={
+            effectiveType === "Channel" && block.linkedChannel
+              ? block.linkedChannel.id
+              : undefined
+          }
+          blockTitle={displayTitle}
+          open={connectOpen}
+          triggerRef={connectTriggerRef}
+          onClose={() => setConnectOpen(false)}
+          onConnectionsChanged={onConnectionsChanged}
+        />
+      )}
 
       {/* Centered 35px caption footer */}
       <div className="mt-[10px] min-h-[35px] px-[10px] text-center">
@@ -540,6 +544,7 @@ const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
   onOpenLightbox,
   onJobQueued,
 }: FeedArenaBlockCardProps) {
+  const [popoverMounted, setPopoverMounted] = useState(false);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const connectTriggerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -774,6 +779,7 @@ const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
           onConnectToggle={(e) => {
             e.stopPropagation();
             connectTriggerRef.current = e.currentTarget;
+            setPopoverMounted(true);
             onToggleConnect(connectKey);
           }}
           authorLabel={authorLabel}
@@ -784,14 +790,16 @@ const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
         />
       </div>
 
-      <BridgeConnectPopover
-        arenaBlockId={block.arenaBlockId}
-        blockTitle={block.title}
-        open={isConnectOpen}
-        triggerRef={connectTriggerRef}
-        onClose={onCloseConnect}
-        onJobQueued={onJobQueued}
-      />
+      {(isConnectOpen || popoverMounted) && (
+        <BridgeConnectPopover
+          arenaBlockId={block.arenaBlockId}
+          blockTitle={block.title}
+          open={isConnectOpen}
+          triggerRef={connectTriggerRef}
+          onClose={onCloseConnect}
+          onJobQueued={onJobQueued}
+        />
+      )}
 
       {/* Centered 35px caption footer */}
       <div className="mt-[10px] min-h-[35px] px-[10px] text-center">
@@ -864,9 +872,7 @@ export function HomeWorkspace() {
     getCachedRoute<HomeChannelsFetchPayload>(HOME_CHANNELS_KEY)?.data;
   const cachedArenaFeed =
     getCachedRoute<ArenaFeedResponse>(HOME_ARENA_FEED_KEY)?.data;
-  const hasWarmLocalCache = Boolean(
-    cachedFeed && !cachedFeed.dbUnavailable && cachedChannels && !cachedChannels.dbUnavailable
-  );
+  const hasWarmLocalCache = Boolean(cachedFeed && !cachedFeed.dbUnavailable);
 
   const [feedGroups, setFeedGroups] = useState<FeedGroupItem[]>(
     cachedFeed?.groups ?? []
@@ -938,17 +944,14 @@ export function HomeWorkspace() {
     };
   }, [loadWorkspace]);
 
-  // Load local feed & channels via SWR route cache
+  // Load local feed & channels via SWR route cache without blocking Feed paint on /api/channels
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
     const currentKey = `${reloadTick}`;
     const force = reloadTick > 0;
 
-    const applyLocal = (
-      feedData: HomeFeedFetchPayload,
-      channelsData: HomeChannelsFetchPayload
-    ) => {
+    const applyFeed = (feedData: HomeFeedFetchPayload) => {
       if (cancelled) return;
       setDbUnavailable(false);
       setErrorMessage(null);
@@ -956,44 +959,31 @@ export function HomeWorkspace() {
       setFeedGroups(nextFeedGroups);
       seedBlockPreviews(nextFeedGroups.flatMap((g) => g.blocks));
       setOwner(feedData.owner ?? null);
-      setChannels(channelsData.channels ?? []);
       setLoadedKey(currentKey);
     };
 
-    const fetchFeed = () => fetchJsonRoute<HomeFeedFetchPayload>(HOME_FEED_KEY);
+    const applyChannels = (channelsData: HomeChannelsFetchPayload) => {
+      if (cancelled) return;
+      setChannels(channelsData.channels ?? []);
+    };
+
+    const fetchFeed = () =>
+      fetchJsonRoute<HomeFeedFetchPayload>(HOME_FEED_KEY, {
+        signal: controller.signal,
+      });
 
     const fetchChannels = () =>
-      fetchJsonRoute<HomeChannelsFetchPayload>(HOME_CHANNELS_KEY);
-
-    let latestFeed: HomeFeedFetchPayload | null = null;
-    let latestChannels: HomeChannelsFetchPayload | null = null;
-
-    Promise.all([
-      fetchRouteSWR<HomeFeedFetchPayload>(HOME_FEED_KEY, fetchFeed, {
-        force,
+      fetchJsonRoute<HomeChannelsFetchPayload>(HOME_CHANNELS_KEY, {
         signal: controller.signal,
-        onUpdate: (freshFeed) => {
-          latestFeed = freshFeed;
-          if (latestChannels) applyLocal(freshFeed, latestChannels);
-        },
-      }),
-      fetchRouteSWR<HomeChannelsFetchPayload>(
-        HOME_CHANNELS_KEY,
-        fetchChannels,
-        {
-          force,
-          signal: controller.signal,
-          onUpdate: (freshChannels) => {
-            latestChannels = freshChannels;
-            if (latestFeed) applyLocal(latestFeed, freshChannels);
-          },
-        }
-      ),
-    ])
-      .then(([feedData, channelsData]) => {
-        latestFeed = feedData;
-        latestChannels = channelsData;
-        applyLocal(feedData, channelsData);
+      });
+
+    fetchRouteSWR<HomeFeedFetchPayload>(HOME_FEED_KEY, fetchFeed, {
+      force,
+      signal: controller.signal,
+      onUpdate: applyFeed,
+    })
+      .then((feedData) => {
+        applyFeed(feedData);
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -1010,6 +1000,18 @@ export function HomeWorkspace() {
           setErrorMessage("Unable to reach loc.al server routes.");
         }
         setLoadedKey(currentKey);
+      });
+
+    fetchRouteSWR<HomeChannelsFetchPayload>(HOME_CHANNELS_KEY, fetchChannels, {
+      force,
+      signal: controller.signal,
+      onUpdate: applyChannels,
+    })
+      .then((channelsData) => {
+        applyChannels(channelsData);
+      })
+      .catch(() => {
+        // Non-blocking background metadata fetch for Feed channel link resolution and Explore.
       });
 
     return () => {

@@ -419,6 +419,20 @@ const STARTUP_DDL_STATEMENTS: readonly string[] = [
   );`,
   `CREATE UNIQUE INDEX IF NOT EXISTS arena_social_conn_unique_idx ON arena_social_connections(user_id, relation, target_type, arena_entity_id);`,
   `CREATE INDEX IF NOT EXISTS arena_social_conn_user_rel_type_idx ON arena_social_connections(user_id, relation, target_type);`,
+  `UPDATE connections AS c
+   SET connected_by_id = ch.owner_id
+   FROM channels AS ch,
+        users AS ch_owner,
+        users AS conn_actor
+   WHERE c.channel_id = ch.id
+     AND ch.owner_id = ch_owner.id
+     AND c.connected_by_id = conn_actor.id
+     AND ch.arena_channel_id IS NOT NULL
+     AND c.sync_state IN ('synced', 'archived_local_only')
+     AND ch.owner_id <> c.connected_by_id
+     AND ch_owner.is_local_owner = false
+     AND ch_owner.password_hash IS NULL
+     AND (conn_actor.is_local_owner = true OR conn_actor.password_hash IS NOT NULL);`,
 ];
 
 /**

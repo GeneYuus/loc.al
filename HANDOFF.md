@@ -1240,5 +1240,33 @@
 - **Production Build (`compile_applet` / `npm run build`)**: Build succeeded cleanly (`0 errors`).
 - **Unresolved Items**: None.
 
+---
+
+## 40. Pass 56 Update — Search Empty-Query Crash Fix, Mirrored Channel Connector Attribution, Feed Deduplication & Refresh Responsiveness
+
+### Commit Message
+`fix(search,sync,feed): remove PostgreSQL ORDER BY 0 crash, redact raw SQL errors, attribute mirrored external connections accurately, deduplicate unified Feed, and eliminate refresh stalls`
+
+### Root Causes Addressed
+1. **Broken Search (`ORDER BY 0 DESC`)**: `/api/search` substituted `sql<number>\`0\`` for empty-query relevance ranks, which PostgreSQL interprets as column ordinal `0` (`ERROR: ORDER BY position 0 is not in select list`), breaking Search whenever opened before typing a query; raw Drizzle `Failed query:` SQL was also surfaced in the UI.
+2. **Wrong Connector Attribution & Duplicate Feed Entries on Mirrored External Channels**: Pulling or mirroring external Are.na channels previously stamped `connections.connected_by_id` with the local syncing user instead of `remoteBlock.connection?.connected_by` (falling back to the external channel owner), and `mergeUnifiedFeedItems` rendered both the local mirrored group and the live Are.na feed activity back-to-back.
+3. **~1-Second Refresh Stall**: `/api/arena/feed` synchronously `await`ed up to 12 sequential external image fetches and Sharp transcodes (`cacheViewedArenaBlocks`) before responding; on the client, `HomeWorkspace` eagerly mounted hidden `createPortal` connect popovers on every Feed card and blocked initial Feed render behind `Promise.all` with `/api/channels`.
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/pass56.test.ts`: 5 `node:test` tests covering empty-query Search `ORDER BY`, raw Drizzle SQL redaction in `sanitizeServerError`, remote connector attribution & idempotent startup DB repair, unified Feed deduplication (full overlap, partial overlap, and Arena-only filter), and non-blocking `/api/arena/feed` + lazy Feed popovers.
+- **Modified**:
+  - `src/app/api/search/route.ts`, `src/lib/api-helpers.ts`: Conditionally include relevance rank expressions in `.orderBy(...)` only when `q` is non-empty (sorting empty Search queries strictly by recency) and redact raw `Failed query:` Drizzle errors in `sanitizeServerError`.
+  - `src/lib/sync-engine.ts`, `src/lib/arena-bridge-core.ts`, `src/db/migrate.ts`: Resolve `connection.connected_by` with external-owner fallback when syncing or mirroring external channels, repair misattributed rows on sync, and run an idempotent startup SQL repair in `STARTUP_DDL_STATEMENTS`.
+  - `src/lib/unified-feed.ts`: Deduplicate overlapping `(channel, arenaBlockId)` entries between local mirrored groups and live Are.na feed groups when viewing `All`.
+  - `src/app/api/arena/feed/route.ts`, `src/components/HomeWorkspace.tsx`: Schedule `cacheViewedArenaBlocks` / `cacheDemoDiscoveryBlocks` via Next.js `after()` so `/api/arena/feed` flushes immediately, lazily mount `ConnectPopover` / `BridgeConnectPopover` on first click in Feed cards, and decouple `/api/channels` from blocking initial Feed paint.
+
+### Exact Verification Outputs (Pass 56)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **356 pass, 0 fail** across 53 files in `9.58s` (all 351 prior tests + 5 new tests in `src/lib/pass56.test.ts`).
+- **ESLint (`./node_modules/.bin/eslint` across all 8 modified source files)**: Exit code `0` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet`)**: Build succeeded cleanly (`0 errors`).
+- **Unresolved Items**: None.
+
 
 

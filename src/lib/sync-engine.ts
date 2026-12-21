@@ -758,6 +758,20 @@ async function pullSingleRemoteBlock(params: {
     },
     params.authorCache
   );
+  const remoteConnector = remoteBlock.connection?.connected_by ?? null;
+  const connectedById =
+    remoteConnector || fallbackExternalAuthorId
+      ? await upsertRemoteAuthorCached(
+          remoteConnector,
+          actorUserId,
+          myArenaUserId,
+          {
+            myArenaSlug,
+            fallbackExternalUserId: fallbackExternalAuthorId,
+          },
+          params.authorCache
+        )
+      : actorUserId;
 
   const existing =
     params.prefetchedBlock !== undefined
@@ -918,6 +932,7 @@ async function pullSingleRemoteBlock(params: {
 
     if (existingConn) {
       const preserveLocalOrder = existingConn.syncState === "pending_push";
+      const needsConnectorRepair = existingConn.connectedById !== connectedById;
       const needsConnTimestampRepair = Boolean(
         parsedRemoteConnAt &&
           Math.abs(
@@ -929,6 +944,7 @@ async function pullSingleRemoteBlock(params: {
         (existingConn.position !== params.position ||
           existingConn.isPinned !== params.isPinned ||
           existingConn.syncState !== "synced" ||
+          needsConnectorRepair ||
           needsConnTimestampRepair ||
           (params.arenaConnectionId !== null &&
             existingConn.arenaConnectionId !== params.arenaConnectionId) ||
@@ -937,6 +953,7 @@ async function pullSingleRemoteBlock(params: {
         await db
           .update(connections)
           .set({
+            connectedById,
             position: params.position,
             isPinned: params.isPinned,
             syncState: "synced",
@@ -954,7 +971,7 @@ async function pullSingleRemoteBlock(params: {
         .values({
           channelId: localChannelId,
           blockId: existing.id,
-          connectedById: actorUserId,
+          connectedById,
           position: params.position,
           isPinned: params.isPinned,
           arenaConnectionId: params.arenaConnectionId,
@@ -1427,6 +1444,7 @@ async function pullSingleRemoteBlock(params: {
         ...(preserveLocalOrder
           ? {}
           : {
+              connectedById,
               position: params.position,
               isPinned: params.isPinned,
               syncState: "synced",
@@ -1444,7 +1462,7 @@ async function pullSingleRemoteBlock(params: {
       .values({
         channelId: localChannelId,
         blockId: localBlockId,
-        connectedById: actorUserId,
+        connectedById,
         position: params.position,
         isPinned: params.isPinned,
         arenaConnectionId: params.arenaConnectionId,
