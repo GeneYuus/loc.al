@@ -231,7 +231,7 @@ export function NotificationsWorkspace() {
       <main className="arena-page-shell">
         <header className="flex flex-col justify-between gap-4 border-b border-arena-border pb-6 sm:flex-row sm:items-end">
           <div className="min-w-0 space-y-1.5">
-            <h1 className="text-2xl font-medium tracking-tight text-arena-fg">
+            <h1 className="text-2xl font-medium tracking-tight text-arena-fg md:text-3xl">
               Notifications
             </h1>
             <p className="text-xs text-arena-fg-muted">

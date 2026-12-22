@@ -6,12 +6,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   Archive,
   ArrowRight,
-  ExternalLink,
-  FileText,
   HardDrive,
-  Link2,
   PanelTop,
-  Play,
   RefreshCw,
   RotateCcw,
   Search,
@@ -21,12 +17,14 @@ import {
 } from "lucide-react";
 import { ArenaFilterRail } from "@/components/ArenaFilterRail";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
+import { BlockCard } from "@/components/BlockCard";
 import { EditToggleModal } from "@/components/EditToggleModal";
 import {
   InfiniteScrollSentinel,
   useInfiniteScrollBatch,
 } from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
+import { QuietInfoPopover } from "@/components/QuietInfoPopover";
 import { useVaultOverlay } from "@/components/VaultOverlayProvider";
 import { toMediaUrl } from "@/lib/media-url";
 import {
@@ -88,8 +86,11 @@ function formatSyncModeLabel(mode: ChannelSummary["bridgeSyncMode"]): string {
 }
 
 const OFFLINE_CHANNEL_BATCH_SIZE = 24;
-const OFFLINE_BLOCK_BATCH_SIZE = 36;
+const OFFLINE_BLOCK_BATCH_SIZE = 48;
 const OFFLINE_PRUNED_BATCH_SIZE = 36;
+const CHANNELS_KEY = "/api/channels?includePreviews=true";
+const BLOCKS_KEY = `/api/blocks?limit=${OFFLINE_BLOCK_BATCH_SIZE}&offset=0&sort=newest`;
+const SYNC_STATUS_KEY = "/api/sync/status";
 
 export function OfflineVaultWorkspace() {
   const router = useRouter();
@@ -106,10 +107,6 @@ export function OfflineVaultWorkspace() {
   const activeTab: OfflineViewTab = normalizeOfflineView(
     searchParams.get("view")
   );
-
-  const CHANNELS_KEY = "/api/channels?includePreviews=true";
-  const BLOCKS_KEY = "/api/blocks?limit=100";
-  const SYNC_STATUS_KEY = "/api/sync/status";
 
   interface ChannelsPayload {
     channels?: ChannelSummary[];
@@ -157,11 +154,26 @@ export function OfflineVaultWorkspace() {
   const [localQuery, setLocalQuery] = useState("");
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [restoreNotice, setRestoreNotice] = useState<string | null>(null);
+  const [loadingMoreBlocks, setLoadingMoreBlocks] = useState(false);
+  const [blocksServerExhausted, setBlocksServerExhausted] = useState(() => {
+    const initialLen = Array.isArray(cachedBlocks?.blocks)
+      ? cachedBlocks.blocks.length
+      : 0;
+    const initialTotal =
+      typeof cachedBlocks?.total === "number" ? cachedBlocks.total : initialLen;
+    return initialLen >= initialTotal || initialLen < OFFLINE_BLOCK_BATCH_SIZE;
+  });
 
   const requestSeqRef = useRef(0);
+  const blocksOffsetRef = useRef(
+    Array.isArray(cachedBlocks?.blocks) ? cachedBlocks.blocks.length : 0
+  );
+  const loadingMoreBlocksRef = useRef(false);
 
   const loadOfflineVault = useCallback(async (force = false) => {
     const reqSeq = ++requestSeqRef.current;
+    loadingMoreBlocksRef.current = false;
+    setLoadingMoreBlocks(false);
     if (force) {
       invalidateRouteCache("/api/channels");
       invalidateRouteCache("/api/blocks");
@@ -185,9 +197,14 @@ export function OfflineVaultWorkspace() {
       const applyBlocks = (blkData: BlocksPayload) => {
         if (requestSeqRef.current !== reqSeq) return;
         const loadedBlocks = Array.isArray(blkData.blocks) ? blkData.blocks : [];
+        const resolvedTotal =
+          typeof blkData.total === "number" ? blkData.total : loadedBlocks.length;
+        blocksOffsetRef.current = loadedBlocks.length;
         setBlocks(loadedBlocks);
-        setTotalBlocks(
-          typeof blkData.total === "number" ? blkData.total : loadedBlocks.length
+        setTotalBlocks(resolvedTotal);
+        setBlocksServerExhausted(
+          loadedBlocks.length >= resolvedTotal ||
+            loadedBlocks.length < OFFLINE_BLOCK_BATCH_SIZE
         );
       };
       const applyStatus = (stData: SyncStatusResponse | null) => {
@@ -344,6 +361,20 @@ export function OfflineVaultWorkspace() {
     [filteredBlocks]
   );
 
+  const handleOpenOfflineBlock = useCallback(
+    (block: BlockSummary) => {
+      openBlockModal(block.id, filteredBlockIds, handleBlockChanged, block);
+    },
+    [filteredBlockIds, handleBlockChanged, openBlockModal]
+  );
+
+  const handleNavigateChannel = useCallback(
+    (href: string) => {
+      router.push(href);
+    },
+    [router]
+  );
+
   const prunedBlockIds = useMemo(
     () => filteredPruned.map((item) => item.blockId),
     [filteredPruned]
@@ -382,6 +413,63 @@ export function OfflineVaultWorkspace() {
     [filteredBlocks, blocksBatch.visibleCount]
   );
 
+  const handleLoadMoreBlocks = useCallback(() => {
+    if (blocksBatch.hasMore) {
+      blocksBatch.loadMore();
+      return;
+    }
+    if (
+      loadingMoreBlocksRef.current ||
+      blocksServerExhausted ||
+      blocks.length >= totalBlocks
+    ) {
+      return;
+    }
+    loadingMoreBlocksRef.current = true;
+    setLoadingMoreBlocks(true);
+    const reqSeq = requestSeqRef.current;
+    const nextOffset = blocksOffsetRef.current;
+    const nextUrl = `/api/blocks?limit=${OFFLINE_BLOCK_BATCH_SIZE}&offset=${nextOffset}&sort=newest`;
+
+    void fetchJsonRoute<BlocksPayload>(nextUrl)
+      .then((blkData) => {
+        if (requestSeqRef.current !== reqSeq) return;
+        const incoming = Array.isArray(blkData?.blocks) ? blkData.blocks : [];
+        const nextTotal =
+          typeof blkData?.total === "number" ? blkData.total : totalBlocks;
+        blocksOffsetRef.current = nextOffset + incoming.length;
+        const existingIds = new Set(blocks.map((b) => b.id));
+        const uniqueAdded = incoming.filter((b) => !existingIds.has(b.id)).length;
+        if (
+          incoming.length < OFFLINE_BLOCK_BATCH_SIZE ||
+          uniqueAdded === 0 ||
+          blocks.length + uniqueAdded >= nextTotal
+        ) {
+          setBlocksServerExhausted(true);
+        }
+        setTotalBlocks(nextTotal);
+        if (uniqueAdded > 0) {
+          setBlocks((prev) => {
+            const seen = new Set(prev.map((b) => b.id));
+            const appended = incoming.filter((b) => !seen.has(b.id));
+            return appended.length > 0 ? [...prev, ...appended] : prev;
+          });
+          blocksBatch.loadMore();
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (requestSeqRef.current === reqSeq) {
+          loadingMoreBlocksRef.current = false;
+          setLoadingMoreBlocks(false);
+        }
+      });
+  }, [blocks, blocksBatch, blocksServerExhausted, totalBlocks]);
+
+  const hasMoreBlocks =
+    blocksBatch.hasMore ||
+    (!blocksServerExhausted && blocks.length < totalBlocks);
+
   const channelPrefetchMap = useMemo(() => {
     const map = new Map<
       string,
@@ -406,25 +494,24 @@ export function OfflineVaultWorkspace() {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <main className="arena-page-shell min-[521px]:pb-24">
+      <main className="arena-page-shell">
         {/* Clean Are.na Breadcrumb Header */}
         <section aria-label="Offline replication header" className="pb-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <nav
               aria-label="Offline breadcrumb"
-              className="flex flex-wrap items-center gap-x-[0.535em] gap-y-1 text-[1.75rem] leading-[1.25] font-bold max-[520px]:text-[1.25rem]"
+              className="flex flex-wrap items-center gap-x-2 gap-y-1 text-2xl font-medium tracking-tight text-arena-fg md:text-3xl"
             >
               <Link
                 href="/"
-                className="text-arena-fg-subtle transition-colors hover:text-arena-fg"
+                className="text-arena-fg-muted transition-colors hover:text-arena-fg"
               >
                 loc.al
               </Link>
-              <span
-                aria-hidden="true"
-                className="inline-block h-[1em] w-[2px] shrink-0 rotate-[22.5deg] bg-arena-border-strong"
-              />
-              <span className="text-arena-fg-secondary">Offline</span>
+              <span aria-hidden="true" className="text-arena-fg-subtle">
+                /
+              </span>
+              <h1 className="text-arena-fg">Offline</h1>
             </nav>
 
             <button
@@ -432,7 +519,7 @@ export function OfflineVaultWorkspace() {
               onClick={() => setManageOpen(true)}
               aria-haspopup="dialog"
               aria-expanded={manageOpen}
-              className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
+              className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Manage</span>
@@ -490,18 +577,18 @@ export function OfflineVaultWorkspace() {
         </section>
 
         {restoreNotice && (
-          <div className="mt-5 rounded-lg border border-arena-border bg-arena-surface px-4 py-2.5 text-xs text-arena-fg">
+          <div className="mt-5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-4 py-2.5 text-xs text-arena-fg">
             {restoreNotice}
           </div>
         )}
 
         {errorMessage ? (
-          <section className="mt-8 rounded-lg border border-arena-private-border bg-arena-private-bg p-5 text-xs text-arena-private-fg">
+          <section className="mt-8 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg p-5 text-xs text-arena-private-fg">
             <p className="font-medium">{errorMessage}</p>
             <button
               type="button"
               onClick={() => void loadOfflineVault(true)}
-              className="mt-3 inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-arena-private-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg"
+              className="mt-3 inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg"
             >
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Retry</span>
@@ -529,7 +616,7 @@ export function OfflineVaultWorkspace() {
                 </div>
 
                 {filteredPruned.length === 0 ? (
-                  <div className="rounded-xl border border-arena-border bg-arena-surface px-6 py-10 text-center">
+                  <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-6 py-10 text-center">
                     <Archive
                       className="mx-auto h-5 w-5 text-arena-fg-subtle"
                       aria-hidden="true"
@@ -541,14 +628,14 @@ export function OfflineVaultWorkspace() {
                     </p>
                     <Link
                       href="/settings#auto-prune"
-                      className="mt-3.5 inline-flex items-center gap-1.5 rounded-lg border border-arena-border bg-arena-bg px-3.5 py-2 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
+                      className="mt-3.5 inline-flex items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 py-2 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
                     >
                       <span>Auto-Prune settings</span>
                       <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                     </Link>
                   </div>
                 ) : (
-                  <div className="divide-y divide-arena-border rounded-xl border border-arena-border bg-arena-bg">
+                  <div className="divide-y divide-arena-border rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg">
                     {visiblePruned.map((item) => {
                       const thumbUrl = toMediaUrl(
                         item.thumbFilePath || item.localFilePath
@@ -619,9 +706,16 @@ export function OfflineVaultWorkspace() {
                                         className="h-3 w-3"
                                         aria-hidden="true"
                                       />
-                                      <span className="arena-mono-axis">
-                                        {item.localVerifiedSha256.slice(0, 8)}
-                                      </span>
+                                      <span>Verified</span>
+                                      <QuietInfoPopover
+                                        label={`Show verified checksum for ${item.blockTitle || item.blockType}`}
+                                        title="Local copy verified"
+                                        items={[
+                                          `SHA-256: ${item.localVerifiedSha256}`,
+                                        ]}
+                                        align="left"
+                                        className="ml-0.5"
+                                      />
                                     </span>
                                   </>
                                 )}
@@ -635,7 +729,7 @@ export function OfflineVaultWorkspace() {
                                 type="button"
                                 disabled={isRestoring}
                                 onClick={() => void handleRestorePruned(item)}
-                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-fg disabled:opacity-50"
+                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-fg disabled:opacity-50"
                               >
                                 <RotateCcw
                                   className={cn(
@@ -677,7 +771,7 @@ export function OfflineVaultWorkspace() {
                 </div>
 
                 {filteredChannels.length === 0 ? (
-                  <div className="rounded-xl border border-arena-border bg-arena-surface px-6 py-10 text-center text-xs text-arena-fg-muted">
+                  <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-6 py-10 text-center text-xs text-arena-fg-muted">
                     {normalizedQuery
                       ? "No local channels match your filter."
                       : "No local channels mirrored yet."}
@@ -797,145 +891,30 @@ export function OfflineVaultWorkspace() {
                 </div>
 
                 {filteredBlocks.length === 0 ? (
-                  <div className="rounded-xl border border-arena-border bg-arena-surface px-6 py-10 text-center text-xs text-arena-fg-muted">
+                  <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-6 py-10 text-center text-xs text-arena-fg-muted">
                     {normalizedQuery
                       ? "No local blocks match your filter."
                       : "No local blocks stored yet."}
                   </div>
                 ) : (
                   <div className="arena-block-grid">
-                    {visibleBlocks.map((block, idx) => {
-                      const imgUrl = toMediaUrl(
-                        block.thumbFilePath || block.localFilePath
-                      );
-                      const isPruned =
-                        block.syncState === "archived_local_only" ||
-                        Boolean(block.onlinePrunedAt);
-                      const isPriority = idx < 4;
-                      const isBordered =
-                        block.type === "Channel" ||
-                        block.type === "Text" ||
-                        ((block.type === "Attachment" || block.type === "Link") &&
-                          !imgUrl);
-                      const attachmentChip =
-                        (block.mimeType?.toLowerCase().includes("pdf")
-                          ? "PDF"
-                          : block.mimeType
-                              ?.split("/")
-                              .pop()
-                              ?.replace(/^vnd\./i, "")
-                              .slice(0, 6)
-                              ?.toUpperCase()) || "FILE";
-                      return (
-                        <article
-                          key={block.id}
-                          className="group flex min-w-0 flex-col"
-                        >
-                          <button
-                            type="button"
-                            onClick={() =>
-                              openBlockModal(
-                                block.id,
-                                filteredBlockIds,
-                                handleBlockChanged,
-                                block
-                              )
-                            }
-                            className={cn(
-                              "arena-block-cell relative flex w-full cursor-pointer items-center justify-center overflow-hidden p-0 text-left",
-                              isBordered
-                                ? "arena-block-frame"
-                                : "arena-block-stage"
-                            )}
-                          >
-                            {imgUrl ? (
-                              <div className="relative flex h-full w-full items-center justify-center bg-transparent">
-                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <img
-                                  src={imgUrl}
-                                  alt={block.title || `${block.type} block`}
-                                  loading={isPriority ? "eager" : "lazy"}
-                                  decoding="async"
-                                  fetchPriority={isPriority ? "high" : undefined}
-                                  referrerPolicy="no-referrer"
-                                  className="max-h-full max-w-full object-contain"
-                                />
-                                {block.type === "Link" && (
-                                  <span
-                                    aria-hidden="true"
-                                    className="pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center justify-center rounded-[2px] bg-black/75 px-1.5 text-white"
-                                  >
-                                    <ExternalLink className="h-3 w-3" />
-                                  </span>
-                                )}
-                                {block.type === "Attachment" && (
-                                  <span
-                                    aria-hidden="true"
-                                    className="arena-mono-axis pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center rounded-[2px] bg-black/75 px-1.5 text-[10px] font-medium tracking-wide text-white uppercase"
-                                  >
-                                    {attachmentChip}
-                                  </span>
-                                )}
-                                {block.type === "Media" && (
-                                  <span
-                                    aria-hidden="true"
-                                    className="pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center justify-center rounded-[2px] bg-black/75 px-1.5 text-white"
-                                  >
-                                    <Play className="h-3 w-3 fill-current" />
-                                  </span>
-                                )}
-                              </div>
-                            ) : block.type === "Text" ? (
-                              <div className="h-full w-full overflow-hidden bg-arena-bg p-4 text-xs leading-relaxed text-arena-fg-secondary">
-                                <p className="line-clamp-8 whitespace-pre-wrap">
-                                  {block.contentMd || block.title || "Text block"}
-                                </p>
-                              </div>
-                            ) : (
-                              <div className="flex flex-col items-center gap-2 p-4 text-center text-xs text-arena-fg-muted">
-                                {block.type === "Link" ? (
-                                  <Link2 className="h-5 w-5" aria-hidden="true" />
-                                ) : (
-                                  <FileText
-                                    className="h-5 w-5"
-                                    aria-hidden="true"
-                                  />
-                                )}
-                                <span className="line-clamp-2 max-w-full font-medium text-arena-fg">
-                                  {block.title || block.type}
-                                </span>
-                              </div>
-                            )}
-                          </button>
-
-                          <div className="mt-[10px] px-1 text-center">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openBlockModal(
-                                  block.id,
-                                  filteredBlockIds,
-                                  handleBlockChanged,
-                                  block
-                                )
-                              }
-                              className="block w-full cursor-pointer truncate text-center text-xs text-arena-fg-muted transition-colors hover:text-arena-fg hover:underline"
-                            >
-                              {block.title || `Untitled ${block.type}`}
-                            </button>
-                            {isPruned && (
-                              <p className="mt-0.5 truncate text-center text-[11px] text-arena-fg-subtle">
-                                Archived locally
-                              </p>
-                            )}
-                          </div>
-                        </article>
-                      );
-                    })}
+                    {visibleBlocks.map((block, idx) => (
+                      <BlockCard
+                        key={block.id}
+                        block={block}
+                        priority={idx < 4}
+                        onOpen={handleOpenOfflineBlock}
+                        onNavigateChannel={handleNavigateChannel}
+                        onConnectionsChanged={handleBlockChanged}
+                      />
+                    ))}
                   </div>
                 )}
-                {blocksBatch.hasMore && (
-                  <InfiniteScrollSentinel onIntersect={blocksBatch.loadMore} />
+                {hasMoreBlocks && !loadingMoreBlocks && (
+                  <InfiniteScrollSentinel
+                    onIntersect={handleLoadMoreBlocks}
+                    triggerKey={`${blocksBatch.visibleCount}:${blocks.length}`}
+                  />
                 )}
               </section>
             )}

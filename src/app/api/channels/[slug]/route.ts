@@ -40,14 +40,44 @@ import {
 import { BLOCK_SUMMARY_COLUMNS } from "@/lib/serializers";
 import { writeThroughUpdateChannelToArena } from "@/lib/sync-engine";
 import type {
+  ChannelApiSortField,
   ChannelDetail,
   ChannelSummary,
   ConnectionWithBlock,
   LinkedChannelSummary,
+  SortDirection,
 } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+function parseChannelSort(raw: string | null): ChannelApiSortField {
+  if (
+    raw === "manual" ||
+    raw === "newest" ||
+    raw === "oldest" ||
+    raw === "title" ||
+    raw === "type" ||
+    raw === "origin" ||
+    raw === "connections"
+  ) {
+    return raw;
+  }
+  return "manual";
+}
+
+function parseChannelSortDir(
+  raw: string | null,
+  sort: ChannelApiSortField
+): SortDirection {
+  if (raw === "asc" || raw === "desc") {
+    return raw;
+  }
+  if (sort === "newest" || sort === "connections") {
+    return "desc";
+  }
+  return "asc";
+}
 
 const updateChannelSchema = z.object({
   title: z.string().trim().min(1).max(160).optional(),
@@ -86,6 +116,8 @@ export async function GET(
     const { searchParams } = new URL(request.url);
     const rawPage = searchParams.get("page");
     const rawPer = searchParams.get("per");
+    const sort = parseChannelSort(searchParams.get("sort"));
+    const dir = parseChannelSortDir(searchParams.get("dir"), sort);
     const isPaginated = rawPage !== null || rawPer !== null;
     const page = isPaginated
       ? Math.max(1, Number.parseInt(rawPage ?? "1", 10) || 1)
@@ -96,7 +128,7 @@ export async function GET(
 
     if (isDemoModeEnabled()) {
       await repairDemoBlocks().catch(() => undefined);
-      const detail = await getDemoChannelDetail(slug);
+      const detail = await getDemoChannelDetail(slug, sort, dir);
       if (!detail) {
         return NextResponse.json(
           { error: "Channel not found." },
@@ -134,6 +166,56 @@ export async function GET(
       );
     }
 
+    const blockTitleLowerExpr = sql`lower(coalesce(${blocks.title}, ''))`;
+    const blockConnCountExpr = sql<number>`(SELECT count(*)::int FROM connections c2 WHERE c2.block_id = ${blocks.id})`;
+
+    const orderByClauses = (() => {
+      switch (sort) {
+        case "newest":
+          return dir === "asc"
+            ? [asc(connections.connectedAt), asc(connections.id)]
+            : [desc(connections.connectedAt), desc(connections.id)];
+        case "oldest":
+          return dir === "desc"
+            ? [desc(connections.connectedAt), desc(connections.id)]
+            : [asc(connections.connectedAt), asc(connections.id)];
+        case "title":
+          return [
+            dir === "desc"
+              ? desc(blockTitleLowerExpr)
+              : asc(blockTitleLowerExpr),
+            desc(connections.connectedAt),
+            asc(connections.id),
+          ];
+        case "type":
+          return [
+            dir === "desc" ? desc(blocks.type) : asc(blocks.type),
+            desc(connections.connectedAt),
+            asc(connections.id),
+          ];
+        case "origin":
+          return [
+            dir === "desc" ? desc(blocks.origin) : asc(blocks.origin),
+            desc(connections.connectedAt),
+            asc(connections.id),
+          ];
+        case "connections":
+          return [
+            dir === "asc" ? asc(blockConnCountExpr) : desc(blockConnCountExpr),
+            desc(connections.connectedAt),
+            asc(connections.id),
+          ];
+        case "manual":
+        default:
+          return [
+            desc(connections.isPinned),
+            asc(connections.position),
+            desc(connections.connectedAt),
+            asc(connections.id),
+          ];
+      }
+    })();
+
     const baseConnQuery = db
       .select({
         connectionId: connections.id,
@@ -154,11 +236,7 @@ export async function GET(
       .innerJoin(blocks, eq(connections.blockId, blocks.id))
       .innerJoin(users, eq(blocks.authorId, users.id))
       .where(eq(connections.channelId, found.channel.id))
-      .orderBy(
-        desc(connections.isPinned),
-        asc(connections.position),
-        desc(connections.connectedAt)
-      );
+      .orderBy(...orderByClauses);
 
     const [connRows, totalCountRow] = await Promise.all([
       isPaginated && per !== null

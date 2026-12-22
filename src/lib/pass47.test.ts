@@ -266,7 +266,7 @@ describe("Pass 47 — Security Hardening, Runtime State Races & Upload/Event Bus
     const blocksRoute = readRepoFile("src/app/api/blocks/route.ts");
     assert.match(blocksRoute, /count\(\*\)::int/);
     assert.match(blocksRoute, /NextResponse\.json\(\{\s*blocks:\s*result,\s*total\s*\}\)/);
-    assert.match(blocksRoute, /total:\s*q\s*\?\s*filtered\.length\s*:\s*demo\.total/);
+    assert.match(blocksRoute, /total:\s*(?:q\s*\?\s*filtered\.length\s*:\s*)?demo\.total/);
 
     // 6. ChannelWorkspace accumulates overlapping drops in activeUploadRef & emits emitVaultMutation
     const channelWs = readRepoFile("src/components/ChannelWorkspace.tsx");

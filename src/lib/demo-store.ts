@@ -42,6 +42,7 @@ import type {
   ArenaSocialRelation,
   BlockConnectionBacklink,
   BlockDetail,
+  BlockListSortMode,
   BlockOrigin,
   BlockSummary,
   BlockType,
@@ -49,8 +50,9 @@ import type {
   BridgeRemoteBlockPreview,
   BridgeRemoteChannelPreview,
   BridgeSyncMode,
+  ChannelApiSortField,
   ChannelDetail,
-  ChannelSortMode,
+  ChannelListSortMode,
   ChannelSummary,
   CommentWithAuthor,
   ConnectionWithBlock,
@@ -65,11 +67,13 @@ import type {
   LocalBlockImportStatus,
   LocalChannelImportStatus,
   OwnershipRepairResult,
+  ProfileApiSortMode,
   ProfileResponse,
   SearchCommentResult,
   SearchOriginFilter,
   SearchResponse,
   SearchTypeFilter,
+  SortDirection,
   SyncState,
   UserPreferencesSummary,
   UserSummary,
@@ -1760,7 +1764,7 @@ export async function getDemoFeed(maxGroups = 24): Promise<FeedResponse> {
 
 export async function listDemoChannels(options?: {
   includePreviews?: boolean;
-  sort?: "updated" | "alpha" | "connections";
+  sort?: ChannelListSortMode;
 }): Promise<{ channels: ChannelSummary[]; owner: UserSummary }> {
   const store = await ensureDemoStoreLoaded();
   const includePreviews = Boolean(options?.includePreviews);
@@ -1769,11 +1773,26 @@ export async function listDemoChannels(options?: {
   );
 
   if (options?.sort === "alpha") {
-    summaries.sort((a, b) => a.title.localeCompare(b.title));
+    summaries.sort(
+      (a, b) =>
+        a.title.toLowerCase().localeCompare(b.title.toLowerCase()) ||
+        b.updatedAt.localeCompare(a.updatedAt) ||
+        a.id.localeCompare(b.id)
+    );
   } else if (options?.sort === "connections") {
-    summaries.sort((a, b) => b.blockCount - a.blockCount);
+    summaries.sort(
+      (a, b) =>
+        b.blockCount - a.blockCount ||
+        b.updatedAt.localeCompare(a.updatedAt) ||
+        a.id.localeCompare(b.id)
+    );
   } else {
-    summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    summaries.sort(
+      (a, b) =>
+        b.updatedAt.localeCompare(a.updatedAt) ||
+        b.createdAt.localeCompare(a.createdAt) ||
+        a.id.localeCompare(b.id)
+    );
   }
 
   return {
@@ -1784,7 +1803,8 @@ export async function listDemoChannels(options?: {
 
 export async function getDemoChannelDetail(
   slugOrId: string,
-  sort: ChannelSortMode = "manual"
+  sort: ChannelApiSortField = "manual",
+  dir?: SortDirection
 ): Promise<ChannelDetail | null> {
   const store = await ensureDemoStoreLoaded();
   const channel = store.channels.find(
@@ -1792,22 +1812,22 @@ export async function getDemoChannelDetail(
   );
   if (!channel) return null;
 
-  const conns = store.connections.filter((c) => c.channelId === channel.id);
-  conns.sort((a, b) => {
-    if (sort === "newest") {
-      return b.connectedAt.localeCompare(a.connectedAt);
-    }
-    if (sort === "oldest") {
-      return a.connectedAt.localeCompare(b.connectedAt);
-    }
-    if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-    if (a.position !== b.position) return a.position - b.position;
-    return b.connectedAt.localeCompare(a.connectedAt);
-  });
+  const effectiveDir: SortDirection =
+    dir === "asc" || dir === "desc"
+      ? dir
+      : sort === "newest" || sort === "connections"
+        ? "desc"
+        : "asc";
+
+  const blockById = new Map<string, DemoBlockRecord>();
+  for (const b of store.blocks) {
+    blockById.set(b.id, b);
+  }
 
   const connectionItems: ConnectionWithBlock[] = [];
-  for (const conn of conns) {
-    const block = store.blocks.find((b) => b.id === conn.blockId);
+  for (const conn of store.connections) {
+    if (conn.channelId !== channel.id) continue;
+    const block = blockById.get(conn.blockId);
     if (!block) continue;
     connectionItems.push({
       connectionId: conn.id,
@@ -1824,6 +1844,77 @@ export async function getDemoChannelDetail(
       block: toBlockSummary(store, block),
     });
   }
+
+  const mul = effectiveDir === "desc" ? -1 : 1;
+  connectionItems.sort((a, b) => {
+    switch (sort) {
+      case "newest":
+        return effectiveDir === "asc"
+          ? a.connectedAt.localeCompare(b.connectedAt) ||
+              a.connectionId.localeCompare(b.connectionId)
+          : b.connectedAt.localeCompare(a.connectedAt) ||
+              b.connectionId.localeCompare(a.connectionId);
+      case "oldest":
+        return effectiveDir === "desc"
+          ? b.connectedAt.localeCompare(a.connectedAt) ||
+              b.connectionId.localeCompare(a.connectionId)
+          : a.connectedAt.localeCompare(b.connectedAt) ||
+              a.connectionId.localeCompare(b.connectionId);
+      case "title": {
+        const aTitle = (a.block.title ?? "").toLowerCase();
+        const bTitle = (b.block.title ?? "").toLowerCase();
+        const cmp = aTitle < bTitle ? -1 : aTitle > bTitle ? 1 : 0;
+        if (cmp !== 0) return cmp * mul;
+        return (
+          b.connectedAt.localeCompare(a.connectedAt) ||
+          a.connectionId.localeCompare(b.connectionId)
+        );
+      }
+      case "type": {
+        const cmp =
+          a.block.type < b.block.type
+            ? -1
+            : a.block.type > b.block.type
+              ? 1
+              : 0;
+        if (cmp !== 0) return cmp * mul;
+        return (
+          b.connectedAt.localeCompare(a.connectedAt) ||
+          a.connectionId.localeCompare(b.connectionId)
+        );
+      }
+      case "origin": {
+        const cmp =
+          a.block.origin < b.block.origin
+            ? -1
+            : a.block.origin > b.block.origin
+              ? 1
+              : 0;
+        if (cmp !== 0) return cmp * mul;
+        return (
+          b.connectedAt.localeCompare(a.connectedAt) ||
+          a.connectionId.localeCompare(b.connectionId)
+        );
+      }
+      case "connections": {
+        const diff =
+          (a.block.connectionCount ?? 0) - (b.block.connectionCount ?? 0);
+        if (diff !== 0) return effectiveDir === "asc" ? diff : -diff;
+        return (
+          b.connectedAt.localeCompare(a.connectedAt) ||
+          a.connectionId.localeCompare(b.connectionId)
+        );
+      }
+      case "manual":
+      default:
+        if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+        if (a.position !== b.position) return a.position - b.position;
+        return (
+          b.connectedAt.localeCompare(a.connectedAt) ||
+          a.connectionId.localeCompare(b.connectionId)
+        );
+    }
+  });
 
   return {
     ...toChannelSummary(store, channel, false),
@@ -1916,15 +2007,69 @@ export async function listDemoBlocks(options?: {
   limit?: number;
   offset?: number;
   type?: BlockType;
+  q?: string;
+  sort?: BlockListSortMode;
 }): Promise<{ blocks: BlockSummary[]; total: number }> {
   const store = await ensureDemoStoreLoaded();
-  const filtered = options?.type
-    ? store.blocks.filter((b) => b.type === options.type)
-    : store.blocks;
+  const needle = options?.q?.trim().toLowerCase() ?? "";
+  const filtered = store.blocks.filter((b) => {
+    if (options?.type && b.type !== options.type) {
+      return false;
+    }
+    if (needle) {
+      return (
+        (b.title?.toLowerCase().includes(needle) ?? false) ||
+        (b.descriptionMd?.toLowerCase().includes(needle) ?? false) ||
+        (b.contentMd?.toLowerCase().includes(needle) ?? false) ||
+        (b.sourceUrl?.toLowerCase().includes(needle) ?? false)
+      );
+    }
+    return true;
+  });
 
-  const sorted = [...filtered].sort((a, b) =>
-    b.createdAt.localeCompare(a.createdAt)
-  );
+  const sort = options?.sort ?? "newest";
+  const connCounts = new Map<string, number>();
+  if (sort === "connections") {
+    for (const c of store.connections) {
+      connCounts.set(c.blockId, (connCounts.get(c.blockId) ?? 0) + 1);
+    }
+  }
+
+  const sorted = [...filtered].sort((a, b) => {
+    switch (sort) {
+      case "oldest":
+        return (
+          a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)
+        );
+      case "updated":
+        return (
+          b.updatedAt.localeCompare(a.updatedAt) ||
+          b.createdAt.localeCompare(a.createdAt) ||
+          b.id.localeCompare(a.id)
+        );
+      case "alpha": {
+        const aTitle = (a.title ?? "").toLowerCase();
+        const bTitle = (b.title ?? "").toLowerCase();
+        const cmp = aTitle < bTitle ? -1 : aTitle > bTitle ? 1 : 0;
+        if (cmp !== 0) return cmp;
+        return (
+          b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id)
+        );
+      }
+      case "connections": {
+        const diff = (connCounts.get(b.id) ?? 0) - (connCounts.get(a.id) ?? 0);
+        if (diff !== 0) return diff;
+        return (
+          b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id)
+        );
+      }
+      case "newest":
+      default:
+        return (
+          b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)
+        );
+    }
+  });
   const offset = Math.max(0, options?.offset ?? 0);
   const limit = Math.max(1, Math.min(100, options?.limit ?? 48));
 
@@ -2503,7 +2648,13 @@ export async function searchDemoVault(options: {
 
 export async function getDemoProfile(
   username?: string,
-  sort: "updated" | "alpha" | "connections" = "updated"
+  sort: ProfileApiSortMode = "updated",
+  options?: {
+    visibility?: string | null;
+    origin?: string | null;
+    blocksPage?: number;
+    blocksPer?: number;
+  }
 ): Promise<ProfileResponse | null> {
   const store = await ensureDemoStoreLoaded();
   const allUsers = [store.user, ...(store.remoteUsers ?? [])];
@@ -2523,52 +2674,190 @@ export async function getDemoProfile(
     return null;
   }
 
+  const visibility = options?.visibility ?? null;
+  const origin = options?.origin ?? null;
+
   const ownedChannelRecords = store.channels.filter(
     (c) => c.ownerId === targetUser.id
   );
   const ownedChannelIds = new Set(ownedChannelRecords.map((c) => c.id));
 
-  const channels = ownedChannelRecords.map((c) =>
-    toChannelSummary(store, c, true)
-  );
-  if (sort === "alpha") {
-    channels.sort((a, b) => a.title.localeCompare(b.title));
-  } else if (sort === "connections") {
-    channels.sort((a, b) => b.blockCount - a.blockCount);
-  } else {
-    channels.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  }
+  const channels = ownedChannelRecords
+    .map((c) => toChannelSummary(store, c, true))
+    .filter((ch) => {
+      if (
+        (visibility === "open" ||
+          visibility === "closed" ||
+          visibility === "private") &&
+        ch.visibility !== visibility
+      ) {
+        return false;
+      }
+      if (origin === "local" && ch.arenaChannelId !== null) return false;
+      if (origin === "arena_bridged" && ch.arenaChannelId === null) {
+        return false;
+      }
+      return true;
+    });
 
-  // Only blocks actually authored by targetUser
-  const blocks = store.blocks
-    .filter((b) => b.type !== "Channel" && b.authorId === targetUser.id)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .map((b) => toBlockSummary(store, b));
+  channels.sort((a, b) => {
+    switch (sort) {
+      case "alpha": {
+        const aTitle = a.title.toLowerCase();
+        const bTitle = b.title.toLowerCase();
+        const cmp = aTitle < bTitle ? -1 : aTitle > bTitle ? 1 : 0;
+        if (cmp !== 0) return cmp;
+        return b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id);
+      }
+      case "connections":
+        return (
+          b.blockCount - a.blockCount ||
+          b.updatedAt.localeCompare(a.updatedAt) ||
+          a.id.localeCompare(b.id)
+        );
+      case "newest":
+        return (
+          b.createdAt.localeCompare(a.createdAt) ||
+          b.updatedAt.localeCompare(a.updatedAt) ||
+          b.id.localeCompare(a.id)
+        );
+      case "oldest":
+        return (
+          a.createdAt.localeCompare(b.createdAt) ||
+          a.updatedAt.localeCompare(b.updatedAt) ||
+          a.id.localeCompare(b.id)
+        );
+      case "updated":
+      default:
+        return (
+          b.updatedAt.localeCompare(a.updatedAt) ||
+          b.createdAt.localeCompare(a.createdAt) ||
+          a.id.localeCompare(b.id)
+        );
+    }
+  });
 
-  // Distinct external blocks collected into targetUser's channels
+  const blockConnCounts = new Map<string, number>();
   const collectedBlockIds = new Set<string>();
   const collectedConnectedAt = new Map<string, string>();
   for (const conn of store.connections) {
+    blockConnCounts.set(conn.blockId, (blockConnCounts.get(conn.blockId) ?? 0) + 1);
     if (!ownedChannelIds.has(conn.channelId)) continue;
-    if (!collectedConnectedAt.has(conn.blockId) || conn.connectedAt > (collectedConnectedAt.get(conn.blockId) ?? "")) {
+    if (
+      !collectedConnectedAt.has(conn.blockId) ||
+      conn.connectedAt > (collectedConnectedAt.get(conn.blockId) ?? "")
+    ) {
       collectedConnectedAt.set(conn.blockId, conn.connectedAt);
     }
     collectedBlockIds.add(conn.blockId);
   }
 
-  const collectedBlocks = store.blocks
-    .filter(
-      (b) =>
-        b.type !== "Channel" &&
-        b.authorId !== targetUser.id &&
-        collectedBlockIds.has(b.id)
-    )
-    .sort((a, b) =>
-      (collectedConnectedAt.get(b.id) ?? b.createdAt).localeCompare(
-        collectedConnectedAt.get(a.id) ?? a.createdAt
-      )
-    )
+  // Only blocks actually authored by targetUser
+  const allAuthoredBlocks = store.blocks
+    .filter((b) => {
+      if (b.type === "Channel" || b.authorId !== targetUser.id) return false;
+      if (origin === "local" || origin === "arena_bridged") {
+        return b.origin === origin;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      switch (sort) {
+        case "alpha": {
+          const aTitle = (a.title ?? "").toLowerCase();
+          const bTitle = (b.title ?? "").toLowerCase();
+          const cmp = aTitle < bTitle ? -1 : aTitle > bTitle ? 1 : 0;
+          if (cmp !== 0) return cmp;
+          return (
+            b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id)
+          );
+        }
+        case "connections": {
+          const diff =
+            (blockConnCounts.get(b.id) ?? 0) - (blockConnCounts.get(a.id) ?? 0);
+          if (diff !== 0) return diff;
+          return (
+            b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id)
+          );
+        }
+        case "newest":
+          return (
+            b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)
+          );
+        case "oldest":
+          return (
+            a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)
+          );
+        case "updated":
+        default:
+          return (
+            b.updatedAt.localeCompare(a.updatedAt) ||
+            b.createdAt.localeCompare(a.createdAt) ||
+            a.id.localeCompare(b.id)
+          );
+      }
+    })
     .map((b) => toBlockSummary(store, b));
+
+  // Distinct external blocks collected into targetUser's channels
+  const allCollectedBlocks = store.blocks
+    .filter((b) => {
+      if (
+        b.type === "Channel" ||
+        b.authorId === targetUser.id ||
+        !collectedBlockIds.has(b.id)
+      ) {
+        return false;
+      }
+      if (origin === "local" || origin === "arena_bridged") {
+        return b.origin === origin;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      const aConnAt = collectedConnectedAt.get(a.id) ?? a.createdAt;
+      const bConnAt = collectedConnectedAt.get(b.id) ?? b.createdAt;
+      switch (sort) {
+        case "alpha": {
+          const aTitle = (a.title ?? "").toLowerCase();
+          const bTitle = (b.title ?? "").toLowerCase();
+          const cmp = aTitle < bTitle ? -1 : aTitle > bTitle ? 1 : 0;
+          if (cmp !== 0) return cmp;
+          return bConnAt.localeCompare(aConnAt) || a.id.localeCompare(b.id);
+        }
+        case "connections": {
+          const diff =
+            (blockConnCounts.get(b.id) ?? 0) - (blockConnCounts.get(a.id) ?? 0);
+          if (diff !== 0) return diff;
+          return bConnAt.localeCompare(aConnAt) || a.id.localeCompare(b.id);
+        }
+        case "newest":
+          return bConnAt.localeCompare(aConnAt) || b.id.localeCompare(a.id);
+        case "oldest":
+          return aConnAt.localeCompare(bConnAt) || a.id.localeCompare(b.id);
+        case "updated":
+        default:
+          return (
+            b.updatedAt.localeCompare(a.updatedAt) ||
+            bConnAt.localeCompare(aConnAt) ||
+            a.id.localeCompare(b.id)
+          );
+      }
+    })
+    .map((b) => toBlockSummary(store, b));
+
+  const isBlocksPaginated =
+    options?.blocksPage !== undefined || options?.blocksPer !== undefined;
+  const blocksPage = Math.max(1, options?.blocksPage ?? 1);
+  const blocksPer = Math.min(200, Math.max(1, options?.blocksPer ?? 48));
+  const start = (blocksPage - 1) * blocksPer;
+
+  const pagedBlocks = isBlocksPaginated
+    ? allAuthoredBlocks.slice(start, start + blocksPer)
+    : allAuthoredBlocks;
+  const pagedCollected = isBlocksPaginated
+    ? allCollectedBlocks.slice(start, start + blocksPer)
+    : allCollectedBlocks;
 
   return {
     user: {
@@ -2576,12 +2865,13 @@ export async function getDemoProfile(
       createdAt: targetUser.createdAt,
     },
     channels,
-    blocks,
-    collectedBlocks,
+    blocks: pagedBlocks,
+    collectedBlocks: pagedCollected,
+    ...(isBlocksPaginated ? { blocksPage, blocksPer } : {}),
     counts: {
       channels: channels.length,
-      blocks: blocks.length,
-      collectedBlocks: collectedBlocks.length,
+      blocks: allAuthoredBlocks.length,
+      collectedBlocks: allCollectedBlocks.length,
     },
   };
 }

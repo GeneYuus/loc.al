@@ -40,19 +40,18 @@ describe("Pass 35: TopBar dropdowns, active route highlight, profile nav race, f
     assert.doesNotMatch(pillBlock, /contain:\s*[^;]*paint/);
   });
 
-  it("derives TopBar Bridge, Offline, and Groups active highlighting strictly from usePathname()", () => {
+  it("derives TopBar active route highlighting strictly from usePathname()", () => {
     const topBar = readSource("src/components/TopBar.tsx");
     assert.match(topBar, /usePathname/);
-    assert.match(topBar, /const\s+isBridgeActive\s*=/);
-    assert.match(topBar, /const\s+isOfflineActive\s*=/);
-    assert.match(topBar, /const\s+isGroupsActive\s*=/);
-    assert.match(topBar, /aria-current=\{isBridgeActive\s*\?\s*"page"\s*:\s*undefined\}/);
-    assert.match(topBar, /aria-current=\{isOfflineActive\s*\?\s*"page"\s*:\s*undefined\}/);
-    assert.match(topBar, /aria-current=\{isGroupsActive\s*\?\s*"page"\s*:\s*undefined\}/);
-    // Bridge link must not hardcode font-medium text-arena-fg-secondary unconditionally
-    assert.doesNotMatch(
+    assert.match(topBar, /const\s+isNotificationsActive\s*=/);
+    assert.match(topBar, /const\s+isSettingsActive\s*=/);
+    assert.match(
       topBar,
-      /href="\/bridge"\s+className="[^"]*font-medium\s+text-arena-fg-secondary/
+      /aria-current=\{isNotificationsActive\s*\?\s*"page"\s*:\s*undefined\}/
+    );
+    assert.match(
+      topBar,
+      /aria-current=\{isSettingsActive\s*\?\s*"page"\s*:\s*undefined\}/
     );
   });
 

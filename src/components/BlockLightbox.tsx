@@ -1296,7 +1296,11 @@ export function BlockLightbox({
   const isAutoHeightStageType =
     displayType === "Text" ||
     displayType === "Media" ||
-    displayType === "Attachment";
+    displayType === "Attachment" ||
+    displayType === "Link" ||
+    displayType === "Channel";
+  const hasZoomPanImageStage =
+    displayType === "Image" && Boolean(lightboxImageUrl || previewImageUrl);
 
   const statusItems: Array<{ label: string; tone?: "open" | "default" }> = [];
   if (block?.syncState === "archived_local_only") {
@@ -1338,7 +1342,7 @@ export function BlockLightbox({
         "relative w-full max-w-full min-w-0 overflow-x-hidden max-[520px]:block min-[521px]:flex min-[521px]:flex-row",
         mode === "modal"
           ? "h-full bg-transparent max-[520px]:overflow-y-auto min-[521px]:overflow-hidden"
-          : "min-h-[calc(100dvh-57px)] bg-arena-bg"
+          : "bg-arena-bg max-[520px]:min-h-[calc(100dvh-57px)] min-[521px]:h-[calc(100dvh-57px)] min-[521px]:overflow-hidden"
       )}
     >
       {/* Mobile Top-Left Navigation Strip (<= 520px): Exact Are.na order ×  <  > */}
@@ -1418,20 +1422,25 @@ export function BlockLightbox({
           }
         }}
         className={cn(
-          "relative flex w-full max-w-full min-w-0 box-border flex-col items-center justify-center overflow-x-hidden bg-arena-bg min-[521px]:h-full min-[521px]:min-h-0 min-[521px]:max-h-none min-[521px]:flex-[2] min-[521px]:overflow-y-auto min-[521px]:px-10 min-[521px]:py-8",
+          "relative flex w-full max-w-full min-w-0 box-border flex-col items-center overflow-x-hidden bg-arena-bg min-[521px]:h-full min-[521px]:min-h-0 min-[521px]:max-h-none min-[521px]:flex-[2] min-[521px]:overflow-y-auto min-[521px]:px-12 min-[521px]:py-10",
           isAutoHeightStageType
-            ? "max-[520px]:h-auto max-[520px]:min-h-0 max-[520px]:px-4 max-[520px]:py-4"
-            : "max-[520px]:h-[50dvh] max-[520px]:min-h-[260px] max-[520px]:max-h-[520px] max-[520px]:px-0 max-[520px]:py-2"
+            ? "max-[520px]:h-auto max-[520px]:min-h-0 max-[520px]:px-3 max-[520px]:py-3"
+            : "max-[520px]:h-[50dvh] max-[520px]:min-h-[260px] max-[520px]:max-h-[520px] max-[520px]:px-3 max-[520px]:py-3"
         )}
       >
         {loading ? (
-          <p className="text-xs text-arena-fg-muted">Loading...</p>
+          <p className="my-auto text-xs text-arena-fg-muted">Loading...</p>
         ) : !isEphemeralDiscovery && (error || !block) ? (
-          <p className="px-4 text-sm text-arena-private-fg">
+          <p className="my-auto px-4 text-sm text-arena-private-fg">
             {error ?? "Block not found."}
           </p>
         ) : (
-          <div className="flex w-full min-w-0 max-w-4xl flex-col items-center justify-center gap-3 min-[521px]:gap-4">
+          <div
+            className={cn(
+              "flex w-full min-w-0 max-w-4xl flex-col items-center justify-center gap-3 min-[521px]:my-auto min-[521px]:gap-4",
+              !isAutoHeightStageType && "max-[520px]:my-auto"
+            )}
+          >
             {/* IMAGE — lossless zoom/pan loupe with borderless Fit resting state */}
             {displayType === "Image" &&
               (lightboxImageUrl || previewImageUrl ? (
@@ -1448,6 +1457,7 @@ export function BlockLightbox({
                   alt={block?.altText || displayTitle || "Image block"}
                   title={displayTitle}
                   mimeType={displayMimeType}
+                  fileSizeBytes={block?.fileSizeBytes ?? null}
                   knownWidth={resolvedWidth}
                   knownHeight={resolvedHeight}
                   megapixels={resolvedMp}
@@ -1768,8 +1778,8 @@ export function BlockLightbox({
               <p className="text-xs text-arena-fg-muted">Image unavailable</p>
             )}
 
-            {/* Quiet file spec line (hidden on mobile when dimensions live in <dl>) */}
-            {block && (block.mimeType || block.fileSizeBytes) && (
+            {/* Quiet file spec line (suppressed when ZoomPanImageStage renders its unified readout) */}
+            {!hasZoomPanImageStage && block && (block.mimeType || block.fileSizeBytes) && (
               <p className="arena-mono-axis arena-wrap-anywhere hidden max-w-full px-4 text-center text-[11px] text-arena-fg-subtle min-[521px]:block">
                 {[
                   dimensionsLabel,
@@ -2268,7 +2278,13 @@ export function BlockLightbox({
                       className="w-full bg-transparent text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:outline-none"
                     />
                   </div>
-                  <div className="max-h-48 overflow-y-auto py-1">
+                  <div
+                    className={cn(
+                      "py-1",
+                      filteredDiscChannels.length > 16 &&
+                        "max-h-72 overflow-y-auto"
+                    )}
+                  >
                     {filteredDiscChannels.length === 0 ? (
                       <p className="px-3 py-3 text-xs text-arena-fg-muted">
                         No matching channels.

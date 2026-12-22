@@ -84,10 +84,10 @@
   --arena-radius-pill: 9999px;
   --arena-shadow-1: 0px 0px 20px 0px var(--arena-fg-shadow);
 
-  /* Site-wide Visual Spacing & Density tokens (default: comfortable) */
-  --arena-page-px: 65px;
-  --arena-page-pt: 36px;
-  --arena-section-gap: 36px;
+  /* Site-wide Visual Spacing & Density tokens (default: comfortable, fluid Pass 57) */
+  --arena-page-px: clamp(20px, 4vw, 65px);
+  --arena-page-pt: clamp(24px, 3vw, 36px);
+  --arena-section-gap: clamp(20px, 2.8vw, 36px);
   --arena-grid-gap-x: 22px;
   --arena-grid-gap-y: 40px;
   --arena-grid-min-col: 260px;
@@ -375,20 +375,20 @@
   --arena-glass-pill-shadow: var(--spec-shadow-pill);
 }
 
-/* Site-wide Visual Spacing & Density tiers (Pass 37) */
+/* Site-wide Visual Spacing & Density tiers (Pass 37, fluid clamp Pass 57) */
 [data-density="compact"] {
-  --arena-page-px: 44px;
-  --arena-page-pt: 24px;
-  --arena-section-gap: 24px;
+  --arena-page-px: clamp(16px, 2.8vw, 44px);
+  --arena-page-pt: clamp(20px, 2vw, 24px);
+  --arena-section-gap: clamp(16px, 2vw, 24px);
   --arena-grid-gap-x: 14px;
   --arena-grid-gap-y: 24px;
   --arena-grid-min-col: 200px;
 }
 
 [data-density="spacious"] {
-  --arena-page-px: 85px;
-  --arena-page-pt: 48px;
-  --arena-section-gap: 52px;
+  --arena-page-px: clamp(28px, 5.2vw, 85px);
+  --arena-page-pt: clamp(32px, 3.8vw, 48px);
+  --arena-section-gap: clamp(28px, 3.5vw, 44px);
   --arena-grid-gap-x: 32px;
   --arena-grid-gap-y: 56px;
   --arena-grid-min-col: 310px;
@@ -447,7 +447,7 @@
   --color-arena-private-fg: var(--arena-channel-private-fg);
 
   --font-sans: var(--font-areal), Arial, Helvetica, sans-serif;
-  --font-mono: SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  --font-mono: var(--font-areal), SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
 }
 
 @layer base {
@@ -456,6 +456,7 @@
     color: var(--arena-fg);
     font-family: var(--font-areal), Arial, Helvetica, sans-serif;
     font-size: 16px;
+    font-synthesis-weight: none;
     overflow-x: clip;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -466,6 +467,14 @@
     color: var(--arena-fg);
     min-height: 100vh;
     overflow-x: clip;
+  }
+
+  code,
+  pre,
+  kbd {
+    font-family: var(--font-mono);
+    font-variation-settings: "MONO" 1;
+    font-variant-numeric: tabular-nums;
   }
 
   .dark body {
@@ -493,11 +502,9 @@
     }
   }
 
-  /* Are.na Settings 12-column shell & token-driven form primitives (Pass 31, aligned Pass 37) */
+  /* Are.na Settings 12-column shell & token-driven form primitives (Pass 31, aligned Pass 37 & Pass 57) */
   .arena-settings-shell {
     width: 100%;
-    margin-inline: auto;
-    max-width: 1440px;
     padding-inline: var(--arena-page-px);
     padding-top: var(--arena-page-pt);
     padding-bottom: 48px;
@@ -548,6 +555,7 @@
     flex-direction: column;
     gap: var(--arena-space-6);
     min-width: 0;
+    max-width: 720px;
   }
 
   @media (min-width: 1801px) {
@@ -559,6 +567,7 @@
   @media (max-width: 900px) {
     .arena-settings-column {
       grid-column: span 12 / span 12;
+      max-width: none;
     }
   }
 
@@ -900,8 +909,9 @@
   }
 
   /* Areal Mono variable axis helper from @aredotna/tokens */
-  .arena-mono-axis {
-    font-family: var(--font-areal), SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  .arena-mono-axis,
+  .font-mono {
+    font-family: var(--font-mono);
     font-variation-settings: "MONO" 1;
     font-variant-numeric: tabular-nums;
   }

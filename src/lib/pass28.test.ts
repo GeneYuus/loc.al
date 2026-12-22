@@ -208,7 +208,7 @@ describe("Pass 28 — Are.na Archival Restraint, Zero UI Verbosity & Quiet Keybo
     assert.ok(groups.includes("arena-page-shell"));
   });
 
-  it("places quiet ? info popovers strictly on Twilight (Appearance) and Auto-Prune (Settings)", () => {
+  it("places quiet ? info popovers strictly on OfflineVaultWorkspace (pruned SHA-256), Twilight (Appearance), and Auto-Prune (Settings)", () => {
     const componentsDir = path.join(SRC_ROOT, "components");
     const settingsDir = path.join(componentsDir, "settings");
     const topFiles = fs
@@ -230,6 +230,7 @@ describe("Pass 28 — Are.na Archival Restraint, Zero UI Verbosity & Quiet Keybo
       .sort();
 
     assert.deepEqual(consumers, [
+      "OfflineVaultWorkspace.tsx",
       "settings/AppearanceSplashSection.tsx",
       "settings/AutoPruneQuotaSection.tsx",
     ]);

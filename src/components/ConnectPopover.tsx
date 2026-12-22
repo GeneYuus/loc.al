@@ -468,7 +468,12 @@ export function ConnectPopover({
         role="listbox"
         aria-multiselectable="true"
         aria-label="Available channels"
-        className="max-h-60 overflow-y-auto py-1"
+        className={cn(
+          "py-1",
+          surface === "matte"
+            ? filteredChannels.length > 16 && "max-h-72 overflow-y-auto"
+            : "max-h-60 overflow-y-auto"
+        )}
       >
         {loading ? (
           <p className="px-3 py-4 text-center text-xs text-arena-fg-muted">

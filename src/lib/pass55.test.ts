@@ -92,7 +92,7 @@ describe("Pass 55 — Stable Segmented Explore Scrolling, Gesture Lightbox Zoom 
     assert.match(discovery, /orderedEntries/);
     assert.match(discovery, /asOf:\s*String\(/);
     assert.match(discovery, /BlockHoverOverlay/);
-    assert.match(discovery, /--arena-grid-min-col/);
+    assert.match(discovery, /arena-block-grid/);
     assert.doesNotMatch(discovery, /setReloadTick/);
 
     assert.match(route, /searchParams\.get\("asOf"\)/);
@@ -136,7 +136,7 @@ describe("Pass 55 — Stable Segmented Explore Scrolling, Gesture Lightbox Zoom 
       css.indexOf("}", css.indexOf(".arena-page-shell {")) + 1
     );
     assert.doesNotMatch(shellBlock, /max-width:\s*1440px/);
-    assert.match(topBar, /w-\[calc\(var\(--arena-page-px\)-16px\)\]/);
+    assert.match(topBar, /w-\[max\(28px,calc\(var\(--arena-page-px\)-16px\)\)\]/);
     assert.match(home, /className="text-arena-fg-muted transition-colors hover:text-arena-fg"/);
     assert.match(rail, /space-y-0\.5 border-l border-arena-border pl-2\.5/);
   });

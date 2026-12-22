@@ -16,6 +16,7 @@ import {
   Paperclip,
   X,
 } from "lucide-react";
+import { ArenaOriginMark } from "@/components/ArenaOriginMark";
 import {
   useDismissFloatingLayersOnOpen,
   useFullscreenOverlayRegistration,
@@ -438,18 +439,7 @@ export function PresentationMode({
                 <div className="flex shrink-0 items-center gap-3 text-[11px] text-arena-fg-muted">
                   <span>{effectiveType ?? activeBlock.type}</span>
                   {activeBlock.origin === "arena_bridged" && (
-                    safeArenaUrl ? (
-                      <a
-                        href={safeArenaUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="font-medium text-arena-fg underline underline-offset-2"
-                      >
-                        ↗ Are.na
-                      </a>
-                    ) : (
-                      <span className="font-medium text-arena-fg">↗ Are.na</span>
-                    )
+                    <ArenaOriginMark href={safeArenaUrl} />
                   )}
                   {safeSourceUrl && (
                     <a

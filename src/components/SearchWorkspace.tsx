@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { MessageSquare, RefreshCw, Search, X } from "lucide-react";
 import { ArenaFilterRail } from "@/components/ArenaFilterRail";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
+import { ArenaOriginMark } from "@/components/ArenaOriginMark";
 import { BlockCard } from "@/components/BlockCard";
 import {
   InfiniteScrollSentinel,
@@ -256,32 +257,25 @@ export function SearchWorkspace() {
         {/* Search Header & Query Form */}
         <section className="pb-4">
           <div className="flex flex-wrap items-baseline justify-between gap-4">
-            <div>
-              <h1 className="text-2xl font-medium tracking-tight text-arena-fg md:text-3xl">
-                Search
-              </h1>
-              <p className="mt-1 text-xs text-arena-fg-muted">
-                Unified full-text and fuzzy search across local and Are.na
-                bridged channels, blocks, and comments.
-              </p>
-            </div>
+            <h1 className="text-2xl font-medium tracking-tight text-arena-fg md:text-3xl">
+              Search
+            </h1>
             {data && !loading && (
               <span className="arena-mono-axis text-xs text-arena-fg-muted">
                 {data.counts.total}{" "}
                 {data.counts.total === 1 ? "result" : "results"}
-                {data.trigramEnabled ? " · FTS + trigram" : " · FTS"}
               </span>
             )}
           </div>
 
           <form
             onSubmit={handleSubmit}
-            className="mt-5 flex flex-wrap items-center gap-2.5"
+            className="mt-4 min-[521px]:hidden"
             role="search"
           >
-            <div className="relative min-w-[260px] flex-1">
+            <div className="relative">
               <Search
-                className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-arena-fg-muted"
+                className="pointer-events-none absolute top-1/2 left-0.5 h-4 w-4 -translate-y-1/2 text-arena-fg-muted"
                 aria-hidden="true"
               />
               <input
@@ -290,7 +284,7 @@ export function SearchWorkspace() {
                 onChange={(e) => setInputValue(e.target.value)}
                 placeholder="Search titles, notes, URLs, channels, or comments..."
                 aria-label="Search query"
-                className="w-full rounded-[3px] border border-arena-border bg-arena-surface py-2.5 pr-9 pl-10 text-sm text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:bg-arena-bg focus:outline-none"
+                className="w-full min-h-[44px] border-b border-arena-border bg-transparent py-2.5 pr-8 pl-7 text-sm text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
               />
               {inputValue && (
                 <button
@@ -300,19 +294,12 @@ export function SearchWorkspace() {
                     updateUrl({ q: "" });
                   }}
                   aria-label="Clear query"
-                  className="absolute top-1/2 right-3 -translate-y-1/2 cursor-pointer text-arena-fg-muted hover:text-arena-fg"
+                  className="absolute top-1/2 right-0.5 flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center text-arena-fg-muted hover:text-arena-fg"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
               )}
             </div>
-
-            <button
-              type="submit"
-              className="cursor-pointer rounded-[3px] border border-arena-fg bg-arena-fg px-5 py-2.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90"
-            >
-              Search
-            </button>
           </form>
 
           {/* Filter Controls */}
@@ -347,7 +334,7 @@ export function SearchWorkspace() {
             Searching loc.al...
           </p>
         ) : dbUnavailable || error ? (
-          <div className="mx-auto my-12 max-w-lg rounded-[3px] border border-arena-border bg-arena-bg p-8">
+          <div className="mx-auto my-12 max-w-lg rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg p-8">
             <h2 className="text-lg font-medium text-arena-fg">
               {dbUnavailable
                 ? "PostgreSQL not connected"
@@ -357,14 +344,14 @@ export function SearchWorkspace() {
             <button
               type="button"
               onClick={() => setReloadTick((t) => t + 1)}
-              className="mt-5 inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
+              className="mt-5 inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
             >
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Retry</span>
             </button>
           </div>
         ) : !data || data.counts.total === 0 ? (
-          <div className="my-12 rounded-[3px] border border-arena-border bg-arena-bg p-12 text-center">
+          <div className="my-12 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg p-12 text-center">
             <p className="text-sm font-medium text-arena-fg">
               No matching results found
             </p>
@@ -380,7 +367,7 @@ export function SearchWorkspace() {
                   setInputValue("");
                   updateUrl({ q: "", type: "All", origin: "All" });
                 }}
-                className="mt-4 cursor-pointer rounded-[3px] border border-arena-border bg-arena-bg px-3.5 py-1.5 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
+                className="mt-4 cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 py-1.5 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
               >
                 Reset filters
               </button>
@@ -406,7 +393,7 @@ export function SearchWorkspace() {
                       key={ch.id}
                       href={`/${encodeURIComponent(ch.ownerUsername)}/${encodeURIComponent(ch.slug)}`}
                       className={cn(
-                        "group flex flex-col justify-between rounded-[3px] border bg-arena-bg p-5 transition-colors hover:border-arena-border-strong",
+                        "group flex flex-col justify-between rounded-[var(--arena-radius-1)] border bg-arena-bg p-5 transition-colors hover:border-arena-border-strong",
                         VISIBILITY_BORDER[ch.visibility]
                       )}
                     >
@@ -421,11 +408,7 @@ export function SearchWorkspace() {
                             </span>
                             <span className="capitalize">{ch.visibility}</span>
                           </span>
-                          {ch.arenaChannelId && (
-                            <span className="font-medium text-arena-fg">
-                              ↗ Are.na
-                            </span>
-                          )}
+                          {ch.arenaChannelId && <ArenaOriginMark />}
                         </div>
                         <h3
                           className={cn(
@@ -501,7 +484,7 @@ export function SearchWorkspace() {
                   </span>
                 </div>
 
-                <div className="divide-y divide-arena-border rounded-[3px] border border-arena-border bg-arena-bg">
+                <div className="divide-y divide-arena-border border-b border-arena-border">
                   {data.comments.map((comment) => (
                     <button
                       key={comment.id}
@@ -513,7 +496,7 @@ export function SearchWorkspace() {
                           triggerReload
                         )
                       }
-                      className="flex w-full cursor-pointer items-start justify-between gap-4 px-4 py-3.5 text-left transition-colors hover:bg-arena-surface"
+                      className="flex w-full cursor-pointer items-start justify-between gap-4 px-1 py-3.5 text-left transition-colors hover:bg-arena-surface/50"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2 text-[11px] text-arena-fg-muted">
@@ -531,9 +514,7 @@ export function SearchWorkspace() {
                           </span>
                           <span>· {comment.blockType}</span>
                           {comment.blockOrigin === "arena_bridged" && (
-                            <span className="font-medium text-arena-fg">
-                              ↗ Are.na
-                            </span>
+                            <ArenaOriginMark />
                           )}
                         </div>
                         <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-arena-fg-secondary">

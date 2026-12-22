@@ -55,18 +55,22 @@ describe("Pass 32 — Duplicate-Button Purge & Smooth Expanding EditToggleModal"
     assert.match(discovery, /openArenaConnect/);
   });
 
-  it("consolidates secondary navigation into the Avatar menu, keeps Notifications desktop-only, and keeps Sync Settings visible", () => {
+  it("keeps the Avatar menu lean (Profile, desktop-only Notifications, Settings, Cycle Theme) while preserving secondary routes in Settings and Following", () => {
     const topBar = readSrc("src/components/TopBar.tsx");
+    const systemArchive = readSrc(
+      "src/components/settings/SystemArchiveSection.tsx"
+    );
+    const arenaConn = readSrc(
+      "src/components/settings/ArenaConnectionSection.tsx"
+    );
 
-    assert.match(topBar, /href="\/bridge"/);
-    assert.match(topBar, /href="\/groups"/);
-    assert.match(topBar, /href="\/offline"/);
+    assert.match(topBar, /href="\/settings"/);
     assert.match(topBar, /surface === "desktop"[\s\S]{0,160}href="\/notifications"/);
-    assert.match(topBar, /href="\/login"[\s\S]{0,280}min-\[521px\]:hidden/);
-    // Sync Settings stays visible on desktop (TopBar links to /bridge, profile menu links to /settings#autopilot)
-    const syncMenuMatch = topBar.match(/href="\/settings#autopilot"[\s\S]{0,340}Sync Settings/);
-    assert.ok(syncMenuMatch, "Expected Sync Settings entry in profile menu");
-    assert.doesNotMatch(syncMenuMatch[0], /min-\[521px\]:hidden/);
+    assert.match(topBar, /surface === "mobile"[\s\S]{0,280}href="\/login"/);
+    // Secondary routes live cleanly inside Settings -> Archive & Session and Are.na Account (Pass 59)
+    assert.match(systemArchive, /href="\/bridge"/);
+    assert.match(systemArchive, /href="\/offline"/);
+    assert.match(arenaConn, /href="\/groups"/);
   });
 
   it("removes duplicate Home header Sync/Connect buttons and duplicate Discovery Load more buttons", () => {
@@ -99,7 +103,7 @@ describe("Pass 32 — Duplicate-Button Purge & Smooth Expanding EditToggleModal"
     assert.match(profile, /<EditToggleModal/);
     assert.match(profile, /<span>Edit Profile<\/span>/);
     assert.match(profile, /\/api\/profile/);
-    assert.match(profile, /href="\/settings#general"/);
+    assert.match(profile, /href="\/settings#appearance"/);
     assert.doesNotMatch(profile, /<span>New Channel<\/span>/);
     assert.doesNotMatch(profile, /Remove local mirror/);
   });

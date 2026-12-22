@@ -301,7 +301,7 @@ export function DataDocumentViewer({
       </div>
 
       {/* Document Viewport */}
-      <div className="max-h-[66dvh] w-full overflow-auto">
+      <div className="w-full overflow-x-auto max-[520px]:max-h-none max-[520px]:overflow-y-visible min-[521px]:max-h-[calc(100dvh-15rem)] min-[521px]:overflow-y-auto">
         {isTable && viewMode === "primary" && data.table ? (
           <table className="w-full border-collapse text-left text-xs">
             <thead className="sticky top-0 z-10 bg-arena-surface">

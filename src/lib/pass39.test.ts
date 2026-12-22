@@ -119,7 +119,7 @@ describe("Pass 39 — Ultra-Refined Whisper-Subtle 3D iOS Liquid Glass", () => {
     assert.doesNotMatch(lightbox, /LiquidGlassSurface/);
     assert.match(
       lightbox,
-      /flex-col items-center justify-center overflow-x-hidden bg-arena-bg min-\[521px\]:h-full/
+      /flex-col items-center overflow-x-hidden bg-arena-bg min-\[521px\]:h-full/
     );
     assert.match(lightbox, /<aside[\s\S]*?bg-arena-bg/);
 

@@ -408,7 +408,29 @@ export interface SearchResponse {
 }
 
 export type ChannelSortMode = "manual" | "newest" | "oldest";
+export type ChannelApiSortField =
+  | "manual"
+  | "newest"
+  | "oldest"
+  | "title"
+  | "type"
+  | "origin"
+  | "connections";
+export type SortDirection = "asc" | "desc";
 export type ProfileSortMode = "updated" | "alpha" | "connections";
+export type ProfileApiSortMode =
+  | "updated"
+  | "newest"
+  | "oldest"
+  | "alpha"
+  | "connections";
+export type BlockListSortMode =
+  | "newest"
+  | "oldest"
+  | "updated"
+  | "alpha"
+  | "connections";
+export type ChannelListSortMode = "updated" | "alpha" | "connections";
 
 export interface FeedGroupChannel {
   id: string;
@@ -450,6 +472,8 @@ export interface ProfileResponse {
   channels: ChannelSummary[];
   blocks: BlockSummary[];
   collectedBlocks?: BlockSummary[];
+  blocksPage?: number;
+  blocksPer?: number;
   counts: {
     channels: number;
     blocks: number;

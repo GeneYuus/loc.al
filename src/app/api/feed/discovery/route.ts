@@ -124,34 +124,53 @@ export async function GET(request: NextRequest) {
       ? ["arena_view_cache", "miniflux_rss", "local_folder"]
       : ["arena_view_cache", "local_folder"];
 
-    // Fetch visible permanent vault blocks and ephemeral discovery_items in parallel
-    const [vaultRows, ephemeralRows] = await Promise.all([
+    const vaultSelect = {
+      id: blocks.id,
+      authorId: blocks.authorId,
+      type: blocks.type,
+      title: blocks.title,
+      descriptionMd: blocks.descriptionMd,
+      contentMd: blocks.contentMd,
+      sourceUrl: blocks.sourceUrl,
+      thumbFilePath: blocks.thumbFilePath,
+      localFilePath: blocks.localFilePath,
+      mimeType: blocks.mimeType,
+      embedHtml: blocks.embedHtml,
+      arenaSnapshotJson: blocks.arenaSnapshotJson,
+      arenaBlockId: blocks.arenaBlockId,
+      createdAt: blocks.createdAt,
+      discoveryLastShownAt: blocks.discoveryLastShownAt,
+      discoverySeenCount: blocks.discoverySeenCount,
+      authorUsername: users.username,
+      authorFullName: users.fullName,
+    };
+    const vaultWhere = sql`${visibleBlockSql(viewerId)} AND ${ne(blocks.type, "Channel")}`;
+    const vaultConnCountSql = sql<number>`(SELECT count(*)::int FROM connections c2 WHERE c2.block_id = ${blocks.id})`;
+
+    // Fetch visible permanent vault blocks and ephemeral discovery_items in parallel.
+    // In ranked mode, combine newest + highest-connection pools so older high-signal items can rank onto page 1.
+    const [
+      recentVaultRows,
+      connectedVaultRows,
+      recentEphemeralRows,
+      connectedEphemeralRows,
+    ] = await Promise.all([
       db
-        .select({
-          id: blocks.id,
-          authorId: blocks.authorId,
-          type: blocks.type,
-          title: blocks.title,
-          descriptionMd: blocks.descriptionMd,
-          contentMd: blocks.contentMd,
-          sourceUrl: blocks.sourceUrl,
-          thumbFilePath: blocks.thumbFilePath,
-          localFilePath: blocks.localFilePath,
-          mimeType: blocks.mimeType,
-          embedHtml: blocks.embedHtml,
-          arenaSnapshotJson: blocks.arenaSnapshotJson,
-          arenaBlockId: blocks.arenaBlockId,
-          createdAt: blocks.createdAt,
-          discoveryLastShownAt: blocks.discoveryLastShownAt,
-          discoverySeenCount: blocks.discoverySeenCount,
-          authorUsername: users.username,
-          authorFullName: users.fullName,
-        })
+        .select(vaultSelect)
         .from(blocks)
         .innerJoin(users, eq(blocks.authorId, users.id))
-        .where(sql`${visibleBlockSql(viewerId)} AND ${ne(blocks.type, "Channel")}`)
+        .where(vaultWhere)
         .orderBy(desc(blocks.createdAt))
-        .limit(350),
+        .limit(sort === "ranked" ? 500 : 350),
+      sort === "ranked"
+        ? db
+            .select(vaultSelect)
+            .from(blocks)
+            .innerJoin(users, eq(blocks.authorId, users.id))
+            .where(vaultWhere)
+            .orderBy(desc(vaultConnCountSql), desc(blocks.createdAt))
+            .limit(250)
+        : Promise.resolve([]),
       scope === "mine"
         ? Promise.resolve([])
         : db
@@ -159,8 +178,35 @@ export async function GET(request: NextRequest) {
             .from(discoveryItems)
             .where(inArray(discoveryItems.source, allowedEphemeralSources))
             .orderBy(desc(discoveryItems.publishedAt))
-            .limit(350),
+            .limit(sort === "ranked" ? 500 : 350),
+      scope === "mine" || sort !== "ranked"
+        ? Promise.resolve([])
+        : db
+            .select()
+            .from(discoveryItems)
+            .where(inArray(discoveryItems.source, allowedEphemeralSources))
+            .orderBy(
+              desc(discoveryItems.connectionsCount),
+              desc(discoveryItems.publishedAt)
+            )
+            .limit(250),
     ]);
+
+    const seenVaultIds = new Set<string>();
+    const vaultRows: typeof recentVaultRows = [];
+    for (const row of [...recentVaultRows, ...connectedVaultRows]) {
+      if (seenVaultIds.has(row.id)) continue;
+      seenVaultIds.add(row.id);
+      vaultRows.push(row);
+    }
+
+    const seenEphemeralIds = new Set<string>();
+    const ephemeralRows: Array<typeof discoveryItems.$inferSelect> = [];
+    for (const row of [...recentEphemeralRows, ...connectedEphemeralRows]) {
+      if (seenEphemeralIds.has(row.id)) continue;
+      seenEphemeralIds.add(row.id);
+      ephemeralRows.push(row);
+    }
 
     const vaultBlockIds = vaultRows.map((r) => r.id);
     const vaultConnCountMap = new Map<string, number>();

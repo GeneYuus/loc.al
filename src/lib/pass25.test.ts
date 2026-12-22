@@ -231,7 +231,7 @@ test("Pass 25: Grid images use lazy/async decoding, BlockCard uses React.memo, a
   assert.match(blockCard, /fetchPriority=\{priority \? "high" : undefined\}/);
 
   assert.match(offlineVault, /loading="lazy"/);
-  assert.match(offlineVault, /loading=\{isPriority \? "eager" : "lazy"\}/);
+  assert.match(offlineVault, /<BlockCard[\s\S]*?priority=\{idx < 4\}/);
   assert.match(offlineVault, /decoding="async"/);
 
   assert.match(homeWorkspace, /decoding="async"/);

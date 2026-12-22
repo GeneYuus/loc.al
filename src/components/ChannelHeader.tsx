@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { ArenaFilterRail } from "@/components/ArenaFilterRail";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
+import { ArenaOriginMark } from "@/components/ArenaOriginMark";
 import { useAuth } from "@/components/AuthProvider";
 import { ConnectPopover } from "@/components/ConnectPopover";
 import {
@@ -211,6 +212,30 @@ export function ChannelHeader({
     undefined,
     { month: "short", day: "numeric", year: "numeric" }
   );
+
+  const isArenaLinked =
+    isOwnChannel &&
+    (channel.bridgeSyncMode !== "none" || Boolean(channel.arenaChannelId));
+  const arenaSyncTooltip = (() => {
+    if (!isArenaLinked) return "";
+    const parts: string[] = [];
+    if (channel.bridgeSyncMode !== "none") {
+      parts.push(
+        `Are.na ${channel.bridgeSyncMode === "bidirectional" ? "Bidirectional" : "Pull Mirror"}`
+      );
+      if (channel.lastSyncedAt) {
+        parts.push(
+          `synced ${new Date(channel.lastSyncedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`
+        );
+      }
+    } else {
+      parts.push("Are.na Linked (Local Only)");
+    }
+    if (channel.protectFromPrune) {
+      parts.push("Shielded from Auto-Prune");
+    }
+    return parts.join(" · ");
+  })();
 
   const exportSection: EditToggleModalSection = {
     id: "export",
@@ -458,34 +483,13 @@ export function ChannelHeader({
                 </span>
               </>
             )}
-            {isOwnChannel && channel.bridgeSyncMode !== "none" ? (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="font-medium text-arena-fg-secondary">
-                  ↗ Are.na{" "}
-                  {channel.bridgeSyncMode === "bidirectional"
-                    ? "Bidirectional"
-                    : "Pull Mirror"}
-                  {channel.lastSyncedAt
-                    ? ` · synced ${new Date(channel.lastSyncedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`
-                    : ""}
-                </span>
-              </>
-            ) : isOwnChannel && channel.arenaChannelId ? (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="font-medium text-arena-fg-secondary">
-                  ↗ Are.na Linked (Local Only)
-                </span>
-              </>
-            ) : null}
-            {isOwnChannel && channel.protectFromPrune && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="font-medium text-arena-fg-secondary">
-                  Shielded from Auto-Prune
-                </span>
-              </>
+            {isArenaLinked && (
+              <ArenaOriginMark
+                compact
+                title={arenaSyncTooltip}
+                ariaLabel={arenaSyncTooltip}
+                label="↗"
+              />
             )}
           </div>
 

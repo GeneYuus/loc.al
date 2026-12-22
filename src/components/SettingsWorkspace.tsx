@@ -16,7 +16,6 @@ import {
   User,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { ArenaIcon } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { AppearanceSplashSection } from "@/components/settings/AppearanceSplashSection";
 import { ArenaConnectionSection } from "@/components/settings/ArenaConnectionSection";
@@ -30,7 +29,6 @@ import {
   type SettingsNavIconName,
   type SettingsSectionId,
 } from "@/components/settings/settings-types";
-import { useTheme } from "@/hooks/use-theme";
 import { settingsPanelVariants } from "@/lib/motion";
 import {
   fetchJsonRoute,
@@ -95,7 +93,6 @@ function resolveSettingsSectionTarget(
 export function SettingsWorkspace() {
   const searchParams = useSearchParams();
   const { authenticated } = useAuth();
-  const { theme, themePreference } = useTheme();
 
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
     () =>
@@ -428,7 +425,7 @@ export function SettingsWorkspace() {
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <main className="arena-settings-shell min-[521px]:pb-16">
+      <main className="arena-settings-shell">
         {/* Compact Page Header */}
         <header
           className={cn(
@@ -436,14 +433,7 @@ export function SettingsWorkspace() {
             mobileView === "detail" && "max-[900px]:hidden"
           )}
         >
-          <div className="min-w-0 space-y-1">
-            <div className="flex items-center gap-2 text-xs text-arena-fg-muted">
-              <ArenaIcon name="ArenaLogo" size={12} />
-              <span className="capitalize">
-                {theme}
-                {themePreference === "twilight" ? " · Twilight" : ""}
-              </span>
-            </div>
+          <div className="min-w-0">
             <h1 className="text-balance text-2xl font-medium tracking-tight text-arena-fg md:text-3xl">
               Settings
             </h1>

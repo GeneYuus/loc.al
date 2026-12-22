@@ -64,9 +64,8 @@ describe("Pass 38 — Borderless Are.na Canvas, Underlined Filter Rails & Profil
     assert.doesNotMatch(home, /bg-arena-surface\/60/);
     assert.doesNotMatch(home, /bg-arena-fg\/20/);
 
-    // OfflineVaultWorkspace borderless image blocks & channel preview thumbnails
-    assert.match(offline, /arena-block-stage/);
-    assert.match(offline, /arena-block-frame/);
+    // OfflineVaultWorkspace delegates local block tiles to shared borderless BlockCard
+    assert.match(offline, /<BlockCard\b/);
     assert.doesNotMatch(offline, /bg-arena-surface\/40/);
     assert.doesNotMatch(offline, /border-arena-border\/70 bg-arena-bg/);
   });

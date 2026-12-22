@@ -26,43 +26,88 @@ import type {
   BlockSummary,
   ChannelSummary,
   LinkedChannelSummary,
+  ProfileApiSortMode,
   ProfileResponse,
-  ProfileSortMode,
 } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const REMOTE_PROFILE_TIMEOUT_MS = 8_000;
+const DEFAULT_PROFILE_BLOCKS_PER = 48;
+const MAX_PROFILE_BLOCKS_PER = 200;
 
-function parseSort(raw: string | null): ProfileSortMode {
-  if (raw === "alpha" || raw === "connections" || raw === "updated") {
+function parseSort(raw: string | null): ProfileApiSortMode {
+  if (
+    raw === "alpha" ||
+    raw === "connections" ||
+    raw === "updated" ||
+    raw === "newest" ||
+    raw === "oldest"
+  ) {
     return raw;
   }
   return "updated";
 }
 
+function parsePositiveInt(
+  raw: string | null,
+  fallback: number,
+  max?: number
+): number {
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return fallback;
+  return max !== undefined ? Math.min(max, parsed) : parsed;
+}
+
 function sortChannels(
   items: ChannelSummary[],
-  sort: ProfileSortMode
+  sort: ProfileApiSortMode
 ): ChannelSummary[] {
   const copy = [...items];
   if (sort === "alpha") {
-    copy.sort((a, b) => a.title.localeCompare(b.title));
+    copy.sort(
+      (a, b) =>
+        a.title.localeCompare(b.title) ||
+        b.updatedAt.localeCompare(a.updatedAt) ||
+        a.id.localeCompare(b.id)
+    );
   } else if (sort === "connections") {
     copy.sort(
       (a, b) =>
-        b.blockCount - a.blockCount || b.updatedAt.localeCompare(a.updatedAt)
+        b.blockCount - a.blockCount ||
+        b.updatedAt.localeCompare(a.updatedAt) ||
+        a.id.localeCompare(b.id)
+    );
+  } else if (sort === "newest") {
+    copy.sort(
+      (a, b) =>
+        b.createdAt.localeCompare(a.createdAt) ||
+        b.updatedAt.localeCompare(a.updatedAt) ||
+        a.id.localeCompare(b.id)
+    );
+  } else if (sort === "oldest") {
+    copy.sort(
+      (a, b) =>
+        a.createdAt.localeCompare(b.createdAt) ||
+        a.updatedAt.localeCompare(b.updatedAt) ||
+        a.id.localeCompare(b.id)
     );
   } else {
-    copy.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    copy.sort(
+      (a, b) =>
+        b.updatedAt.localeCompare(a.updatedAt) ||
+        b.createdAt.localeCompare(a.createdAt) ||
+        a.id.localeCompare(b.id)
+    );
   }
   return copy;
 }
 
 async function resolveRemoteArenaUserFallback(params: {
   cleanedUsername: string;
-  sort: ProfileSortMode;
+  sort: ProfileApiSortMode;
   visibility: string | null;
   origin: string | null;
   actorUserId: string | null;
@@ -211,9 +256,20 @@ export async function GET(
     const sort = parseSort(searchParams.get("sort"));
     const visibility = searchParams.get("visibility");
     const origin = searchParams.get("origin");
+    const blocksPage = parsePositiveInt(searchParams.get("blocksPage"), 1);
+    const blocksPer = parsePositiveInt(
+      searchParams.get("blocksPer"),
+      DEFAULT_PROFILE_BLOCKS_PER,
+      MAX_PROFILE_BLOCKS_PER
+    );
 
     if (isDemoModeEnabled()) {
-      const demoProfile = await getDemoProfile(cleanedUsername, sort);
+      const demoProfile = await getDemoProfile(cleanedUsername, sort, {
+        visibility,
+        origin,
+        blocksPage,
+        blocksPer,
+      });
       if (!demoProfile) {
         return resolveRemoteArenaUserFallback({
           cleanedUsername,
@@ -223,42 +279,9 @@ export async function GET(
           actorUserId: null,
         });
       }
-      const channelsFiltered = demoProfile.channels.filter((ch) => {
-        if (
-          (visibility === "open" ||
-            visibility === "closed" ||
-            visibility === "private") &&
-          ch.visibility !== visibility
-        ) {
-          return false;
-        }
-        if (origin === "local" && ch.arenaChannelId !== null) return false;
-        if (origin === "arena_bridged" && ch.arenaChannelId === null) {
-          return false;
-        }
-        return true;
-      });
-      const filterBlocksByOrigin = (items: BlockSummary[]) => {
-        if (origin === "local" || origin === "arena_bridged") {
-          return items.filter((b) => b.origin === origin);
-        }
-        return items;
-      };
-      const blocksFiltered = filterBlocksByOrigin(demoProfile.blocks);
-      const collectedFiltered = filterBlocksByOrigin(
-        demoProfile.collectedBlocks ?? []
-      );
       return NextResponse.json({
         source: "local",
         ...demoProfile,
-        channels: channelsFiltered,
-        blocks: blocksFiltered,
-        collectedBlocks: collectedFiltered,
-        counts: {
-          channels: channelsFiltered.length,
-          blocks: blocksFiltered.length,
-          collectedBlocks: collectedFiltered.length,
-        },
       } satisfies ProfileResponse);
     }
 
@@ -312,10 +335,19 @@ export async function GET(
       channelConditions.push(isNotNull(channels.arenaChannelId));
     }
 
+    const channelConnCountSql = sql<number>`(SELECT count(*)::int FROM connections c2 WHERE c2.channel_id = ${channels.id})`;
+    const blockConnCountSql = sql<number>`(SELECT count(*)::int FROM connections c2 WHERE c2.block_id = ${blocks.id})`;
+
     const channelOrder =
       sort === "alpha"
-        ? [asc(sql`lower(${channels.title})`), desc(channels.updatedAt)]
-        : [desc(channels.updatedAt), desc(channels.createdAt)];
+        ? [asc(sql`lower(${channels.title})`), desc(channels.updatedAt), asc(channels.id)]
+        : sort === "connections"
+          ? [desc(channelConnCountSql), desc(channels.updatedAt), asc(channels.id)]
+          : sort === "newest"
+            ? [desc(channels.createdAt), desc(channels.updatedAt), asc(channels.id)]
+            : sort === "oldest"
+              ? [asc(channels.createdAt), asc(channels.updatedAt), asc(channels.id)]
+              : [desc(channels.updatedAt), desc(channels.createdAt), asc(channels.id)];
 
     // 2. User's Authored Blocks conditions
     const blockConditions: SQL[] = [
@@ -329,10 +361,20 @@ export async function GET(
 
     const blockOrder =
       sort === "alpha"
-        ? [asc(sql`lower(coalesce(${blocks.title}, ''))`), desc(blocks.createdAt)]
-        : [desc(blocks.updatedAt), desc(blocks.createdAt)];
+        ? [
+            asc(sql`lower(coalesce(${blocks.title}, ${blocks.sourceUrl}, ''))`),
+            desc(blocks.createdAt),
+            asc(blocks.id),
+          ]
+        : sort === "connections"
+          ? [desc(blockConnCountSql), desc(blocks.createdAt), asc(blocks.id)]
+          : sort === "newest"
+            ? [desc(blocks.createdAt), asc(blocks.id)]
+            : sort === "oldest"
+              ? [asc(blocks.createdAt), asc(blocks.id)]
+              : [desc(blocks.updatedAt), desc(blocks.createdAt), asc(blocks.id)];
 
-    // 3. Collected Blocks conditions
+    // 3. Collected Blocks conditions (deduplicated in SQL before ORDER BY + LIMIT/OFFSET)
     const collectedConditions: SQL[] = [
       eq(channels.ownerId, user.id),
       visibleChannelSql(viewerId),
@@ -344,8 +386,61 @@ export async function GET(
       collectedConditions.push(eq(blocks.origin, origin));
     }
 
-    // Stage 1: Fetch channels, authored blocks, and collected blocks in parallel
-    const [channelRows, blockRows, collectedRows] = await Promise.all([
+    const collectedSubquery = db
+      .select({
+        blockId: blocks.id,
+        lastConnectedAt: sql<Date>`max(${connections.connectedAt})`.as(
+          "last_connected_at"
+        ),
+      })
+      .from(connections)
+      .innerJoin(channels, eq(connections.channelId, channels.id))
+      .innerJoin(blocks, eq(connections.blockId, blocks.id))
+      .where(and(...collectedConditions))
+      .groupBy(blocks.id)
+      .as("collected_dedup");
+
+    const collectedOrder =
+      sort === "alpha"
+        ? [
+            asc(sql`lower(coalesce(${blocks.title}, ${blocks.sourceUrl}, ''))`),
+            desc(collectedSubquery.lastConnectedAt),
+            asc(blocks.id),
+          ]
+        : sort === "connections"
+          ? [
+              desc(blockConnCountSql),
+              desc(collectedSubquery.lastConnectedAt),
+              asc(blocks.id),
+            ]
+          : sort === "newest"
+            ? [
+                desc(collectedSubquery.lastConnectedAt),
+                desc(blocks.createdAt),
+                asc(blocks.id),
+              ]
+            : sort === "oldest"
+              ? [
+                  asc(collectedSubquery.lastConnectedAt),
+                  asc(blocks.createdAt),
+                  asc(blocks.id),
+                ]
+              : [
+                  desc(collectedSubquery.lastConnectedAt),
+                  desc(blocks.updatedAt),
+                  asc(blocks.id),
+                ];
+
+    const blocksOffset = (blocksPage - 1) * blocksPer;
+
+    // Stage 1: Fetch channels, paginated authored blocks, paginated collected blocks, and true COUNT(*) totals in parallel
+    const [
+      channelRows,
+      blockRows,
+      dedupedCollectedRows,
+      blockTotalRows,
+      collectedTotalRows,
+    ] = await Promise.all([
       db
         .select()
         .from(channels)
@@ -358,22 +453,35 @@ export async function GET(
         .from(blocks)
         .where(and(...blockConditions))
         .orderBy(...blockOrder)
-        .limit(96),
+        .limit(blocksPer)
+        .offset(blocksOffset),
       db
         .select({
           block: BLOCK_SUMMARY_COLUMNS,
           authorUsername: users.username,
           authorFullName: users.fullName,
-          connectedAt: connections.connectedAt,
+          connectedAt: collectedSubquery.lastConnectedAt,
         })
+        .from(collectedSubquery)
+        .innerJoin(blocks, eq(collectedSubquery.blockId, blocks.id))
+        .innerJoin(users, eq(blocks.authorId, users.id))
+        .orderBy(...collectedOrder)
+        .limit(blocksPer)
+        .offset(blocksOffset),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(blocks)
+        .where(and(...blockConditions)),
+      db
+        .select({ count: sql<number>`count(distinct ${blocks.id})::int` })
         .from(connections)
         .innerJoin(channels, eq(connections.channelId, channels.id))
         .innerJoin(blocks, eq(connections.blockId, blocks.id))
-        .innerJoin(users, eq(blocks.authorId, users.id))
-        .where(and(...collectedConditions))
-        .orderBy(desc(connections.connectedAt))
-        .limit(180),
+        .where(and(...collectedConditions)),
     ]);
+
+    const totalBlocks = Number(blockTotalRows[0]?.count ?? 0);
+    const totalCollectedBlocks = Number(collectedTotalRows[0]?.count ?? 0);
 
     const channelIds = channelRows.map((ch) => ch.id);
     const linkedIds = Array.from(
@@ -386,15 +494,6 @@ export async function GET(
     const allChannelIdsForCounts = Array.from(
       new Set([...channelIds, ...linkedIds])
     );
-
-    const dedupedCollectedRows: typeof collectedRows = [];
-    const seenCollectedIds = new Set<string>();
-    for (const row of collectedRows) {
-      if (seenCollectedIds.has(row.block.id)) continue;
-      seenCollectedIds.add(row.block.id);
-      dedupedCollectedRows.push(row);
-      if (dedupedCollectedRows.length >= 96) break;
-    }
 
     const allBlockIds = Array.from(
       new Set([
@@ -564,7 +663,7 @@ export async function GET(
       }
     }
 
-    let hydratedChannels: ChannelSummary[] = channelRows.map((ch) => ({
+    const hydratedChannels: ChannelSummary[] = channelRows.map((ch) => ({
       id: ch.id,
       ownerId: ch.ownerId,
       ownerUsername: user.username,
@@ -583,10 +682,6 @@ export async function GET(
       blockCount: channelCountMap.get(ch.id) ?? 0,
       previewBlocks: previewsByChannel.get(ch.id) ?? [],
     }));
-
-    if (sort === "connections") {
-      hydratedChannels = sortChannels(hydratedChannels, "connections");
-    }
 
     const linkedMap = new Map<string, LinkedChannelSummary>();
     for (const lr of linkedRows) {
@@ -644,14 +739,6 @@ export async function GET(
         canPushToArena: caps.canPushToArena,
       };
     });
-
-    if (sort === "connections") {
-      hydratedBlocks.sort(
-        (a, b) =>
-          (b.connectionCount ?? 0) - (a.connectionCount ?? 0) ||
-          b.createdAt.localeCompare(a.createdAt)
-      );
-    }
 
     const hydratedCollectedBlocks: BlockSummary[] = dedupedCollectedRows.map(
       (row) => {
@@ -713,9 +800,11 @@ export async function GET(
       collectedBlocks: hydratedCollectedBlocks,
       counts: {
         channels: hydratedChannels.length,
-        blocks: hydratedBlocks.length,
-        collectedBlocks: hydratedCollectedBlocks.length,
+        blocks: totalBlocks,
+        collectedBlocks: totalCollectedBlocks,
       },
+      blocksPage,
+      blocksPer,
     };
 
     return NextResponse.json(payload);

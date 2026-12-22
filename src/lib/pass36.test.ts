@@ -151,13 +151,14 @@ describe("Pass 36 — Exact Are.na Identity Mirroring & Zero-Snap Popovers/Profi
     assert.doesNotMatch(subtleBlock, /translateZ\(0\)/);
   });
 
-  it("anchors TopBar popovers, resets menus on pathname change, deduplicates mirrored Are.na handle, prefetches Profile Index, and renders a geometry-matched ProfileWorkspace skeleton", () => {
+  it("anchors TopBar popovers, resets menus on pathname change, keeps profile header calm, prefetches Profile, and renders a geometry-matched ProfileWorkspace skeleton", () => {
     const topBar = readSource("src/components/TopBar.tsx");
     assert.match(topBar, /createRoutePrefetchHandlers/);
     assert.match(topBar, /profileRouteKey/);
     assert.match(topBar, /variants=\{glassPopoverVariants\}/);
     assert.match(topBar, /prevPathname\s*!==\s*pathname/);
-    assert.match(topBar, /Are\.na connected \(/);
+    assert.match(topBar, /@\{ownerUsername\}/);
+    assert.doesNotMatch(topBar, /Are\.na connected \(/);
 
     const profileWorkspace = readSource("src/components/ProfileWorkspace.tsx");
     assert.match(profileWorkspace, /aria-label="Loading profile"/);

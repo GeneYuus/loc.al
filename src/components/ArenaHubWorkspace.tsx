@@ -546,7 +546,7 @@ export function ArenaHubWorkspace() {
       if (res.status === 503 || data?.redisUnavailable) {
         setRedisOfflineNotice(
           data?.error ??
-            "Redis 7 is offline. Live inspection works, while background mirror jobs require Redis."
+            "Background sync is paused. Live inspection is available while background mirroring is offline."
         );
         return;
       }
@@ -792,7 +792,7 @@ export function ArenaHubWorkspace() {
         if (res.status === 503 || data?.redisUnavailable) {
           setRedisOfflineNotice(
             data?.error ??
-              "Redis 7 is offline. Start Redis and the BullMQ worker to mirror channels."
+              "Background sync is paused. Start the background sync service to mirror channels."
           );
         }
         return;
@@ -867,7 +867,7 @@ export function ArenaHubWorkspace() {
       if (!res.ok || !data?.job) {
         setPushError(data?.error ?? "Unable to enqueue push-to-arena job.");
         if (res.status === 503 || data?.redisUnavailable) {
-          setRedisOfflineNotice(data?.error ?? "Redis 7 is offline.");
+          setRedisOfflineNotice(data?.error ?? "Background sync is paused.");
         }
         return;
       }
@@ -1007,7 +1007,7 @@ export function ArenaHubWorkspace() {
         {/* Compact Seamless Browse & Mirror Header */}
         <header className="flex flex-col justify-between gap-4 pb-2 md:flex-row md:items-end">
           <div className="min-w-0 space-y-1.5">
-            <h1 className="flex items-center gap-1.5 text-lg font-medium tracking-tight text-arena-fg">
+            <h1 className="flex items-center gap-2 text-2xl font-medium tracking-tight text-arena-fg md:text-3xl">
               <Link
                 href="/"
                 className="text-arena-fg-muted transition-colors hover:text-arena-fg"
@@ -1050,7 +1050,7 @@ export function ArenaHubWorkspace() {
         </header>
 
         {redisOfflineNotice && (
-          <div className="mt-5 border border-arena-border bg-arena-surface px-4 py-2.5 text-xs text-arena-fg-secondary">
+          <div className="mt-5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-4 py-2.5 text-xs text-arena-fg-secondary">
             {redisOfflineNotice}
           </div>
         )}
@@ -1100,7 +1100,7 @@ export function ArenaHubWorkspace() {
             {pushDrawerOpen && (
               <form
                 onSubmit={handlePushLocalBlock}
-                className="space-y-3 border border-arena-border bg-arena-surface p-4 text-xs"
+                className="space-y-3 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-4 text-xs"
               >
                 <div className="flex items-center justify-between">
                   <span className="font-medium text-arena-fg">
@@ -1121,7 +1121,7 @@ export function ArenaHubWorkspace() {
                   <select
                     value={selectedLocalBlockId}
                     onChange={(e) => setSelectedLocalBlockId(e.target.value)}
-                    className="border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg"
+                    className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg"
                   >
                     {localBlocks.map((b) => (
                       <option key={b.id} value={b.id}>
@@ -1134,7 +1134,7 @@ export function ArenaHubWorkspace() {
                     value={pushTargetChannel}
                     onChange={(e) => setPushTargetChannel(e.target.value)}
                     placeholder="Target Are.na channel slug or URL"
-                    className="border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg"
+                    className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg"
                   />
                   <button
                     type="submit"
@@ -1143,7 +1143,7 @@ export function ArenaHubWorkspace() {
                       !selectedLocalBlockId ||
                       !pushTargetChannel.trim()
                     }
-                    className="cursor-pointer border border-arena-fg bg-arena-fg px-3 py-1.5 text-xs font-medium text-arena-bg disabled:opacity-50"
+                    className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3 py-1.5 text-xs font-medium text-arena-bg disabled:opacity-50"
                   >
                     {pushingBlock ? "Queueing…" : "Queue Push"}
                   </button>
@@ -1158,7 +1158,7 @@ export function ArenaHubWorkspace() {
 
             {/* Collapsible Active / Failed Jobs Strip (hidden when idle) */}
             {activeOrFailedJobs.length > 0 && (
-              <div className="border border-arena-border bg-arena-surface/60">
+              <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface/60">
                 <button
                   type="button"
                   onClick={() => setJobsExpanded((prev) => !prev)}
@@ -1203,7 +1203,7 @@ export function ArenaHubWorkspace() {
             {inspectError && (
               <p
                 role="alert"
-                className="border border-arena-private-border bg-arena-private-bg px-4 py-3 text-xs text-arena-private-fg"
+                className="rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-4 py-3 text-xs text-arena-private-fg"
               >
                 {inspectError}
               </p>
@@ -1225,7 +1225,7 @@ export function ArenaHubWorkspace() {
                 <span aria-hidden="true" className="text-arena-fg-subtle">
                   ·
                 </span>
-                <span>Served from local vault (0 Are.na API calls)</span>
+                <span>Served from local vault</span>
               </div>
               <button
                 type="button"
@@ -1301,30 +1301,38 @@ export function ArenaHubWorkspace() {
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-arena-fg-muted">
                 <Link
                   href={`/${encodeURIComponent(inspectResult.user.slug)}`}
-                  className="inline-flex items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border px-2.5 py-1.5 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
+                  className="font-medium text-arena-fg transition-colors hover:underline"
                 >
-                  <span>Profile</span>
+                  Profile
                 </Link>
+                <span aria-hidden="true" className="text-arena-fg-subtle">
+                  ·
+                </span>
                 <Link
                   href={`/${encodeURIComponent(inspectResult.user.slug)}/following`}
-                  className="inline-flex items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border px-2.5 py-1.5 text-xs text-arena-fg-muted hover:border-arena-border-strong hover:text-arena-fg"
+                  className="transition-colors hover:text-arena-fg hover:underline"
                 >
-                  <span>Following</span>
+                  Following
                 </Link>
                 {inspectResult.user.arenaUrl &&
                   isSafeHttpUrl(inspectResult.user.arenaUrl) && (
-                    <a
-                      href={inspectResult.user.arenaUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border px-2.5 py-1.5 text-xs text-arena-fg-muted hover:border-arena-border-strong hover:text-arena-fg"
-                    >
-                      <span>Are.na</span>
-                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                    </a>
+                    <>
+                      <span aria-hidden="true" className="text-arena-fg-subtle">
+                        ·
+                      </span>
+                      <a
+                        href={inspectResult.user.arenaUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 transition-colors hover:text-arena-fg hover:underline"
+                      >
+                        <span>Are.na</span>
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      </a>
+                    </>
                   )}
               </div>
             </section>
@@ -1419,8 +1427,8 @@ export function ArenaHubWorkspace() {
                         <option value="bidirectional">Bidirectional</option>
                       </select>
                     ) : (
-                      <span className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-2.5 py-1.5 text-[11px] text-arena-fg-secondary">
-                        Pull Mirror · External owner · 0 quota impact
+                      <span className="text-xs text-arena-fg-muted">
+                        External mirror · excluded from quota
                       </span>
                     )}
                     <button
@@ -1463,7 +1471,7 @@ export function ArenaHubWorkspace() {
           {inspectResult?.kind === "user" &&
             inspectResult.user &&
             inspectResult.channels.length === 0 && (
-              <div className="rounded-[3px] border border-arena-border bg-arena-surface px-6 py-10 text-center">
+              <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-6 py-10 text-center">
                 <p className="text-xs text-arena-fg-secondary">
                   @{inspectResult.user.slug} has no public channels on Are.na.
                 </p>
@@ -1480,7 +1488,7 @@ export function ArenaHubWorkspace() {
                 {visibleInspectChannels.map((ch) => (
                   <div
                     key={ch.arenaChannelId}
-                    className="flex flex-col justify-between gap-3 border border-arena-border p-4 transition-colors hover:border-arena-border-strong"
+                    className="flex flex-col justify-between gap-3 rounded-[var(--arena-radius-1)] border border-arena-border p-4 transition-colors hover:border-arena-border-strong"
                   >
                     <div className="space-y-1">
                       <button
@@ -1542,7 +1550,7 @@ export function ArenaHubWorkspace() {
           {/* Remote Blocks Grid */}
           {inspectResult && visibleInspectBlocks.length > 0 && (
             <section className="space-y-5">
-              <div className="arena-grid">
+              <div className="arena-block-grid">
                 {visibleInspectBlocks.map((block) => (
                   <RemoteBlockTile
                     key={block.arenaBlockId}

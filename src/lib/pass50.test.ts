@@ -44,14 +44,16 @@ describe("Pass 50: Seamless Are.na desktop canvas header & subtle frosted-glass 
     assert.doesNotMatch(headerTagOpen, /border-arena-border/);
     assert.doesNotMatch(headerTagOpen, /backdrop-blur|arena-spec-surface|arena-liquid-glass/);
 
-    // Left: Are.na mark aligned to --arena-page-px + borderless Search
-    assert.match(headerBody, /w-\[calc\(var\(--arena-page-px\)-16px\)\]/);
+    // Left: Are.na mark aligned to --arena-page-px (with 28px safe floor) + borderless Search
+    assert.match(headerBody, /w-\[max\(28px,calc\(var\(--arena-page-px\)-16px\)\)\]/);
     assert.match(headerBody, /ArenaIcon name="ArenaLogo"/);
     assert.match(headerBody, /<TopBarSearchBox/);
 
-    // Right: single Are.na-style New channel + button + circular Avatar orb (no duplicate New + trigger)
-    assert.match(headerBody, /onClick=\{handleOpenNewChannel\}[\s\S]*?aria-label="New channel"[\s\S]*?<span>New channel<\/span>/);
-    assert.doesNotMatch(headerBody, /aria-label="Create new block or channel"/);
+    // Right: single unified + create trigger (Add block / New channel popover) + circular Avatar orb
+    assert.match(headerBody, /aria-label="Create block or channel"/);
+    assert.match(headerBody, /key="topbar-desktop-create-menu"/);
+    assert.match(headerBody, /onClick=\{handleOpenAddBlock\}[\s\S]*?Add block/);
+    assert.match(headerBody, /onClick=\{handleOpenNewChannel\}[\s\S]*?New channel/);
     assert.match(headerBody, /aria-label="Profile and settings menu"/);
     assert.doesNotMatch(topBar, /rotate-45/);
   });

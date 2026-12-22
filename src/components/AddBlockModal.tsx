@@ -1088,7 +1088,12 @@ export function AddBlockModal({
               />
             </div>
 
-            <div className="max-h-48 overflow-y-auto rounded-[3px] border border-arena-border divide-y divide-arena-border">
+            <div
+              className={cn(
+                "rounded-[var(--arena-radius-1)] border border-arena-border divide-y divide-arena-border",
+                filteredChannels.length > 16 && "max-h-72 overflow-y-auto"
+              )}
+            >
               {!channelsLoaded ? (
                 <p className="px-3 py-4 text-center text-xs text-arena-fg-muted">
                   Loading channels...

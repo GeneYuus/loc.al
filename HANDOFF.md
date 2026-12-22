@@ -1268,5 +1268,130 @@
 - **Production Build (`compile_applet`)**: Build succeeded cleanly (`0 errors`).
 - **Unresolved Items**: None.
 
+---
+
+## 41. Pass 56 Update — Server-Side Global Sorting & Pagination Integrity (Zero-Scroll Sort Views)
+
+### Commit Message
+`fix(sort): server-side global sorting and pagination across channels, profile, vault and discovery`
+
+### Root Causes Addressed
+1. **Partial-Slice Client Sorting in Channels (`ChannelWorkspace` & `ChannelTableView`)**: Channel grid/table sorts previously sorted only the currently loaded 48-block page client-side instead of querying the full channel sorted in SQL before `LIMIT`/`OFFSET`, forcing users to scroll through every page before seeing oldest, alphabetical, or most-connected items.
+2. **Truncated Profile Sorting & Pagination (`GET /api/users/[username]` & `ProfileWorkspace`)**: Profile authored blocks previously applied `.limit(96)` before JS-sorting `connections`, collected blocks fetched a hardcoded 180 newest connections before deduplicating in JS, `counts` reported page length instead of true `COUNT(*)`, and `ProfileWorkspace` did not load server page 2+.
+3. **Hardcoded Vault Cap & Demo Pre-Slice Filtering (`GET /api/blocks`, `GET /api/channels`, `OfflineVaultWorkspace`)**: `OfflineVaultWorkspace` hardcoded `/api/blocks?limit=100` without server offset pagination, `/api/blocks` and `/api/channels` ignored `sort`, and demo mode sliced 100 blocks before filtering `q`.
+4. **Discovery Feed Client Re-Shuffling & Candidate Pool Truncation (`GET /api/feed/discovery` & `DiscoveryFeedPanel`)**: `DiscoveryFeedPanel` re-sorted/re-shuffled server-ordered `items` client-side in `buildInitialSegment` and dropped active `apiSort` + `asOf` on load-more; `/api/feed/discovery` truncated ranked pools to only the 350 newest rows, excluding older high-connection blocks.
+
+### Files Modified
+- **Types & Demo Store Parity**: `src/lib/types.ts`, `src/lib/demo-store.ts` — Added explicit sort union types and mirrored exact server sort + tie-breaker + filter-before-slice + pagination behavior in `getDemoChannelDetail`, `getDemoProfile`, `listDemoBlocks`, and `listDemoChannels`.
+- **Channel Sorting**: `src/app/api/channels/[slug]/route.ts`, `src/components/ChannelWorkspace.tsx`, `src/components/ChannelTableView.tsx` — Added allowlisted `sort` (`manual | newest | oldest | title | type | origin | connections`) and `dir` (`asc | desc`) applied in SQL `ORDER BY` before `LIMIT`/`OFFSET` (pinned-first strictly in `manual` mode; correlated connection-count subquery for `connections`), lifted table sort state into `ChannelWorkspace`, removed all client-side `.sort()`, wired page-1 reset & race-guarded pagination on sort change, and guarded optimistic live insertions and drag-reorder.
+- **Profile Sorting & Server Pagination**: `src/app/api/users/[username]/route.ts`, `src/components/ProfileWorkspace.tsx` — Extended `parseSort` (`updated | newest | oldest | alpha | connections`), added SQL `ORDER BY` before `LIMIT`/`OFFSET` across channels, authored blocks, and SQL-deduplicated `collectedSubquery` blocks, returned true `COUNT(*)` / `COUNT(DISTINCT)` totals, removed post-`LIMIT` JS sorts, and wired server `blocksPage`/`blocksPer=48` pagination into `ProfileWorkspace` Blocks and Collected tabs while preserving the 3-option Order rail.
+- **Blocks, Channels & Offline Vault**: `src/app/api/blocks/route.ts`, `src/app/api/channels/route.ts`, `src/components/OfflineVaultWorkspace.tsx` — Added allowlisted server `sort` params with SQL `ORDER BY` before `LIMIT`/`OFFSET`, moved demo `q` filtering before slicing in `listDemoBlocks`, and replaced the hardcoded 100-block fetch in `OfflineVaultWorkspace` with server-paginated `/api/blocks?limit=48&offset=...&sort=newest`.
+- **Discovery Feed**: `src/app/api/feed/discovery/route.ts`, `src/components/DiscoveryFeedPanel.tsx` — Expanded `sort=ranked` candidate pools with parallel top-connected vault and discovery queries deduplicated by ID, preserved exact server-ordered `items` in `buildInitialSegment` (two-pointer merge in `recent` mode and even channel interleaving in `random` mode), and forwarded active `apiSort` + `asOf` in `handleLoadMoreFromArena`.
+- **Tests**: `src/lib/pass56.test.ts` (appended 4 new `node:test` suites preserving all 5 prior tests), `src/lib/pass47.test.ts`, `src/lib/pass48.test.ts`.
+
+### Exact Verification Outputs (Pass 56 — Server-Side Global Sorting)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **360 pass, 0 fail** across 53 files in `9.59s` (all 356 prior tests + 4 new server-side sorting & pagination tests in `src/lib/pass56.test.ts`).
+- **ESLint (`lint_applet` / `eslint .`)**: Exit code `0` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: Build succeeded cleanly (`0 errors`).
+- **Unresolved Items**: None.
+
+---
+
+## 42. Pass 57 Update — Fluid Scalable Are.na Margins & 100% Areal Variable Font Parity
+
+### Commit Message
+`style(ui): fluid scalable arena margins and 100% areal variable font parity`
+
+### Root Causes Addressed
+1. **Step-Function Margin Jumps at `521px`**: Static desktop px tokens (`44/65/85px`) jumped abruptly from mobile (`16/20/28px`) at `521px`, consuming 25%–32.6% of viewport width on tablets and narrow desktop windows.
+2. **`SettingsWorkspace` & `TopBar` Horizontal Edge Misalignment**: `.arena-settings-shell` centered at `max-width: 1440px; margin-inline: auto;` (shifting inward on `> 1440px` monitors), `TopBar` right-edge padding used static `pr-4` instead of `pr-[var(--arena-page-px)]`, the left logo spacer lacked a `28px` safe floor, and `SettingsWorkspace` / `OfflineVaultWorkspace` overrode `.arena-page-shell`'s unified `48px` desktop bottom rhythm.
+3. **Density-Token Bypasses & Workspace Title Drift**: `HomeWorkspace` hardcoded feed spacers (`h-[35px]`) and gaps (`gap-x-[15px] gap-y-[45px]`), `DiscoveryFeedPanel` duplicated `.arena-block-grid` inline, `ArenaHubWorkspace` used legacy `arena-grid`, and page titles drifted across `ArenaHubWorkspace`, `NotificationsWorkspace`, and `OfflineVaultWorkspace` (plus bespoke `22.5deg` rotated slash bars).
+4. **Incomplete Areal Variable Font Mirroring**: `localFont` omitted explicit `weight: "100 900"` / `style: "normal"`, `html` lacked `font-synthesis-weight: none`, and `--font-mono` pointed to system monospace fallbacks instead of Areal's native `"MONO" 1` variable axis.
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/pass57.test.ts`: 3 `node:test` suites verifying Areal variable font configuration (`weight: "100 900"`, `style: "normal"`), `--font-mono` + `"MONO" 1` + `tabular-nums` + `font-synthesis-weight: none`, fluid `clamp()` spacing curves across all 3 density tiers, preserved mobile safe-area clearances, flush `.arena-settings-shell` alignment, `TopBar` edge alignment, density-tokenized `HomeWorkspace` gaps, `.arena-block-grid` standardization, and unified page headings.
+- **Modified**:
+  - `src/app/layout.tsx`, `src/app/globals.css`: Declared explicit `weight: "100 900"` and `style: "normal"` on `areal.woff2`, disabled synthetic bolding (`font-synthesis-weight: none` on `html`), wired `--font-mono`, `code/pre/kbd`, `.font-mono`, and `.arena-mono-axis` to `var(--font-areal)` with `"MONO" 1` and `tabular-nums`, replaced static density margins/top-padding/section-gaps with fluid `clamp()` curves across Compact/Comfortable/Spacious tiers, and removed `max-width: 1440px; margin-inline: auto;` from `.arena-settings-shell` (retaining comfortable reading measure on `.arena-settings-column`).
+  - `src/components/TopBar.tsx`, `src/components/SettingsWorkspace.tsx`, `src/components/HomeWorkspace.tsx`, `src/components/DiscoveryFeedPanel.tsx`, `src/components/ArenaHubWorkspace.tsx`, `src/components/NotificationsWorkspace.tsx`, `src/components/OfflineVaultWorkspace.tsx`: Aligned `TopBar` right padding to `pr-[var(--arena-page-px)]` and guarded the left logo spacer with `min-w-[28px] w-[max(28px,calc(var(--arena-page-px)-16px))]`, removed inconsistent desktop `min-[521px]:pb-*` shell overrides, wired `HomeWorkspace` feed spacers/gaps to `--arena-section-gap` and `--arena-grid-gap-x/y`, standardized `DiscoveryFeedPanel` and `ArenaHubWorkspace` onto `.arena-block-grid`, unified workspace headings to `text-2xl font-medium tracking-tight md:text-3xl`, and replaced custom `22.5deg` rotated slash bars with standard `/` breadcrumbs.
+  - `src/lib/pass37.test.ts`, `src/lib/pass50.test.ts`, `src/lib/pass55.test.ts`: Reconciled superseded static token/spacer/inline-grid assertions to match Pass 57 fluid curves, guarded spacer floor, and shared `.arena-block-grid` without reducing prior coverage.
+
+### Exact Verification Outputs (Pass 57)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **363 pass, 0 fail** across 54 files in `10.79s` (all 360 prior tests + 3 new tests in `src/lib/pass57.test.ts`).
+- **ESLint (`lint_applet` / `eslint .` and targeted `--max-warnings=0`)**: Exit code `0` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: Build succeeded cleanly (`0 errors`).
+- **Unresolved Items**: None.
+
+---
+
+## 43. Pass 58 Update — Airy Detail Views, Guaranteed Media Fit & Eliminating Nested Scroll Windows
+
+### Commit Message
+`fix(lightbox): clip-free media fit, airy margins and unified detail scrolling`
+
+### Root Causes Addressed
+1. **Desktop Flex Top-Clipping (`BlockLightbox`)**: The scrollable gallery stage previously paired `justify-center` with `min-[521px]:overflow-y-auto`, causing tall Text, PDF, Link, and Archive blocks to overflow above the top scroll edge.
+2. **Image Stage Height Miscalculation & Duplicate Spec Readout (`ZoomPanImageStage` & `BlockLightbox`)**: `ZoomPanImageStage` reserved `8.5rem` on desktop and `3.5rem` on mobile while `BlockLightbox` rendered a second `W × H · MP` spec line below it, triggering spurious vertical scrollbars on tall/square images and clipping wrapped mobile readouts.
+3. **Mobile `Link`/`Channel` Clipping & Unbounded `/block/[id]` Desktop Split (`BlockLightbox`)**: `isAutoHeightStageType` omitted `"Link"` and `"Channel"` (trapping them inside `h-[50dvh]` with `px-0`), and `mode="page"` used `min-h-[calc(100dvh-57px)]` instead of locking desktop split framing.
+4. **Competing Nested Scrollboxes (`InlinePdfViewer`, `ArchiveTreeViewer`, `DataDocumentViewer`, `ConnectPopover`, `BlockLightbox`, `AddBlockModal`)**: Fixed inner `max-h-*` containers trapped wheel and touch scrolling inside already-scrollable stages, inspector rails, and modals.
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/pass58.test.ts`: 3 `node:test` suites verifying clip-free desktop stage centering (`min-[521px]:my-auto`, generous `px-12 py-10` matte margins, zero `justify-center` on the scrollable stage), locked desktop `mode="page"` height, mobile auto-height `"Link"`/`"Channel"` stages with `px-3 py-3` matte padding, exact `ZoomPanImageStage` desktop/mobile viewport bounds (`calc(100dvh-13rem)` / `calc(50dvh-4.5rem)`) with deduplicated spec readout, viewport-bound/cover-first PDF/Archive/Data viewers, and `<= 16` native-scroll inline channel pickers.
+- **Modified**:
+  - `src/components/BlockLightbox.tsx`: Removed `justify-center` from the scrollable stage, widened desktop padding to `min-[521px]:px-12 min-[521px]:py-10`, added `min-[521px]:my-auto` (plus `max-[520px]:my-auto` for fixed-stage images) on the inner stage wrapper, locked `mode="page"` desktop height (`min-[521px]:h-[calc(100dvh-57px)] min-[521px]:overflow-hidden`), expanded `isAutoHeightStageType` to include `"Link"` and `"Channel"`, updated mobile stage padding to `max-[520px]:px-3 max-[520px]:py-3`, passed `fileSizeBytes` to `ZoomPanImageStage` while suppressing the duplicate outer spec line when active, and removed the inner scrollbox on the Discovery channel picker for `<= 16` channels (`max-h-72` only when `> 16`).
+  - `src/components/viewers/ZoomPanImageStage.tsx`: Added optional `fileSizeBytes` prop and unified quiet metadata readout (`dimensions · MP · zoom% · mimeType · size`), and updated image/zoom height bounds to `calc(100dvh-13rem)` on desktop and `calc(50dvh-4.5rem)` on mobile.
+  - `src/components/viewers/InlinePdfViewer.tsx`: Added SSR-safe `<= 520px` compact viewport detection so mobile PDFs default to `"cover"` view when a cover image is available, capped mobile document iframe to `h-[52dvh] min-h-[300px]`, and bounded desktop iframe to `min-[521px]:h-[calc(100dvh-14rem)] min-[521px]:min-h-[380px] min-[521px]:max-h-[820px]`.
+  - `src/components/viewers/ArchiveTreeViewer.tsx`, `src/components/viewers/DataDocumentViewer.tsx`: Removed mobile vertical `max-h-*` traps (`max-[520px]:max-h-none max-[520px]:overflow-y-visible`) while keeping `overflow-x-auto` for wide data tables and tying desktop max-height to `min-[521px]:max-h-[calc(100dvh-15rem)]`.
+  - `src/components/ConnectPopover.tsx`, `src/components/AddBlockModal.tsx`: Omitted tight inner scrollboxes for inline lists with `<= 16` channels (using `max-h-72 overflow-y-auto` only when `> 16`, while keeping floating glass `ConnectPopover` bounded at `max-h-60`).
+  - `src/lib/pass39.test.ts`: Reconciled the pure-matte `BlockLightbox` stage class regex after Pass 58 removed `justify-center` from the scrollable stage without reducing prior coverage.
+
+### Exact Verification Outputs (Pass 58)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **366 pass, 0 fail** across 55 files in `9.79s` (all 363 prior tests + 3 new tests in `src/lib/pass58.test.ts`).
+- **ESLint (`lint_applet` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled` (`0 errors`).
+- **Unresolved Items**: None.
+
+---
+
+## 44. Pass 59 Update — Lean Are.na Profile Menu & Chrome De-Cluttering
+
+### Commit Message
+`refactor(nav): streamline profile menu to arena density and remove duplicate chrome`
+
+### Root Causes Addressed
+1. **Overstuffed Profile Popover (`TopBar.tsx`)**: Previously rendered 1 header + 13 items + 4 dividers on desktop (11 items on mobile), duplicating links already housed in Profile (`Following`), Settings (`Sync Settings`, `Are.na Connection`, `Splash Screen`, `Sync Bridge`, `Offline Vault`, `Pruned Files`), and burying `Add block` inside the avatar menu on desktop.
+2. **Duplicate Chrome & Controls Across Workspaces**:
+   - `ProfileWorkspace.tsx` duplicated `Following` in both the `Info` column and `View` rail and embedded a third 4-button theme picker inside `ProfileEditModal`.
+   - `SearchWorkspace.tsx` rendered a second in-page search form + heavy black `Search` button on desktop even though desktop `TopBar` search is live-bound via `useChromeSearchBinding`.
+   - `ChannelHeader.tsx` packed sync mode, last-synced date, and Auto-Prune shield into the resting subtitle even though they live cleanly inside `Edit Channel`.
+   - `HomeWorkspace.tsx` used verbose `"Network (Other Users)"` copy in the inline feed filter row.
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/pass59.test.ts`: 3 `node:test` suites verifying the lean Are.na-density profile menu (with desktop-only Notifications), unified portaled desktop `+` create popover (`Add block` / `New channel`), `/groups` placement in Settings and Following, removal of duplicate theme picker and `Info` Following link in `ProfileWorkspace`, hidden desktop Search form + borderless mobile bottom-hairline search input, calm `ChannelHeader` metadata line with subtle `↗` sync tooltip + foreign mirror read-only notice, and shortened `"Network"` feed filter label.
+- **Modified**:
+  - `src/components/TopBar.tsx`: Trimmed `renderProfileMenuItems` to Name + `@handle` header and 4–5 calm rows (`Profile`, desktop-only `Notifications`, `Settings`, `Cycle Theme`, `Sign out` / mobile guest `Sign in`), removed unused Vault overlay hooks/icons, and upgraded the desktop create control into a unified `+` trigger with a portaled `LiquidGlassSurface` popover (`Add block` / `New channel`) coordinated by `useExclusiveFloatingLayer` and `useClampedPopoverPosition`.
+  - `src/components/settings/ArenaConnectionSection.tsx`, `src/components/FollowingWorkspace.tsx`: Added quiet `/groups` (`Are.na Groups`) links so collaborative groups remain one click away without bloating global profile chrome.
+  - `src/components/ProfileWorkspace.tsx`: Removed the duplicate 4-button theme picker and `useTheme` from `ProfileEditModal` (replacing with a quiet `Appearance & Settings →` link to `/settings#appearance`) and rendered the `Info` column `Following` count as plain tabular text matching `Followers`.
+  - `src/components/SearchWorkspace.tsx`: Hid the duplicate in-page search form on desktop (`min-[521px]:hidden`), removed the heavy black `Search` submit button, and restyled the mobile input as a clean borderless bottom-hairline input.
+  - `src/components/ChannelHeader.tsx`: Calmed the resting metadata line to `Visibility · N blocks · Updated <date>`, retained the foreign mirror read-only attribution, and surfaced Are.na sync / prune-shield details via a subtle `↗` tooltip while keeping full controls inside `Edit Channel`.
+  - `src/components/HomeWorkspace.tsx`: Shortened `"Network (Other Users)"` to `"Network"`.
+  - `src/lib/pass32.test.ts`, `src/lib/pass35.test.ts`, `src/lib/pass36.test.ts`, `src/lib/pass50.test.ts`: Reconciled superseded static assertions for the lean profile menu, unified desktop `+` create menu, and `Appearance & Settings` link without reducing prior coverage.
+
+### Exact Verification Outputs (Pass 59)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **369 pass, 0 fail** across 56 files in `10.11s` (all 366 prior tests + 3 new tests in `src/lib/pass59.test.ts`).
+- **ESLint (`lint_applet` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled` (`0 errors`).
+- **Unresolved Items**: None.
+
+
+
+
+
 
 

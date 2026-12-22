@@ -7,24 +7,17 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { AnimatePresence } from "motion/react";
 import {
-  Archive,
-  ArrowLeftRight,
   ArrowRight,
   Bell,
   FolderPlus,
-  HardDrive,
-  KeyRound,
   LogOut,
   Moon,
-  PanelTop,
   Plus,
   PlusSquare,
-  RefreshCw,
   Search,
   Settings,
   Sun,
   User,
-  Users,
   X,
 } from "lucide-react";
 import { useAppChromeSearch } from "@/components/AppChrome";
@@ -32,7 +25,6 @@ import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
-import { useVaultOverlay } from "@/components/VaultOverlayProvider";
 import { useClampedPopoverPosition } from "@/hooks/use-clamped-popover-position";
 import {
   useExclusiveFloatingLayer,
@@ -489,16 +481,11 @@ function TopBarInner({
 }: TopBarProps) {
   const router = useRouter();
   const pathname = usePathname() ?? "/";
-  const isBridgeActive =
-    pathname === "/bridge" || pathname.startsWith("/bridge/");
-  const isOfflineActive =
-    pathname === "/offline" || pathname.startsWith("/offline/");
-  const isGroupsActive =
-    pathname === "/groups" || pathname.startsWith("/groups/");
   const isNotificationsActive =
     pathname === "/notifications" || pathname.startsWith("/notifications/");
+  const isSettingsActive =
+    pathname === "/settings" || pathname.startsWith("/settings/");
   const { theme, themePreference, isDark, toggleTheme } = useTheme();
-  const { openSplash, counts: vaultCounts } = useVaultOverlay();
   const {
     authenticated,
     user: authUser,
@@ -509,6 +496,7 @@ function TopBarInner({
 
   const [newChannelOpen, setNewChannelOpen] = useState(false);
   const [addBlockOpen, setAddBlockOpen] = useState(false);
+  const [desktopCreateOpen, setDesktopCreateOpen] = useState(false);
   const [mobileCreateOpen, setMobileCreateOpen] = useState(false);
   const [arenaModalOpen, setArenaModalOpen] = useState(false);
   const searchHandleRef = useRef<TopBarSearchHandle | null>(null);
@@ -517,9 +505,11 @@ function TopBarInner({
   // Desktop-only unread count state (60s client TTL cache)
   const [unreadCount, setUnreadCount] = useState(0);
 
-  // Profile dropdown state (desktop header & mobile bottom dock sheet)
+  // Profile & create popover state (desktop header & mobile bottom dock sheet)
   const [profileOpen, setProfileOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const desktopCreateRef = useRef<HTMLDivElement>(null);
+  const desktopCreatePopoverRef = useRef<HTMLDivElement>(null);
   const profileRef = useRef<HTMLDivElement>(null);
   const profilePopoverRef = useRef<HTMLDivElement>(null);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
@@ -527,10 +517,16 @@ function TopBarInner({
   const mobileCreatePopoverRef = useRef<HTMLDivElement>(null);
   const mobileMenuPopoverRef = useRef<HTMLDivElement>(null);
 
+  const closeDesktopCreate = useCallback(() => setDesktopCreateOpen(false), []);
   const closeProfile = useCallback(() => setProfileOpen(false), []);
   const closeMobileCreate = useCallback(() => setMobileCreateOpen(false), []);
   const closeMobileMenu = useCallback(() => setMobileMenuOpen(false), []);
 
+  useExclusiveFloatingLayer(
+    desktopCreateOpen,
+    closeDesktopCreate,
+    "topbar-desktop-create"
+  );
   useExclusiveFloatingLayer(
     profileOpen,
     closeProfile,
@@ -547,12 +543,23 @@ function TopBarInner({
     "topbar-mobile-profile"
   );
 
+  const desktopCreatePos = useClampedPopoverPosition({
+    open: desktopCreateOpen,
+    enabled: isClient,
+    triggerRef: desktopCreateRef,
+    popoverRef: desktopCreatePopoverRef,
+    estimatedSize: { width: 240, height: 112 },
+    align: "end",
+    gap: 8,
+    padding: 12,
+  });
+
   const profileMenuPos = useClampedPopoverPosition({
     open: profileOpen,
     enabled: isClient,
     triggerRef: profileRef,
     popoverRef: profilePopoverRef,
-    estimatedSize: { width: 256, height: 360 },
+    estimatedSize: { width: 224, height: 220 },
     align: "end",
     gap: 8,
     padding: 12,
@@ -575,7 +582,7 @@ function TopBarInner({
     enabled: isClient,
     triggerRef: mobileDockPillRef,
     popoverRef: mobileMenuPopoverRef,
-    estimatedSize: { width: 256, height: 360 },
+    estimatedSize: { width: 224, height: 220 },
     align: "end",
     preferPlacement: "top",
     gap: 12,
@@ -622,6 +629,7 @@ function TopBarInner({
   }, [authenticated, arenaConnection?.connected, unreadCacheUserKey]);
 
   const anyMenuOpen =
+    desktopCreateOpen ||
     profileOpen ||
     mobileMenuOpen ||
     mobileCreateOpen;
@@ -630,6 +638,7 @@ function TopBarInner({
   const [prevPathname, setPrevPathname] = useState(pathname);
   if (prevPathname !== pathname) {
     setPrevPathname(pathname);
+    if (desktopCreateOpen) setDesktopCreateOpen(false);
     if (profileOpen) setProfileOpen(false);
     if (mobileMenuOpen) setMobileMenuOpen(false);
     if (mobileCreateOpen) setMobileCreateOpen(false);
@@ -641,6 +650,13 @@ function TopBarInner({
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (!target) return;
+      if (
+        desktopCreateRef.current &&
+        !desktopCreateRef.current.contains(target) &&
+        !desktopCreatePopoverRef.current?.contains(target)
+      ) {
+        setDesktopCreateOpen(false);
+      }
       if (
         profileRef.current &&
         !profileRef.current.contains(target) &&
@@ -660,6 +676,7 @@ function TopBarInner({
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        setDesktopCreateOpen(false);
         setProfileOpen(false);
         setMobileMenuOpen(false);
         setMobileCreateOpen(false);
@@ -679,12 +696,14 @@ function TopBarInner({
     shortcutsRef.current = {
       focusSearch: () => searchHandleRef.current?.focus() ?? false,
       openAddBlock: () => {
+        setDesktopCreateOpen(false);
         setMobileCreateOpen(false);
         setProfileOpen(false);
         searchHandleRef.current?.close();
         setAddBlockOpen(true);
       },
       openNewChannel: () => {
+        setDesktopCreateOpen(false);
         setMobileMenuOpen(false);
         setMobileCreateOpen(false);
         setProfileOpen(false);
@@ -696,6 +715,7 @@ function TopBarInner({
         setNewChannelOpen(true);
       },
       openArenaConnect: () => {
+        setDesktopCreateOpen(false);
         setMobileMenuOpen(false);
         setMobileCreateOpen(false);
         setProfileOpen(false);
@@ -722,6 +742,7 @@ function TopBarInner({
   };
 
   const handleOpenNewChannel = () => {
+    setDesktopCreateOpen(false);
     setMobileMenuOpen(false);
     setMobileCreateOpen(false);
     setProfileOpen(false);
@@ -733,6 +754,7 @@ function TopBarInner({
   };
 
   const handleOpenAddBlock = () => {
+    setDesktopCreateOpen(false);
     setMobileMenuOpen(false);
     setMobileCreateOpen(false);
     setProfileOpen(false);
@@ -768,15 +790,6 @@ function TopBarInner({
             @{ownerUsername}
             {authUser.role === "admin" ? " · admin" : ""}
           </p>
-          {arenaConnection?.connected && (
-            <p className="arena-mono-axis mt-0.5 truncate text-[10px] text-arena-open-fg">
-              {arenaConnection.arenaUsername &&
-              arenaConnection.arenaUsername.toLowerCase() ===
-                ownerUsername.toLowerCase()
-                ? `Are.na connected (${arenaConnection.scope})`
-                : `Are.na @${arenaConnection.arenaUsername || "connected"} (${arenaConnection.scope})`}
-            </p>
-          )}
         </div>
       ) : (
         <div className="border-b border-arena-border px-3.5 py-2.5">
@@ -800,88 +813,7 @@ function TopBarInner({
         className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
       >
         <User className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
-        <span>Profile Index</span>
-      </Link>
-
-      <Link
-        role="menuitem"
-        href={`/${encodeURIComponent(ownerUsername)}/following`}
-        onClick={onNavigate}
-        className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
-      >
-        <Users className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
-        <span>Following</span>
-      </Link>
-
-      {surface === "desktop" && (
-        <button
-          type="button"
-          role="menuitem"
-          onClick={handleOpenAddBlock}
-          className="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2 text-left text-xs text-arena-fg transition-colors hover:bg-arena-surface"
-        >
-          <PlusSquare
-            className="h-3.5 w-3.5 text-arena-fg-muted"
-            aria-hidden="true"
-          />
-          <span>Add block</span>
-        </button>
-      )}
-
-      <div className="my-1 border-t border-arena-border" />
-
-      <Link
-        role="menuitem"
-        href="/bridge"
-        aria-current={isBridgeActive ? "page" : undefined}
-        onClick={onNavigate}
-        className={cn(
-          "flex items-center gap-2 px-3.5 py-2 text-xs transition-colors hover:bg-arena-surface",
-          isBridgeActive
-            ? "bg-arena-surface/80 font-medium text-arena-fg"
-            : "text-arena-fg"
-        )}
-      >
-        <ArrowLeftRight
-          className="h-3.5 w-3.5 text-arena-fg-muted"
-          aria-hidden="true"
-        />
-        <span>Sync Bridge</span>
-      </Link>
-
-      <Link
-        role="menuitem"
-        href="/offline"
-        aria-current={isOfflineActive ? "page" : undefined}
-        onClick={onNavigate}
-        className={cn(
-          "flex items-center gap-2 px-3.5 py-2 text-xs transition-colors hover:bg-arena-surface",
-          isOfflineActive
-            ? "bg-arena-surface/80 font-medium text-arena-fg"
-            : "text-arena-fg"
-        )}
-      >
-        <HardDrive
-          className="h-3.5 w-3.5 text-arena-fg-muted"
-          aria-hidden="true"
-        />
-        <span>Offline Vault</span>
-      </Link>
-
-      <Link
-        role="menuitem"
-        href="/groups"
-        aria-current={isGroupsActive ? "page" : undefined}
-        onClick={onNavigate}
-        className={cn(
-          "flex items-center gap-2 px-3.5 py-2 text-xs transition-colors hover:bg-arena-surface",
-          isGroupsActive
-            ? "bg-arena-surface/80 font-medium text-arena-fg"
-            : "text-arena-fg"
-        )}
-      >
-        <ArenaIcon name="Team" size={13} />
-        <span>Are.na Groups</span>
+        <span>Profile</span>
       </Link>
 
       {surface === "desktop" && (
@@ -912,62 +844,19 @@ function TopBarInner({
         </Link>
       )}
 
-      <Link
-        role="menuitem"
-        href="/offline?view=pruned"
-        onClick={onNavigate}
-        className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface/70"
-      >
-        <span className="inline-flex items-center gap-2">
-          <Archive
-            className="h-3.5 w-3.5 text-arena-fg-muted"
-            aria-hidden="true"
-          />
-          <span>Pruned Files</span>
-        </span>
-        {vaultCounts.loaded && (
-          <span className="arena-mono-axis text-[11px] font-medium text-arena-open-fg">
-            {vaultCounts.pruned}
-          </span>
-        )}
-      </Link>
-
-      <button
-        type="button"
-        role="menuitem"
-        onClick={() => {
-          onNavigate();
-          openSplash();
-        }}
-        className="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2 text-left text-xs text-arena-fg transition-colors hover:bg-arena-surface/70"
-      >
-        <PanelTop
-          className="h-3.5 w-3.5 text-arena-fg-muted"
-          aria-hidden="true"
-        />
-        <span>Splash Screen</span>
-      </button>
-
-      <Link
-        role="menuitem"
-        href="/settings#autopilot"
-        onClick={onNavigate}
-        className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface/70"
-      >
-        <RefreshCw
-          className="h-3.5 w-3.5 text-arena-fg-muted"
-          aria-hidden="true"
-        />
-        <span>Sync Settings</span>
-      </Link>
-
       <div className="my-1 border-t border-arena-border" />
 
       <Link
         role="menuitem"
         href="/settings"
+        aria-current={isSettingsActive ? "page" : undefined}
         onClick={onNavigate}
-        className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
+        className={cn(
+          "flex items-center gap-2 px-3.5 py-2 text-xs transition-colors hover:bg-arena-surface",
+          isSettingsActive
+            ? "bg-arena-surface/80 font-medium text-arena-fg"
+            : "text-arena-fg"
+        )}
       >
         <Settings
           className="h-3.5 w-3.5 text-arena-fg-muted"
@@ -975,29 +864,6 @@ function TopBarInner({
         />
         <span>Settings</span>
       </Link>
-
-      <button
-        type="button"
-        role="menuitem"
-        onClick={() => {
-          onNavigate();
-          setArenaModalOpen(true);
-        }}
-        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2 text-left text-xs text-arena-fg transition-colors hover:bg-arena-surface"
-      >
-        <span className="inline-flex items-center gap-2">
-          <KeyRound
-            className="h-3.5 w-3.5 text-arena-fg-muted"
-            aria-hidden="true"
-          />
-          <span>Are.na Connection</span>
-        </span>
-        <span className="arena-mono-axis text-[10px] text-arena-fg-muted">
-          {arenaConnection?.connected ? "Connected" : "Connect"}
-        </span>
-      </button>
-
-      <div className="my-1 border-t border-arena-border" />
 
       <button
         type="button"
@@ -1026,44 +892,40 @@ function TopBarInner({
         </span>
       </button>
 
-      <div className="my-1 border-t border-arena-border" />
-
       {authenticated && authUser ? (
-        <button
-          type="button"
-          role="menuitem"
-          onClick={() => {
-            onNavigate();
-            void signOut();
-          }}
-          className="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2 text-left text-xs text-arena-fg-secondary transition-colors hover:bg-arena-surface hover:text-arena-private-fg"
-        >
-          <LogOut
-            className="h-3.5 w-3.5 text-arena-fg-muted"
-            aria-hidden="true"
-          />
-          <span>Sign out</span>
-        </button>
-      ) : (
-        <div className="flex items-center gap-2 px-3.5 py-2">
-          <Link
+        <>
+          <div className="my-1 border-t border-arena-border" />
+          <button
+            type="button"
             role="menuitem"
-            href="/login"
-            onClick={onNavigate}
-            className="flex-1 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-2.5 py-1.5 text-center text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 min-[521px]:hidden"
+            onClick={() => {
+              onNavigate();
+              void signOut();
+            }}
+            className="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2 text-left text-xs text-arena-fg-secondary transition-colors hover:bg-arena-surface hover:text-arena-private-fg"
           >
-            Sign in
-          </Link>
-          <Link
-            role="menuitem"
-            href="/setup"
-            onClick={onNavigate}
-            className="flex-1 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-2.5 py-1.5 text-center text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
-          >
-            Setup
-          </Link>
-        </div>
-      )}
+            <LogOut
+              className="h-3.5 w-3.5 text-arena-fg-muted"
+              aria-hidden="true"
+            />
+            <span>Sign out</span>
+          </button>
+        </>
+      ) : surface === "mobile" ? (
+        <>
+          <div className="my-1 border-t border-arena-border" />
+          <div className="px-3.5 py-2">
+            <Link
+              role="menuitem"
+              href="/login"
+              onClick={onNavigate}
+              className="block rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-2.5 py-1.5 text-center text-xs font-medium text-arena-bg transition-opacity hover:opacity-90"
+            >
+              Sign in
+            </Link>
+          </div>
+        </>
+      ) : null}
     </>
   );
 
@@ -1071,10 +933,10 @@ function TopBarInner({
     <>
       {/* Desktop Fixed 55px Seamless Matte Canvas Header (> 520px) — Pure Matte Tier 0, No Bottom Border */}
       <header className="fixed inset-x-0 top-0 z-[30] hidden h-[55px] bg-arena-bg min-[521px]:block">
-        <div className="flex h-full w-full items-center justify-between gap-4 pr-4 pl-4">
+        <div className="flex h-full w-full items-center justify-between gap-4 pl-4 pr-[var(--arena-page-px)]">
           {/* Left: Are.na Mark anchored near left edge; Search aligned flush to var(--arena-page-px) */}
           <div className="flex min-w-0 flex-1 items-center">
-            <div className="flex w-[calc(var(--arena-page-px)-16px)] shrink-0 items-center">
+            <div className="flex min-w-[28px] w-[max(28px,calc(var(--arena-page-px)-16px))] shrink-0 items-center">
               <Link
                 href="/"
                 aria-label="loc.al Home"
@@ -1092,20 +954,98 @@ function TopBarInner({
             />
           </div>
 
-          {/* Right: Single Are.na-style New channel + button & Circular Avatar Orb */}
+          {/* Right: Unified + Create Menu & Circular Avatar Orb */}
           <div className="flex shrink-0 items-center gap-2.5">
-            <button
-              type="button"
-              onClick={handleOpenNewChannel}
-              aria-label="New channel"
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] bg-arena-surface px-2.5 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:bg-arena-surface-hover"
-            >
-              <span>New channel</span>
-              <Plus
-                className="h-3.5 w-3.5 text-arena-fg-muted"
-                aria-hidden="true"
-              />
-            </button>
+            <div ref={desktopCreateRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setDesktopCreateOpen((prev) => !prev);
+                }}
+                aria-label="Create block or channel"
+                aria-expanded={desktopCreateOpen}
+                aria-haspopup="menu"
+                title="Add block or new channel"
+                className={cn(
+                  "inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] text-arena-fg transition-colors",
+                  desktopCreateOpen
+                    ? "bg-arena-surface-hover"
+                    : "bg-arena-surface hover:bg-arena-surface-hover"
+                )}
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+
+              {isClient &&
+                createPortal(
+                  <AnimatePresence>
+                    {desktopCreateOpen && (
+                      <LiquidGlassSurface
+                        key="topbar-desktop-create-menu"
+                        ref={desktopCreatePopoverRef}
+                        variant="popover"
+                        role="menu"
+                        aria-label="Create block or channel"
+                        variants={glassPopoverVariants}
+                        initial="hidden"
+                        animate="visible"
+                        exit="exit"
+                        style={{
+                          top: desktopCreatePos ? desktopCreatePos.top : -9999,
+                          left: desktopCreatePos
+                            ? desktopCreatePos.left
+                            : -9999,
+                          maxWidth: desktopCreatePos
+                            ? desktopCreatePos.maxWidth
+                            : undefined,
+                          visibility: desktopCreatePos ? "visible" : "hidden",
+                        }}
+                        className="fixed z-[50] w-60 divide-y divide-arena-border/60 overflow-hidden rounded-xl py-1"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={handleOpenAddBlock}
+                          className="flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-arena-surface"
+                        >
+                          <PlusSquare
+                            className="h-3.5 w-3.5 shrink-0 text-arena-fg-muted"
+                            aria-hidden="true"
+                          />
+                          <span className="min-w-0">
+                            <span className="block text-xs font-medium text-arena-fg">
+                              Add block
+                            </span>
+                            <span className="block text-[11px] text-arena-fg-muted">
+                              Note, link, image, or file
+                            </span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={handleOpenNewChannel}
+                          className="flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-arena-surface"
+                        >
+                          <FolderPlus
+                            className="h-3.5 w-3.5 shrink-0 text-arena-fg-muted"
+                            aria-hidden="true"
+                          />
+                          <span className="min-w-0">
+                            <span className="block text-xs font-medium text-arena-fg">
+                              New channel
+                            </span>
+                            <span className="block text-[11px] text-arena-fg-muted">
+                              Create a new collection
+                            </span>
+                          </span>
+                        </button>
+                      </LiquidGlassSurface>
+                    )}
+                  </AnimatePresence>,
+                  document.body
+                )}
+            </div>
 
             {!authenticated && (
               <Link
@@ -1170,7 +1110,7 @@ function TopBarInner({
                             : undefined,
                           visibility: profileMenuPos ? "visible" : "hidden",
                         }}
-                        className="fixed z-[50] w-64 overflow-hidden rounded-xl py-1"
+                        className="fixed z-[50] w-56 overflow-hidden rounded-xl py-1"
                       >
                         {renderProfileMenuItems(
                           () => setProfileOpen(false),

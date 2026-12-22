@@ -132,7 +132,7 @@ export function QuietInfoPopover({
                   {items.map((item) => (
                     <li
                       key={item}
-                      className="arena-mono-axis text-[0.75rem] text-arena-fg-secondary"
+                      className="arena-mono-axis break-all text-[0.75rem] text-arena-fg-secondary"
                     >
                       {item}
                     </li>

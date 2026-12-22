@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import {
@@ -30,7 +30,18 @@ import {
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { createDemoChannel, listDemoChannels } from "@/lib/demo-store";
 import { scheduleDebouncedUserPush } from "@/lib/queue";
-import type { BlockSummary, ChannelSummary } from "@/lib/types";
+import type {
+  BlockSummary,
+  ChannelListSortMode,
+  ChannelSummary,
+} from "@/lib/types";
+
+function parseChannelListSort(raw: string | null): ChannelListSortMode {
+  if (raw === "alpha" || raw === "connections" || raw === "updated") {
+    return raw;
+  }
+  return "updated";
+}
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -57,9 +68,10 @@ export async function GET(request: NextRequest) {
     const q = searchParams.get("q")?.trim() ?? "";
     const visibility = searchParams.get("visibility");
     const includePreviews = searchParams.get("includePreviews") === "true";
+    const sort = parseChannelListSort(searchParams.get("sort"));
 
     if (isDemoModeEnabled()) {
-      const demo = await listDemoChannels({ includePreviews });
+      const demo = await listDemoChannels({ includePreviews, sort });
       const filtered = demo.channels.filter((ch) => {
         if (
           (visibility === "open" ||
@@ -114,6 +126,14 @@ export async function GET(request: NextRequest) {
       conditions.push(eq(channels.visibility, visibility));
     }
 
+    const channelConnCountSql = sql<number>`(SELECT count(*)::int FROM connections c2 WHERE c2.channel_id = ${channels.id})`;
+    const orderByCols =
+      sort === "alpha"
+        ? [asc(sql`lower(${channels.title})`), desc(channels.updatedAt), asc(channels.id)]
+        : sort === "connections"
+          ? [desc(channelConnCountSql), desc(channels.updatedAt), asc(channels.id)]
+          : [desc(channels.updatedAt), desc(channels.createdAt), asc(channels.id)];
+
     const rows = await db
       .select({
         id: channels.id,
@@ -136,7 +156,7 @@ export async function GET(request: NextRequest) {
       .from(channels)
       .innerJoin(users, eq(channels.ownerId, users.id))
       .where(conditions.length > 0 ? and(...conditions) : undefined)
-      .orderBy(desc(channels.updatedAt), desc(channels.createdAt));
+      .orderBy(...orderByCols);
 
     const channelIds = rows.map((r) => r.id);
     const blockCountMap = new Map<string, number>();

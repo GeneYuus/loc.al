@@ -173,7 +173,7 @@ describe("Pass 48: 60/120fps render isolation, streaming sync I/O & split worker
     const channelWs = readRepoFile("src/components/ChannelWorkspace.tsx");
     assert.match(channelWs, /CHANNEL_PAGE_SIZE\s*=\s*48/);
     assert.match(channelWs, /\?page=1&per=/);
-    assert.match(channelWs, /localeCompare/);
+    assert.match(channelWs, /sort=\$\{effectiveSort\}&dir=\$\{effectiveDir\}/);
 
     const blockCard = readRepoFile("src/components/BlockCard.tsx");
     assert.doesNotMatch(blockCard, /\buseRouter\b/);

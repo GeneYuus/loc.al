@@ -12,7 +12,10 @@ import { useChromeChannelContext } from "@/components/AppChrome";
 import { useAuth } from "@/components/AuthProvider";
 import { BlockCard } from "@/components/BlockCard";
 import { ChannelHeader } from "@/components/ChannelHeader";
-import { ChannelTableView } from "@/components/ChannelTableView";
+import {
+  ChannelTableView,
+  type TableSortField,
+} from "@/components/ChannelTableView";
 import {
   InfiniteScrollSentinel,
   useInfiniteScrollBatch,
@@ -43,11 +46,13 @@ import { emitArenaSyncToast } from "@/lib/sync-toast";
 import type {
   ArenaSyncFeedback,
   BlockSummary,
+  ChannelApiSortField,
   ChannelDetail,
   ChannelSortMode,
   ChannelSummary,
   ChannelViewMode,
   ConnectionWithBlock,
+  SortDirection,
 } from "@/lib/types";
 import {
   DEFAULT_UPLOAD_CONCURRENCY,
@@ -121,10 +126,51 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     preferences.defaultChannelView
   );
 
-  const cacheKey = `${channelRouteKey(slug)}?page=1&per=${CHANNEL_PAGE_SIZE}`;
+  // Lifted Table column sort state (drives server-side sorting in table view)
+  const [tableSortField, setTableSortField] = useState<TableSortField>("manual");
+  const [tableSortDir, setTableSortDir] = useState<SortDirection>("asc");
+
+  const activeTableSortField: TableSortField =
+    tableSortField !== "manual"
+      ? tableSortField
+      : sortMode === "newest" || sortMode === "oldest"
+        ? "connectedAt"
+        : "manual";
+  const activeTableSortDir: SortDirection =
+    tableSortField !== "manual"
+      ? tableSortDir
+      : sortMode === "newest"
+        ? "desc"
+        : "asc";
+
+  const { effectiveSort, effectiveDir }: {
+    effectiveSort: ChannelApiSortField;
+    effectiveDir: SortDirection;
+  } = useMemo(() => {
+    if (viewMode === "table" && tableSortField !== "manual") {
+      if (tableSortField === "connectedAt") {
+        return {
+          effectiveSort: tableSortDir === "asc" ? "oldest" : "newest",
+          effectiveDir: tableSortDir,
+        };
+      }
+      return {
+        effectiveSort: tableSortField,
+        effectiveDir: tableSortDir,
+      };
+    }
+    return {
+      effectiveSort: sortMode,
+      effectiveDir: sortMode === "newest" ? "desc" : "asc",
+    };
+  }, [sortMode, tableSortDir, tableSortField, viewMode]);
+
+  const cacheKey = `${channelRouteKey(slug)}?page=1&per=${CHANNEL_PAGE_SIZE}&sort=${effectiveSort}&dir=${effectiveDir}`;
   const initialCached =
     getCachedRoute<ChannelPayload>(cacheKey, { touch: false }) ??
-    getCachedRoute<ChannelPayload>(channelRouteKey(slug), { touch: false });
+    (effectiveSort === "manual"
+      ? getCachedRoute<ChannelPayload>(channelRouteKey(slug), { touch: false })
+      : null);
 
   const [channel, setChannel] = useState<ChannelDetail | null>(
     initialCached?.data.channel ?? null
@@ -148,6 +194,8 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
       initialCached?.data.channel?.connections.length ??
       0
   );
+  const activeCacheKeyRef = useRef<string>(cacheKey);
+  const serverExhaustedRef = useRef<boolean>(false);
   const [loadedSlug, setLoadedSlug] = useState<string | null>(
     initialCached?.data.channel ? slug : null
   );
@@ -215,6 +263,8 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
 
   const handleSortModeChange = useCallback(
     (nextSort: ChannelSortMode) => {
+      setTableSortField("manual");
+      setTableSortDir("asc");
       const nextUrl = buildUrlWithParams(pathname, searchParams, {
         sort: nextSort === "manual" ? null : nextSort,
       });
@@ -223,15 +273,40 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     [pathname, router, searchParams]
   );
 
+  const handleTableSortChange = useCallback(
+    (field: TableSortField, dir: SortDirection) => {
+      setTableSortField(field);
+      setTableSortDir(dir);
+      if (field === "manual" && sortMode !== "manual") {
+        const nextUrl = buildUrlWithParams(pathname, searchParams, {
+          sort: null,
+        });
+        router.push(nextUrl, { scroll: false });
+      }
+    },
+    [pathname, router, searchParams, sortMode]
+  );
+
   const loadChannel = useCallback(() => {
     invalidateRouteCache(channelRouteKey(slug));
     setReloadTick((t) => t + 1);
   }, [slug]);
 
   useEffect(() => {
+    activeCacheKeyRef.current = cacheKey;
+  }, [cacheKey]);
+
+  useEffect(() => {
+    serverExhaustedRef.current = serverExhausted;
+  }, [serverExhausted]);
+
+  useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
-    const key = `${channelRouteKey(slug)}?page=1&per=${CHANNEL_PAGE_SIZE}`;
+    const key = `${channelRouteKey(slug)}?page=1&per=${CHANNEL_PAGE_SIZE}&sort=${effectiveSort}&dir=${effectiveDir}`;
+    activeCacheKeyRef.current = key;
+    loadedPageRef.current = 1;
+    loadingMoreRef.current = false;
 
     const applyPayload = (data: ChannelPayload) => {
       if (cancelled || !data.channel) return;
@@ -240,6 +315,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
           ? data.totalConnections
           : Math.max(data.channel.blockCount, data.channel.connections.length);
       const nextPage = typeof data.page === "number" ? data.page : 1;
+      const nextExhausted = data.channel.connections.length >= nextTotal;
       setDbUnavailable(false);
       setError(null);
       setChannel(data.channel);
@@ -247,7 +323,8 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
       totalConnectionsRef.current = nextTotal;
       setLoadedPage(nextPage);
       loadedPageRef.current = nextPage;
-      setServerExhausted(data.channel.connections.length >= nextTotal);
+      setServerExhausted(nextExhausted);
+      serverExhaustedRef.current = nextExhausted;
       setLoadingMore(false);
       loadingMoreRef.current = false;
       setLoadedSlug(slug);
@@ -281,6 +358,15 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
       };
     }
 
+    queueMicrotask(() => {
+      if (!cancelled) {
+        setLoadedPage(1);
+        setServerExhausted(false);
+        serverExhaustedRef.current = false;
+        setLoadingMore(false);
+      }
+    });
+
     fetchRouteSWR<ChannelPayload>(key, fetcher, {
       force: reloadTick > 0,
       signal: controller.signal,
@@ -307,7 +393,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
       cancelled = true;
       controller.abort();
     };
-  }, [slug, reloadTick]);
+  }, [slug, effectiveSort, effectiveDir, reloadTick]);
 
   useEffect(() => {
     const unsubCreated = subscribeBlockCreatedEvent((detail) => {
@@ -315,6 +401,33 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
       if (!detail.channelIds.includes(channel.id)) return;
       if (detail.connection && detail.connection.channelId === channel.id) {
         const nextConn = detail.connection;
+        if (effectiveSort !== "manual" && effectiveSort !== "newest") {
+          if (effectiveSort === "oldest") {
+            setChannel((prev) => {
+              if (!prev || prev.id !== channel.id) return prev;
+              if (
+                prev.connections.some(
+                  (c) => c.connectionId === nextConn.connectionId
+                )
+              ) {
+                return prev;
+              }
+              const nextTotal = totalConnectionsRef.current + 1;
+              totalConnectionsRef.current = nextTotal;
+              setTotalConnections(nextTotal);
+              return {
+                ...prev,
+                blockCount: prev.blockCount + 1,
+                connections: serverExhaustedRef.current
+                  ? [...prev.connections, nextConn]
+                  : prev.connections,
+              };
+            });
+            return;
+          }
+          loadChannel();
+          return;
+        }
         setChannel((prev) => {
           if (!prev || prev.id !== channel.id) return prev;
           if (
@@ -324,6 +437,9 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
           ) {
             return prev;
           }
+          const nextTotal = totalConnectionsRef.current + 1;
+          totalConnectionsRef.current = nextTotal;
+          setTotalConnections(nextTotal);
           return {
             ...prev,
             blockCount: prev.blockCount + 1,
@@ -360,19 +476,13 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
       unsubCreated();
       unsubVault();
     };
-  }, [channel?.id, loadChannel, router, slug]);
+  }, [channel?.id, effectiveSort, loadChannel, router, slug]);
 
-  const connections = useMemo(() => {
-    const raw = channel?.connections ?? [];
-    if (sortMode === "manual") return raw;
-    const copy = [...raw];
-    copy.sort((a, b) =>
-      sortMode === "newest"
-        ? b.connectedAt.localeCompare(a.connectedAt)
-        : a.connectedAt.localeCompare(b.connectedAt)
-    );
-    return copy;
-  }, [channel?.connections, sortMode]);
+  // Trust server-side global ordering directly (no client-side re-sorting over partial pages)
+  const connections = useMemo(
+    () => channel?.connections ?? [],
+    [channel?.connections]
+  );
 
   useEffect(() => {
     if (channel?.connections?.length) {
@@ -383,7 +493,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
   const connectionsBatch = useInfiniteScrollBatch(
     connections.length,
     Math.max(DEFAULT_GRID_PAGE_SIZE, CHANNEL_PAGE_SIZE),
-    `${slug}|${sortMode}|${viewMode}|${reloadTick}`,
+    `${slug}|${effectiveSort}|${effectiveDir}|${viewMode}|${reloadTick}`,
     viewMode !== "present" && !loading
   );
 
@@ -404,15 +514,20 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     if (!currentChannel) return;
     if (currentChannel.connections.length >= totalConnectionsRef.current) {
       setServerExhausted(true);
+      serverExhaustedRef.current = true;
       return;
     }
 
+    const requestCacheKey = cacheKey;
     loadingMoreRef.current = true;
     setLoadingMore(true);
     const nextPage = loadedPageRef.current + 1;
     try {
-      const nextUrl = `${channelRouteKey(slug)}?page=${nextPage}&per=${CHANNEL_PAGE_SIZE}`;
+      const nextUrl = `${channelRouteKey(slug)}?page=${nextPage}&per=${CHANNEL_PAGE_SIZE}&sort=${effectiveSort}&dir=${effectiveDir}`;
       const data = await fetchJsonRoute<ChannelPayload>(nextUrl);
+      if (activeCacheKeyRef.current !== requestCacheKey) {
+        return;
+      }
       const incoming = data.channel?.connections ?? [];
       const nextTotal =
         typeof data.totalConnections === "number"
@@ -426,15 +541,23 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
 
       if (incoming.length === 0) {
         setServerExhausted(true);
+        serverExhaustedRef.current = true;
         return;
       }
 
       setChannel((prev) => {
-        if (!prev || prev.slug !== currentChannel.slug) return prev;
+        if (
+          !prev ||
+          prev.slug !== currentChannel.slug ||
+          activeCacheKeyRef.current !== requestCacheKey
+        ) {
+          return prev;
+        }
         const existingIds = new Set(prev.connections.map((c) => c.connectionId));
         const appended = incoming.filter((c) => !existingIds.has(c.connectionId));
         if (appended.length === 0) {
           setServerExhausted(true);
+          serverExhaustedRef.current = true;
           return prev;
         }
         const mergedConnections = [...prev.connections, ...appended];
@@ -442,7 +565,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
           ...prev,
           connections: mergedConnections,
         };
-        setCachedRoute(cacheKey, {
+        setCachedRoute(requestCacheKey, {
           channel: nextChannel,
           totalConnections: nextTotal,
           page: nextPage,
@@ -453,16 +576,19 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
           mergedConnections.length >= nextTotal
         ) {
           setServerExhausted(true);
+          serverExhaustedRef.current = true;
         }
         return nextChannel;
       });
     } catch {
       // Allow subsequent intersection to retry
     } finally {
-      loadingMoreRef.current = false;
-      setLoadingMore(false);
+      if (activeCacheKeyRef.current === requestCacheKey) {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      }
     }
-  }, [cacheKey, slug]);
+  }, [cacheKey, effectiveDir, effectiveSort, slug]);
 
   const handleLoadMoreConnections = useCallback(() => {
     if (connectionsBatch.hasMore) {
@@ -531,7 +657,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
       if (!prev) return prev;
       const next = { ...prev, ...updated };
       setCachedRoute(
-        `${channelRouteKey(updated.slug)}?page=1&per=${CHANNEL_PAGE_SIZE}`,
+        `${channelRouteKey(updated.slug)}?page=1&per=${CHANNEL_PAGE_SIZE}&sort=${effectiveSort}&dir=${effectiveDir}`,
         {
           channel: next,
           totalConnections: totalConnectionsRef.current,
@@ -559,6 +685,40 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
           blockId: conn.blockId,
         });
       }
+      if (effectiveSort === "oldest") {
+        setChannel((prev) => {
+          if (!prev) return prev;
+          if (
+            prev.connections.some(
+              (existing) => existing.connectionId === conn.connectionId
+            )
+          ) {
+            return prev;
+          }
+          const nextTotal = totalConnectionsRef.current + 1;
+          totalConnectionsRef.current = nextTotal;
+          setTotalConnections(nextTotal);
+          const next = {
+            ...prev,
+            blockCount: prev.blockCount + 1,
+            connections: serverExhaustedRef.current
+              ? [...prev.connections, conn]
+              : prev.connections,
+          };
+          setCachedRoute(cacheKey, {
+            channel: next,
+            totalConnections: nextTotal,
+            page: loadedPageRef.current,
+            per: CHANNEL_PAGE_SIZE,
+          });
+          return next;
+        });
+        return;
+      }
+      if (effectiveSort !== "manual" && effectiveSort !== "newest") {
+        loadChannel();
+        return;
+      }
       setChannel((prev) => {
         if (!prev) return prev;
         if (
@@ -585,7 +745,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
         return next;
       });
     },
-    [cacheKey, slug]
+    [cacheKey, effectiveSort, loadChannel, slug]
   );
 
   const handleDisconnect = useCallback(
@@ -709,7 +869,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
         return;
       }
       if (
-        sortMode !== "manual" ||
+        effectiveSort !== "manual" ||
         !currentChannel ||
         !currentDraggedId ||
         currentDraggedId === targetConnectionId
@@ -778,24 +938,31 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
         loadChannel();
       }
     },
-    [authenticated, cacheKey, isOwnChannel, loadChannel, promptSignIn, sortMode]
+    [
+      authenticated,
+      cacheKey,
+      effectiveSort,
+      isOwnChannel,
+      loadChannel,
+      promptSignIn,
+    ]
   );
 
   const handleCardDragStart = useCallback(
     (e: React.DragEvent, connectionId: string) => {
-      if (!isOwnChannel || sortMode !== "manual") return;
+      if (!isOwnChannel || effectiveSort !== "manual") return;
       e.dataTransfer.effectAllowed = "move";
       draggedConnectionIdRef.current = connectionId;
       setDraggedConnectionId(connectionId);
     },
-    [isOwnChannel, sortMode]
+    [effectiveSort, isOwnChannel]
   );
 
   const handleCardDragOver = useCallback(
     (e: React.DragEvent, connectionId: string) => {
       if (
         isOwnChannel &&
-        sortMode === "manual" &&
+        effectiveSort === "manual" &&
         draggedConnectionIdRef.current
       ) {
         e.preventDefault();
@@ -805,7 +972,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
         }
       }
     },
-    [isOwnChannel, sortMode]
+    [effectiveSort, isOwnChannel]
   );
 
   const handleCardDragLeave = useCallback((connectionId: string) => {
@@ -819,7 +986,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     (e: React.DragEvent, connectionId: string) => {
       if (
         isOwnChannel &&
-        sortMode === "manual" &&
+        effectiveSort === "manual" &&
         draggedConnectionIdRef.current
       ) {
         e.preventDefault();
@@ -827,7 +994,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
         void handleReorderDrop(connectionId);
       }
     },
-    [handleReorderDrop, isOwnChannel, sortMode]
+    [effectiveSort, handleReorderDrop, isOwnChannel]
   );
 
   // Guarantee the full-screen drop veil never gets stuck on drop/dragend/blur
@@ -1234,7 +1401,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
                       connectedAt={conn.connectedAt}
                       priority={idx < 4}
                       isPinned={conn.isPinned}
-                      draggable={isOwnChannel && sortMode === "manual"}
+                      draggable={isOwnChannel && effectiveSort === "manual"}
                       isDragTarget={dragOverConnectionId === conn.connectionId}
                       onOpen={handleOpenBlock}
                       onNavigateChannel={handleNavigateChannel}
@@ -1258,7 +1425,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
                     className="mt-6"
                     onIntersect={handleLoadMoreConnections}
                     disabled={loadingMore}
-                    triggerKey={`${connectionsBatch.visibleCount}|${connections.length}|${loadedPage}`}
+                    triggerKey={`${connectionsBatch.visibleCount}|${connections.length}|${loadedPage}|${effectiveSort}|${effectiveDir}`}
                   />
                 )}
               </section>
@@ -1270,6 +1437,9 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
                 <ChannelTableView
                   connections={visibleConnections}
                   readOnly={!isOwnChannel}
+                  sortField={activeTableSortField}
+                  sortDir={activeTableSortDir}
+                  onSortChange={handleTableSortChange}
                   onOpenBlock={handleOpenBlock}
                   onTogglePin={(conn) => void handleTogglePin(conn)}
                   onDisconnect={(connectionId) =>
@@ -1281,7 +1451,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
                   <InfiniteScrollSentinel
                     onIntersect={handleLoadMoreConnections}
                     disabled={loadingMore}
-                    triggerKey={`${connectionsBatch.visibleCount}|${connections.length}|${loadedPage}`}
+                    triggerKey={`${connectionsBatch.visibleCount}|${connections.length}|${loadedPage}|${effectiveSort}|${effectiveDir}`}
                   />
                 )}
               </div>

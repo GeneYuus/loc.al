@@ -14,6 +14,7 @@ export interface ZoomPanImageStageProps {
   alt: string;
   title?: string | null;
   mimeType?: string | null;
+  fileSizeBytes?: number | null;
   knownWidth?: number | null;
   knownHeight?: number | null;
   megapixels?: number | null;
@@ -57,6 +58,14 @@ function getTouchMidpoint(t1: Touch, t2: Touch): { x: number; y: number } {
   };
 }
 
+function formatFileSize(bytes: number | null | undefined): string | null {
+  if (!bytes || bytes <= 0) return null;
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  return `${(kb / 1024).toFixed(1)} MB`;
+}
+
 export function ZoomPanImageStage({
   src,
   fallbackSrc,
@@ -66,6 +75,7 @@ export function ZoomPanImageStage({
   alt,
   title,
   mimeType,
+  fileSizeBytes,
   knownWidth,
   knownHeight,
   megapixels,
@@ -648,9 +658,13 @@ export function ZoomPanImageStage({
     computedMp && computedMp >= 0.1 ? `${computedMp} MP` : null,
   ].filter((part): part is string => Boolean(part));
 
+  const normalizedMime = mimeType?.split(";")[0]?.trim() || null;
+  const formattedSize = formatFileSize(fileSizeBytes);
   const suffixParts = [
     isAnimated ? "Animated" : null,
     chipLabel && chipLabel !== "JPG" && chipLabel !== "PNG" ? chipLabel : null,
+    normalizedMime,
+    formattedSize,
   ].filter((part): part is string => Boolean(part));
 
   return (
@@ -672,10 +686,10 @@ export function ZoomPanImageStage({
           "relative flex w-full items-center justify-center overflow-hidden select-none",
           isZoomed
             ? cn(
-                "touch-none h-[calc(50dvh-3.5rem)] min-[521px]:h-[calc(100dvh-8.5rem)]",
+                "touch-none h-[calc(50dvh-4.5rem)] min-[521px]:h-[calc(100dvh-13rem)]",
                 dragging ? "cursor-grabbing" : "cursor-grab"
               )
-            : "touch-pan-y max-[520px]:max-h-[calc(50dvh-3.5rem)] min-[521px]:max-h-[calc(100dvh-8.5rem)] cursor-zoom-in"
+            : "touch-pan-y max-[520px]:max-h-[calc(50dvh-4.5rem)] min-[521px]:max-h-[calc(100dvh-13rem)] cursor-zoom-in"
         )}
       >
         {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -710,7 +724,7 @@ export function ZoomPanImageStage({
               : undefined
           }
           className={cn(
-            "max-[520px]:max-h-[calc(50dvh-3.5rem)] w-auto max-w-full object-contain min-[521px]:max-h-[calc(100dvh-8.5rem)]",
+            "max-[520px]:max-h-[calc(50dvh-4.5rem)] w-auto max-w-full object-contain min-[521px]:max-h-[calc(100dvh-13rem)]",
             isZoomed && "will-change-transform"
           )}
         />

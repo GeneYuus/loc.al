@@ -3,7 +3,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Check } from "lucide-react";
 import { useAppChrome } from "@/components/AppChrome";
 import { ArenaFilterRail } from "@/components/ArenaFilterRail";
 import { useAuth } from "@/components/AuthProvider";
@@ -169,7 +168,8 @@ function buildInitialSegment(
   sortMode: ExploreSortMode,
   seed: number
 ): ExploreGridEntry[] {
-  const combined: ExploreGridEntry[] = [];
+  const channelEntries: ExploreGridEntry[] = [];
+  const blockEntries: ExploreGridEntry[] = [];
   const seen = new Set<string>();
 
   if (viewFilter === "all" || viewFilter === "channels") {
@@ -178,7 +178,7 @@ function buildInitialSegment(
       if (seen.has(key)) continue;
       seen.add(key);
       const ts = new Date(channel.updatedAt || channel.createdAt).getTime();
-      combined.push({
+      channelEntries.push({
         kind: "channel",
         key,
         timestampMs: Number.isNaN(ts) ? 0 : ts,
@@ -187,13 +187,14 @@ function buildInitialSegment(
     }
   }
 
+  // Preserve exact server-returned block ordering (never re-sort or re-shuffle items client-side)
   if (viewFilter === "all" || viewFilter === "blocks") {
     for (const item of items) {
       const key = `bl:${item.id}`;
       if (seen.has(key)) continue;
       seen.add(key);
       const ts = new Date(item.publishedAt).getTime();
-      combined.push({
+      blockEntries.push({
         kind: "block",
         key,
         timestampMs: Number.isNaN(ts) ? 0 : ts,
@@ -202,11 +203,57 @@ function buildInitialSegment(
     }
   }
 
-  if (sortMode === "random") {
-    return deterministicShuffle(combined, seed);
+  if (viewFilter === "blocks") {
+    return blockEntries;
   }
 
-  return combined.sort((a, b) => b.timestampMs - a.timestampMs);
+  const orderedChannels =
+    sortMode === "random"
+      ? deterministicShuffle(channelEntries, seed)
+      : [...channelEntries].sort((a, b) => b.timestampMs - a.timestampMs);
+
+  if (viewFilter === "channels" || blockEntries.length === 0) {
+    return orderedChannels;
+  }
+
+  if (orderedChannels.length === 0) {
+    return blockEntries;
+  }
+
+  if (sortMode === "recent") {
+    // Two-pointer merge preserves exact server block order and channel recency order
+    const merged: ExploreGridEntry[] = [];
+    let ci = 0;
+    let bi = 0;
+    while (ci < orderedChannels.length && bi < blockEntries.length) {
+      if (orderedChannels[ci].timestampMs >= blockEntries[bi].timestampMs) {
+        merged.push(orderedChannels[ci++]);
+      } else {
+        merged.push(blockEntries[bi++]);
+      }
+    }
+    while (ci < orderedChannels.length) merged.push(orderedChannels[ci++]);
+    while (bi < blockEntries.length) merged.push(blockEntries[bi++]);
+    return merged;
+  }
+
+  // In ranked/random mode, interleave channels evenly without altering server-ranked block order
+  const interleaved: ExploreGridEntry[] = [];
+  const stride = Math.max(
+    2,
+    Math.floor(blockEntries.length / Math.max(1, orderedChannels.length))
+  );
+  let ci = 0;
+  for (let bi = 0; bi < blockEntries.length; bi++) {
+    interleaved.push(blockEntries[bi]);
+    if ((bi + 1) % stride === 0 && ci < orderedChannels.length) {
+      interleaved.push(orderedChannels[ci++]);
+    }
+  }
+  while (ci < orderedChannels.length) {
+    interleaved.push(orderedChannels[ci++]);
+  }
+  return interleaved;
 }
 
 const VIEW_OPTIONS: ReadonlyArray<{ id: ExploreViewFilter; label: string }> = [
@@ -597,12 +644,14 @@ export function DiscoveryFeedPanel({
 
       // Append newly cached Are.na items as a bottom segment without jumping to the top
       if (data.cachedCount > 0) {
+        const activeAsOf = sessionAsOfRef.current || Date.now();
         const freshParams = new URLSearchParams({
           seed: String(seed),
           cursor: "0",
           limit: "48",
           scope: discoveryScope,
-          sort: "recent",
+          sort: apiSort,
+          asOf: String(activeAsOf),
         });
         const freshRes = await fetch(
           `/api/feed/discovery?${freshParams.toString()}`,
@@ -637,6 +686,7 @@ export function DiscoveryFeedPanel({
       setArenaLoading(false);
     }
   }, [
+    apiSort,
     arenaLoading,
     arenaNextCursor,
     authenticated,
@@ -922,7 +972,7 @@ export function DiscoveryFeedPanel({
 
       {/* Mixed Are.na Museum Square Grid */}
       {isGridLoading ? (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,var(--arena-grid-min-col)),1fr))] gap-x-[var(--arena-grid-gap-x)] gap-y-[var(--arena-grid-gap-y)]">
+        <div className="arena-block-grid">
           {Array.from({ length: 8 }).map((_, idx) => (
             <div key={idx} className="aspect-square bg-arena-surface" />
           ))}
@@ -970,7 +1020,7 @@ export function DiscoveryFeedPanel({
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,var(--arena-grid-min-col)),1fr))] gap-x-[var(--arena-grid-gap-x)] gap-y-[var(--arena-grid-gap-y)] [overflow-anchor:none]">
+          <div className="arena-block-grid [overflow-anchor:none]">
             {visibleExploreEntries.map((entry, entryIdx) => {
               if (entry.kind === "channel") {
                 const { channel } = entry;
@@ -991,7 +1041,7 @@ export function DiscoveryFeedPanel({
                         channelRouteKey(channel.slug)
                       )}
                       className={cn(
-                        "flex aspect-square w-full flex-col items-center justify-center rounded-[2px] border bg-arena-bg p-5 text-center transition-colors hover:bg-arena-surface/35",
+                        "flex aspect-square w-full flex-col items-center justify-center rounded-[var(--arena-radius-1)] border bg-arena-bg p-5 text-center transition-colors hover:bg-arena-surface/35",
                         VISIBILITY_BORDER[channel.visibility]
                       )}
                     >
@@ -1078,7 +1128,7 @@ export function DiscoveryFeedPanel({
                       "relative aspect-square w-full transition-colors",
                       previewSrc
                         ? "flex items-center justify-center bg-transparent"
-                        : "overflow-hidden rounded-[2px] border border-arena-border bg-arena-bg group-hover:border-arena-border-strong"
+                        : "overflow-hidden rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg group-hover:border-arena-border-strong"
                     )}
                   >
                     <button
@@ -1133,16 +1183,6 @@ export function DiscoveryFeedPanel({
                       />
                     )}
 
-                    {promoted?.channelTitle && !isPromoteOpen && (
-                      <div className="pointer-events-none absolute right-2 bottom-2 z-20 opacity-0 transition-opacity group-hover:opacity-100">
-                        <span className="inline-flex items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg/95 px-2 py-0.5 text-[10px] text-arena-open-fg">
-                          <Check className="h-2.5 w-2.5" aria-hidden="true" />
-                          <span className="max-w-[100px] truncate">
-                            {promoted.channelTitle}
-                          </span>
-                        </span>
-                      </div>
-                    )}
                   </div>
 
                   {/* Quiet single-line centered caption matching real Are.na */}
@@ -1154,6 +1194,11 @@ export function DiscoveryFeedPanel({
                     >
                       {displayCaption}
                     </button>
+                    {promoted?.channelTitle && (
+                      <p className="mt-0.5 truncate text-[11px] text-arena-open-fg">
+                        Connected to {promoted.channelTitle}
+                      </p>
+                    )}
                   </div>
                 </article>
               );

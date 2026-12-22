@@ -116,9 +116,9 @@ export function SyncToastProvider({ embedded = false }: SyncToastProviderProps =
       aria-atomic="false"
       className={
         embedded
-          ? "flex flex-col gap-1.5 min-[521px]:items-end max-[520px]:items-center"
+          ? "flex flex-col gap-2 min-[521px]:items-end max-[520px]:items-center"
           : cn(
-              "pointer-events-none fixed z-[77] flex flex-col gap-1.5 min-[521px]:bottom-5 min-[521px]:right-5 min-[521px]:items-end max-[520px]:inset-x-4 max-[520px]:items-center",
+              "pointer-events-none fixed z-[77] flex flex-col gap-2 min-[521px]:bottom-5 min-[521px]:right-5 min-[521px]:items-end max-[520px]:inset-x-4 max-[520px]:items-center",
               hasFullscreenOverlay
                 ? "max-[520px]:top-[calc(env(safe-area-inset-top)+60px)]"
                 : "max-[520px]:top-[calc(env(safe-area-inset-top)+12px)]"
@@ -168,7 +168,7 @@ export function SyncToastProvider({ embedded = false }: SyncToastProviderProps =
               {feedback.status === "error" && (
                 <span
                   aria-hidden="true"
-                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--arena-danger)]"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-arena-private-fg"
                 />
               )}
               <span className="truncate">{label}</span>

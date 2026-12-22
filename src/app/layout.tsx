@@ -10,6 +10,8 @@ import "./globals.css";
 const areal = localFont({
   src: "../../node_modules/@aredotna/tokens/fonts/areal.woff2",
   variable: "--font-areal",
+  weight: "100 900",
+  style: "normal",
   display: "swap",
   fallback: ["Arial", "Helvetica", "sans-serif"],
 });

@@ -1400,10 +1400,9 @@ export function HomeWorkspace() {
                 loc.al
               </Link>
 
-              <span
-                aria-hidden="true"
-                className="inline-block h-[0.92em] w-[1.5px] shrink-0 rotate-[22.5deg] bg-arena-fg-subtle"
-              />
+              <span aria-hidden="true" className="text-arena-fg-subtle">
+                /
+              </span>
 
               <button
                 type="button"
@@ -1468,7 +1467,7 @@ export function HomeWorkspace() {
                   {(
                     [
                       { id: "all", label: "All" },
-                      { id: "arena", label: "Network (Other Users)" },
+                      { id: "arena", label: "Network" },
                       { id: "local", label: "My Activity" },
                     ] as const
                   ).map((source, idx) => (
@@ -1693,11 +1692,11 @@ export function HomeWorkspace() {
                           <>
                             <div
                               aria-hidden="true"
-                              className="h-[35px] max-[520px]:h-[20px]"
+                              className="h-[var(--arena-section-gap)]"
                             />
 
                             {/* Centered 315px Flex-Wrap Square Card Grid */}
-                            <div className="flex flex-wrap justify-center gap-x-[15px] gap-y-[45px] max-[520px]:gap-y-[25px]">
+                            <div className="flex flex-wrap justify-center gap-x-[var(--arena-grid-gap-x)] gap-y-[var(--arena-grid-gap-y)]">
                               {group.blocks.map((block, blockIdx) => (
                                 <FeedLocalBlockCard
                                   key={`${group.id}-${block.id}`}
@@ -1824,11 +1823,11 @@ export function HomeWorkspace() {
                         <>
                           <div
                             aria-hidden="true"
-                            className="h-[35px] max-[520px]:h-[20px]"
+                            className="h-[var(--arena-section-gap)]"
                           />
 
                           {/* Centered 315px Flex-Wrap Square Card Grid */}
-                          <div className="flex flex-wrap justify-center gap-x-[15px] gap-y-[45px] max-[520px]:gap-y-[25px]">
+                          <div className="flex flex-wrap justify-center gap-x-[var(--arena-grid-gap-x)] gap-y-[var(--arena-grid-gap-y)]">
                             {group.blocks.map((block, blockIndex) => {
                               const connectKey = `${group.id}:${block.arenaBlockId}`;
                               return (

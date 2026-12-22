@@ -269,6 +269,13 @@ export function ArenaConnectionSection({
                   <span>{triggerBusy ? "Syncing…" : "Sync Now"}</span>
                 </button>
               )}
+              <Link
+                href="/groups"
+                className="arena-settings-btn border border-arena-border bg-arena-bg text-arena-fg-secondary hover:border-arena-border-strong hover:text-arena-fg"
+              >
+                <ArenaIcon name="Team" size={13} />
+                <span>Are.na Groups</span>
+              </Link>
               <button
                 type="button"
                 aria-expanded={manageTokenOpen}

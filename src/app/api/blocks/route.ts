@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { blocks, channels, comments, connections, users } from "@/db/schema";
@@ -43,11 +43,25 @@ import { BLOCK_SUMMARY_COLUMNS } from "@/lib/serializers";
 import { MAX_UPLOAD_BYTES, storeMediaBuffer } from "@/lib/storage";
 import { writeThroughCreateBlockToArena } from "@/lib/sync-engine";
 import type {
+  BlockListSortMode,
   BlockSummary,
   BlockType,
   ConnectionWithBlock,
   LinkedChannelSummary,
 } from "@/lib/types";
+
+function parseBlockListSort(raw: string | null): BlockListSortMode {
+  if (
+    raw === "newest" ||
+    raw === "oldest" ||
+    raw === "updated" ||
+    raw === "alpha" ||
+    raw === "connections"
+  ) {
+    return raw;
+  }
+  return "newest";
+}
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -103,6 +117,7 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const q = searchParams.get("q")?.trim() ?? "";
     const typeFilter = searchParams.get("type");
+    const sort = parseBlockListSort(searchParams.get("sort"));
     const limit = Math.min(
       Math.max(Number(searchParams.get("limit") ?? 48) || 48, 1),
       100
@@ -119,22 +134,17 @@ export async function GET(request: NextRequest) {
         typeFilter === "Channel"
           ? typeFilter
           : undefined;
-      const demo = await listDemoBlocks({ limit: 100, offset: 0, type: validType });
-      const filtered = q
-        ? demo.blocks.filter((b) => {
-            const needle = q.toLowerCase();
-            return (
-              (b.title?.toLowerCase().includes(needle) ?? false) ||
-              (b.descriptionMd?.toLowerCase().includes(needle) ?? false) ||
-              (b.contentMd?.toLowerCase().includes(needle) ?? false) ||
-              (b.sourceUrl?.toLowerCase().includes(needle) ?? false)
-            );
-          })
-        : demo.blocks;
+      const demo = await listDemoBlocks({
+        limit,
+        offset,
+        type: validType,
+        q: q || undefined,
+        sort,
+      });
       return applyCorsHeaders(
         NextResponse.json({
-          blocks: filtered.slice(offset, offset + limit),
-          total: q ? filtered.length : demo.total,
+          blocks: demo.blocks,
+          total: demo.total,
         }),
         auth.corsHeaders
       );
@@ -178,6 +188,23 @@ export async function GET(request: NextRequest) {
     }
 
     const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+    const blockConnCountSql = sql<number>`(SELECT count(*)::int FROM connections c2 WHERE c2.block_id = ${blocks.id})`;
+    const orderByCols =
+      sort === "oldest"
+        ? [asc(blocks.createdAt), asc(blocks.id)]
+        : sort === "updated"
+          ? [desc(blocks.updatedAt), desc(blocks.createdAt), asc(blocks.id)]
+          : sort === "alpha"
+            ? [
+                asc(
+                  sql`lower(coalesce(${blocks.title}, ${blocks.sourceUrl}, ''))`
+                ),
+                desc(blocks.createdAt),
+                asc(blocks.id),
+              ]
+            : sort === "connections"
+              ? [desc(blockConnCountSql), desc(blocks.createdAt), asc(blocks.id)]
+              : [desc(blocks.createdAt), asc(blocks.id)];
 
     const [rows, countRows] = await Promise.all([
       db
@@ -189,7 +216,7 @@ export async function GET(request: NextRequest) {
         .from(blocks)
         .innerJoin(users, eq(blocks.authorId, users.id))
         .where(whereClause)
-        .orderBy(desc(blocks.createdAt))
+        .orderBy(...orderByCols)
         .limit(limit)
         .offset(offset),
       db

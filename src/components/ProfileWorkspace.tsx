@@ -15,7 +15,6 @@ import {
 } from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { formatRelativeTime } from "@/components/settings/settings-types";
-import { useTheme } from "@/hooks/use-theme";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import { subscribeBlockCreatedEvent } from "@/lib/create-flow";
 import { toMediaUrl } from "@/lib/media-url";
@@ -36,12 +35,7 @@ import {
   safeReadJson,
 } from "@/lib/route-cache";
 import { computeIsViewingOwnProfile } from "@/lib/profile-access";
-import {
-  ARENA_THEME_METADATA,
-  COLORS,
-  type ArenaThemeMode,
-  type ChannelVisibility,
-} from "@/lib/tokens";
+import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   BlockOrigin,
   BlockSummary,
@@ -75,19 +69,11 @@ const VISIBILITY_BORDER: Record<ChannelVisibility, string> = {
   private: "border-arena-private-border",
 };
 
-const QUICK_THEME_MODES: readonly ArenaThemeMode[] = [
-  "light",
-  "dawn",
-  "dusk",
-  "dark",
-];
-
 export { computeIsViewingOwnProfile };
 
 interface ProfileEditModalProps {
   username: string;
   initialDisplayName: string;
-  authenticated: boolean;
   onClose: () => void;
   onSaved: (fullName: string) => void;
 }
@@ -95,11 +81,9 @@ interface ProfileEditModalProps {
 function ProfileEditModal({
   username,
   initialDisplayName,
-  authenticated,
   onClose,
   onSaved,
 }: ProfileEditModalProps) {
-  const { themePreference, setTheme } = useTheme();
   const [displayNameDraft, setDisplayNameDraft] = useState(initialDisplayName);
   const [savingProfile, setSavingProfile] = useState(false);
   const [editProfileError, setEditProfileError] = useState<string | null>(null);
@@ -136,20 +120,6 @@ function ProfileEditModal({
     }
   }, [displayNameDraft, onClose, onSaved]);
 
-  const handleSelectQuickTheme = useCallback(
-    (mode: ArenaThemeMode) => {
-      setTheme(mode);
-      if (authenticated) {
-        void fetch("/api/preferences", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ theme: mode }),
-        }).catch(() => undefined);
-      }
-    },
-    [authenticated, setTheme]
-  );
-
   return (
     <EditToggleModal
       open
@@ -166,73 +136,36 @@ function ProfileEditModal({
           id: "display-name",
           label: "Display Name",
           content: (
-            <div className="space-y-1.5">
-              <label
-                htmlFor="profile-edit-display-name"
-                className="block text-xs font-medium text-arena-fg-secondary"
-              >
-                Name shown on channels &amp; blocks
-              </label>
-              <input
-                ref={displayNameInputRef}
-                id="profile-edit-display-name"
-                type="text"
-                value={displayNameDraft}
-                onChange={(e) => setDisplayNameDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    void handleSaveProfile();
-                  }
-                }}
-                className="w-full min-h-[38px] max-[520px]:min-h-[44px] rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2 text-sm text-arena-fg focus:border-arena-focus focus:outline-none"
-              />
-            </div>
-          ),
-        },
-        {
-          id: "appearance",
-          label: "Appearance",
-          description: "Quickly switch between loc.al archival themes.",
-          content: (
             <div className="space-y-3">
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {QUICK_THEME_MODES.map((mode) => {
-                  const active = themePreference === mode;
-                  const meta = ARENA_THEME_METADATA.find(
-                    (item) => item.id === mode
-                  );
-                  const swatchBg = String(COLORS[mode].background);
-                  return (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => handleSelectQuickTheme(mode)}
-                      aria-pressed={active}
-                      className={cn(
-                        "flex min-h-[40px] max-[520px]:min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-[var(--arena-radius-1)] border px-2.5 py-2 text-xs font-medium transition-colors",
-                        active
-                          ? "border-arena-fg bg-arena-fg text-arena-bg"
-                          : "border-arena-border bg-arena-bg text-arena-fg-muted hover:border-arena-border-strong hover:text-arena-fg"
-                      )}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="h-2.5 w-2.5 shrink-0 rounded-full border border-current/30"
-                        style={{ backgroundColor: swatchBg }}
-                      />
-                      <span>{meta?.label ?? mode}</span>
-                    </button>
-                  );
-                })}
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="profile-edit-display-name"
+                  className="block text-xs font-medium text-arena-fg-secondary"
+                >
+                  Name shown on channels &amp; blocks
+                </label>
+                <input
+                  ref={displayNameInputRef}
+                  id="profile-edit-display-name"
+                  type="text"
+                  value={displayNameDraft}
+                  onChange={(e) => setDisplayNameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void handleSaveProfile();
+                    }
+                  }}
+                  className="w-full min-h-[38px] max-[520px]:min-h-[44px] rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2 text-sm text-arena-fg focus:border-arena-focus focus:outline-none"
+                />
               </div>
               <div className="flex justify-end">
                 <Link
-                  href="/settings#general"
+                  href="/settings#appearance"
                   onClick={onClose}
                   className="text-xs font-medium text-arena-fg-muted transition-colors hover:text-arena-fg hover:underline"
                 >
-                  All Settings →
+                  Appearance &amp; Settings →
                 </Link>
               </div>
             </div>
@@ -308,6 +241,8 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
       sort,
       visibility,
       origin,
+      blocksPage: "1",
+      blocksPer: String(DEFAULT_GRID_PAGE_SIZE),
     });
     return params.toString();
   }, [sort, visibility, origin]);
@@ -333,6 +268,15 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
   const [mirroringChannelId, setMirroringChannelId] = useState<string | null>(null);
   const [mirrorActionNotice, setMirrorActionNotice] = useState<string | null>(null);
   const [mirrorActionError, setMirrorActionError] = useState<string | null>(null);
+  const [loadingMoreBlocks, setLoadingMoreBlocks] = useState(false);
+  const [loadingMoreCollected, setLoadingMoreCollected] = useState(false);
+  const [blocksServerExhausted, setBlocksServerExhausted] = useState(false);
+  const [collectedServerExhausted, setCollectedServerExhausted] = useState(false);
+  const activeRequestKeyRef = useRef<string>(`${routeKey}|0`);
+  const loadedBlocksPageRef = useRef<number>(1);
+  const loadedCollectedPageRef = useRef<number>(1);
+  const loadingMoreBlocksRef = useRef<boolean>(false);
+  const loadingMoreCollectedRef = useRef<boolean>(false);
 
   const reload = useCallback(() => {
     invalidateRouteCache(`/api/users/${encodeURIComponent(normalizedHandle || username)}`);
@@ -459,14 +403,32 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
     let cancelled = false;
     const controller = new AbortController();
     const currentKey = `${routeKey}|${reloadTick}`;
+    activeRequestKeyRef.current = currentKey;
+    loadedBlocksPageRef.current = 1;
+    loadedCollectedPageRef.current = 1;
+    loadingMoreBlocksRef.current = false;
+    loadingMoreCollectedRef.current = false;
 
     const applyProfile = (profile: ProfileResponse) => {
       if (cancelled || !profile?.user) return;
+      const per = profile.blocksPer ?? DEFAULT_GRID_PAGE_SIZE;
+      const collectedList = profile.collectedBlocks ?? [];
+      const totalCollected =
+        profile.counts.collectedBlocks ?? collectedList.length;
       setDbUnavailable(false);
       setError(null);
       setCanInspectOnBridge(false);
       setData(profile);
       setLoadedKey(currentKey);
+      setLoadingMoreBlocks(false);
+      setLoadingMoreCollected(false);
+      setBlocksServerExhausted(
+        profile.blocks.length >= profile.counts.blocks ||
+          profile.blocks.length < per
+      );
+      setCollectedServerExhausted(
+        collectedList.length >= totalCollected || collectedList.length < per
+      );
     };
 
     const fetcher = async (): Promise<ProfileResponse> => {
@@ -611,6 +573,171 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
     () => collectedBlocks.slice(0, collectedBatch.visibleCount),
     [collectedBatch.visibleCount, collectedBlocks]
   );
+
+  const handleLoadMoreBlocks = () => {
+    if (blocksBatch.hasMore) {
+      blocksBatch.loadMore();
+      return;
+    }
+    if (
+      loadingMoreBlocksRef.current ||
+      blocksServerExhausted ||
+      !data ||
+      data.source === "arena_remote"
+    ) {
+      return;
+    }
+    const total = data.counts.blocks;
+    if (data.blocks.length >= total) {
+      setBlocksServerExhausted(true);
+      return;
+    }
+    loadingMoreBlocksRef.current = true;
+    setLoadingMoreBlocks(true);
+    const capturedKey = activeRequestKeyRef.current;
+    const nextPage = loadedBlocksPageRef.current + 1;
+    const params = new URLSearchParams({
+      sort,
+      visibility,
+      origin,
+      blocksPage: String(nextPage),
+      blocksPer: String(DEFAULT_GRID_PAGE_SIZE),
+    });
+    const nextUrl = profileRouteKey(
+      normalizedHandle || username,
+      params.toString()
+    );
+    void fetchJsonRoute<ProfileResponse>(nextUrl)
+      .then((nextPayload) => {
+        if (activeRequestKeyRef.current !== capturedKey) return;
+        const incoming = nextPayload?.blocks ?? [];
+        const per = nextPayload?.blocksPer ?? DEFAULT_GRID_PAGE_SIZE;
+        loadedBlocksPageRef.current = nextPage;
+        const existingIds = new Set(data.blocks.map((b) => b.id));
+        const uniqueAdded = incoming.filter((b) => !existingIds.has(b.id)).length;
+        const nextTotal = nextPayload?.counts?.blocks ?? total;
+        if (
+          incoming.length < per ||
+          uniqueAdded === 0 ||
+          data.blocks.length + uniqueAdded >= nextTotal
+        ) {
+          setBlocksServerExhausted(true);
+        }
+        if (uniqueAdded > 0) {
+          setData((prev) => {
+            if (!prev) return prev;
+            const seen = new Set(prev.blocks.map((b) => b.id));
+            const appended = incoming.filter((b) => !seen.has(b.id));
+            return {
+              ...prev,
+              blocks: appended.length > 0 ? [...prev.blocks, ...appended] : prev.blocks,
+              counts: {
+                ...prev.counts,
+                blocks: nextTotal,
+              },
+            };
+          });
+          blocksBatch.loadMore();
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (activeRequestKeyRef.current === capturedKey) {
+          loadingMoreBlocksRef.current = false;
+          setLoadingMoreBlocks(false);
+        }
+      });
+  };
+
+  const handleLoadMoreCollected = () => {
+    if (collectedBatch.hasMore) {
+      collectedBatch.loadMore();
+      return;
+    }
+    if (
+      loadingMoreCollectedRef.current ||
+      collectedServerExhausted ||
+      !data ||
+      data.source === "arena_remote"
+    ) {
+      return;
+    }
+    if (collectedBlocks.length >= collectedCount) {
+      setCollectedServerExhausted(true);
+      return;
+    }
+    loadingMoreCollectedRef.current = true;
+    setLoadingMoreCollected(true);
+    const capturedKey = activeRequestKeyRef.current;
+    const nextPage = loadedCollectedPageRef.current + 1;
+    const params = new URLSearchParams({
+      sort,
+      visibility,
+      origin,
+      blocksPage: String(nextPage),
+      blocksPer: String(DEFAULT_GRID_PAGE_SIZE),
+    });
+    const nextUrl = profileRouteKey(
+      normalizedHandle || username,
+      params.toString()
+    );
+    void fetchJsonRoute<ProfileResponse>(nextUrl)
+      .then((nextPayload) => {
+        if (activeRequestKeyRef.current !== capturedKey) return;
+        const incoming = nextPayload?.collectedBlocks ?? [];
+        const per = nextPayload?.blocksPer ?? DEFAULT_GRID_PAGE_SIZE;
+        loadedCollectedPageRef.current = nextPage;
+        const existingIds = new Set(collectedBlocks.map((b) => b.id));
+        const uniqueAdded = incoming.filter((b) => !existingIds.has(b.id)).length;
+        const nextTotal =
+          nextPayload?.counts?.collectedBlocks ?? collectedCount;
+        if (
+          incoming.length < per ||
+          uniqueAdded === 0 ||
+          collectedBlocks.length + uniqueAdded >= nextTotal
+        ) {
+          setCollectedServerExhausted(true);
+        }
+        if (uniqueAdded > 0) {
+          setData((prev) => {
+            if (!prev) return prev;
+            const prevCollected = prev.collectedBlocks ?? [];
+            const seen = new Set(prevCollected.map((b) => b.id));
+            const appended = incoming.filter((b) => !seen.has(b.id));
+            return {
+              ...prev,
+              collectedBlocks:
+                appended.length > 0
+                  ? [...prevCollected, ...appended]
+                  : prevCollected,
+              counts: {
+                ...prev.counts,
+                collectedBlocks: nextTotal,
+              },
+            };
+          });
+          collectedBatch.loadMore();
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (activeRequestKeyRef.current === capturedKey) {
+          loadingMoreCollectedRef.current = false;
+          setLoadingMoreCollected(false);
+        }
+      });
+  };
+
+  const hasMoreBlocks =
+    blocksBatch.hasMore ||
+    (!blocksServerExhausted &&
+      Boolean(data) &&
+      (data?.blocks.length ?? 0) < (data?.counts.blocks ?? 0));
+  const hasMoreCollected =
+    collectedBatch.hasMore ||
+    (!collectedServerExhausted &&
+      Boolean(data) &&
+      collectedBlocks.length < collectedCount);
 
   const isRemoteArenaProfile = data?.source === "arena_remote";
   const isViewingOwnProfile = computeIsViewingOwnProfile(
@@ -784,20 +911,9 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                       <div className="flex items-baseline justify-between gap-3 leading-6">
                         <dt className="text-arena-fg-muted">Following</dt>
                         <dd className="arena-mono-axis text-arena-fg">
-                          {showFollowingTab ? (
-                            <Link
-                              href={`/${encodeURIComponent(data.user.username)}/following`}
-                              className="transition-colors hover:underline"
-                            >
-                              {typeof data.user.followingCount === "number"
-                                ? data.user.followingCount
-                                : "View"}
-                            </Link>
-                          ) : typeof data.user.followingCount === "number" ? (
-                            data.user.followingCount
-                          ) : (
-                            "—"
-                          )}
+                          {typeof data.user.followingCount === "number"
+                            ? data.user.followingCount
+                            : "—"}
                         </dd>
                       </div>
                       <div className="flex items-baseline justify-between gap-3 leading-6">
@@ -1135,11 +1251,11 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                         />
                       ))}
                     </div>
-                    {blocksBatch.hasMore && (
+                    {hasMoreBlocks && !loadingMoreBlocks && (
                       <InfiniteScrollSentinel
                         className="mt-6"
-                        onIntersect={blocksBatch.loadMore}
-                        triggerKey={blocksBatch.visibleCount}
+                        onIntersect={handleLoadMoreBlocks}
+                        triggerKey={`${blocksBatch.visibleCount}:${data.blocks.length}`}
                       />
                     )}
                   </>
@@ -1174,11 +1290,11 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                         />
                       ))}
                     </div>
-                    {collectedBatch.hasMore && (
+                    {hasMoreCollected && !loadingMoreCollected && (
                       <InfiniteScrollSentinel
                         className="mt-6"
-                        onIntersect={collectedBatch.loadMore}
-                        triggerKey={collectedBatch.visibleCount}
+                        onIntersect={handleLoadMoreCollected}
+                        triggerKey={`${collectedBatch.visibleCount}:${collectedBlocks.length}`}
                       />
                     )}
                   </>
@@ -1193,7 +1309,6 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
         <ProfileEditModal
           username={data.user.username}
           initialDisplayName={data.user.fullName || data.user.username || ""}
-          authenticated={authenticated}
           onClose={() => setEditProfileOpen(false)}
           onSaved={handleProfileSaved}
         />

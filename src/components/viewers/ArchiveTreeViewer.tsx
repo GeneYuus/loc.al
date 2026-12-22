@@ -228,7 +228,7 @@ export function ArchiveTreeViewer({
       </div>
 
       {/* File Tree List */}
-      <div className="max-h-[58dvh] overflow-y-auto divide-y divide-arena-border/60">
+      <div className="divide-y divide-arena-border/60 max-[520px]:max-h-none max-[520px]:overflow-y-visible min-[521px]:max-h-[calc(100dvh-15rem)] min-[521px]:overflow-y-auto">
         {filteredEntries.length === 0 ? (
           <p className="px-4 py-8 text-center text-xs text-arena-fg-muted">
             No matching archive entries.

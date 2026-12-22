@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useState, useSyncExternalStore } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -29,6 +29,22 @@ function formatBytes(bytes: number | null | undefined): string {
   return `${(kb / 1024).toFixed(1)} MB`;
 }
 
+function subscribeCompactViewport(callback: () => void): () => void {
+  if (typeof window === "undefined") {
+    return () => undefined;
+  }
+  const mql = window.matchMedia("(max-width: 520px)");
+  mql.addEventListener("change", callback);
+  return () => mql.removeEventListener("change", callback);
+}
+
+function getCompactViewportSnapshot(): boolean {
+  if (typeof window === "undefined") {
+    return false;
+  }
+  return window.innerWidth <= 520;
+}
+
 export function InlinePdfViewer({
   url,
   title,
@@ -40,17 +56,25 @@ export function InlinePdfViewer({
 }: InlinePdfViewerProps) {
   const [page, setPage] = useState(1);
   const [draftPage, setDraftPage] = useState("1");
-  const [viewMode, setViewMode] = useState<"inline" | "cover">("inline");
+  const [userViewMode, setUserViewMode] = useState<"inline" | "cover" | null>(
+    null
+  );
   const [iframeFailed, setIframeFailed] = useState(false);
   const [failedCovers, setFailedCovers] = useState<string[]>([]);
   const [prevUrl, setPrevUrl] = useState(url);
+
+  const isCompactViewport = useSyncExternalStore(
+    subscribeCompactViewport,
+    getCompactViewportSnapshot,
+    () => false
+  );
 
   if (prevUrl !== url) {
     setPrevUrl(url);
     setPage(1);
     setDraftPage("1");
     setIframeFailed(false);
-    setViewMode("inline");
+    setUserViewMode(null);
   }
 
   const coverCandidates = useMemo(() => {
@@ -79,6 +103,9 @@ export function InlinePdfViewer({
     setDraftPage(String(safe));
   };
 
+  const viewMode: "inline" | "cover" =
+    userViewMode ?? (isCompactViewport && activeCover ? "cover" : "inline");
+
   const iframeSrc = `${url}#page=${page}`;
   const showingCover =
     Boolean(activeCover) && (viewMode === "cover" || iframeFailed);
@@ -106,7 +133,7 @@ export function InlinePdfViewer({
                 type="button"
                 onClick={() => {
                   setIframeFailed(false);
-                  setViewMode("inline");
+                  setUserViewMode("inline");
                 }}
                 aria-pressed={!showingCover}
                 className={cn(
@@ -121,7 +148,7 @@ export function InlinePdfViewer({
               </button>
               <button
                 type="button"
-                onClick={() => setViewMode("cover")}
+                onClick={() => setUserViewMode("cover")}
                 aria-pressed={showingCover}
                 className={cn(
                   "inline-flex cursor-pointer items-center gap-1 border-l border-arena-border px-2 py-0.5 text-[11px] transition-colors",
@@ -267,7 +294,7 @@ export function InlinePdfViewer({
           onError={() => {
             if (activeCover) setIframeFailed(true);
           }}
-          className="h-[68dvh] min-h-[420px] w-full border-0 bg-arena-bg"
+          className="h-[52dvh] min-h-[300px] w-full border-0 bg-arena-bg min-[521px]:h-[calc(100dvh-14rem)] min-[521px]:min-h-[380px] min-[521px]:max-h-[820px]"
         />
       )}
     </div>

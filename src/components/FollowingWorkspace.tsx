@@ -7,12 +7,11 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
-  Download,
   ExternalLink,
   RefreshCw,
 } from "lucide-react";
 import { ArenaFilterRail } from "@/components/ArenaFilterRail";
-import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
+import { ArenaIcon } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import {
   InfiniteScrollSentinel,
@@ -37,16 +36,16 @@ type FollowingFilter = "all" | "User" | "Channel" | "Group";
 
 const PAGE_SIZE = 24;
 
-const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
-  open: "Open",
-  closed: "Closed",
-  private: "Private",
-};
-
 const VISIBILITY_TEXT: Record<ChannelVisibility, string> = {
   open: "text-arena-open-fg",
   closed: "text-arena-closed-fg",
   private: "text-arena-private-fg",
+};
+
+const VISIBILITY_META: Record<ChannelVisibility, string> = {
+  open: "text-arena-open-fg/80",
+  closed: "text-arena-fg-muted",
+  private: "text-arena-private-fg/80",
 };
 
 const VISIBILITY_BORDER: Record<ChannelVisibility, string> = {
@@ -430,7 +429,7 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
 
         <header className="pb-4">
           <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
-            <div className="min-w-0 space-y-1.5">
+            <div className="min-w-0 space-y-1">
               <p className="arena-mono-axis text-xs text-arena-fg-muted">
                 @{targetArenaUsername || username}
                 {syncedAt ? ` · Synced ${formatRelativeTime(syncedAt)}` : ""}
@@ -438,33 +437,21 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
               <h1 className="text-2xl font-medium tracking-tight text-arena-fg md:text-3xl">
                 {relation === "followers" ? "Followers" : "Following"}
               </h1>
-              <p className="arena-wrap-anywhere text-xs text-arena-fg-muted">
-                {relation === "followers" ? (
-                  <>
-                    Are.na users following{" "}
-                    <span className="arena-mono-axis text-arena-fg">
-                      @{targetArenaUsername || username}
-                    </span>
-                    .
-                  </>
-                ) : (
-                  <>
-                    Are.na users, channels, and groups followed by{" "}
-                    <span className="arena-mono-axis text-arena-fg">
-                      @{targetArenaUsername || username}
-                    </span>
-                    . Mirror channels on demand.
-                  </>
-                )}
-              </p>
             </div>
 
-            <div className="flex shrink-0 items-center gap-2.5">
+            <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+              <Link
+                href="/groups"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:bg-arena-surface hover:text-arena-fg"
+              >
+                <ArenaIcon name="Team" size={13} />
+                <span>Are.na Groups</span>
+              </Link>
               <button
                 type="button"
                 disabled={loading || syncingGraph}
                 onClick={() => void handleSyncOrRefresh()}
-                className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
+                className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
               >
                 <RefreshCw
                   className={cn(
@@ -539,7 +526,7 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
         </header>
 
         {banner && (
-          <div className="mt-5 flex items-center justify-between gap-3 rounded-[3px] border border-arena-open-border bg-arena-open-bg px-4 py-2.5 text-xs text-arena-open-fg">
+          <div className="mt-5 flex items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border border-arena-open-border bg-arena-open-bg px-4 py-2.5 text-xs text-arena-open-fg">
             <span className="arena-wrap-anywhere">{banner}</span>
             <Link
               href="/bridge"
@@ -551,13 +538,13 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
         )}
 
         {error && (
-          <div className="mt-5 rounded-[3px] border border-arena-private-border bg-arena-private-bg px-4 py-3 text-xs text-arena-private-fg">
+          <div className="mt-5 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-4 py-3 text-xs text-arena-private-fg">
             {error}
           </div>
         )}
 
         {notice && !error && (
-          <div className="mt-5 rounded-[3px] border border-arena-border bg-arena-surface px-4 py-3 text-xs text-arena-fg-muted">
+          <div className="mt-5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-4 py-3 text-xs text-arena-fg-muted">
             {notice}
           </div>
         )}
@@ -569,7 +556,7 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
               : "Loading following..."}
           </p>
         ) : totalShown === 0 ? (
-          <div className="my-12 rounded-[3px] border border-arena-border bg-arena-bg px-6 py-12 text-center">
+          <div className="my-12 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-6 py-12 text-center">
             <p className="text-sm font-medium text-arena-fg">
               Nothing found for this filter
             </p>
@@ -579,96 +566,91 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
             </p>
           </div>
         ) : (
-          <div className="space-y-10 pt-8">
-            {/* Followed Channels */}
+          <div className="space-y-12 pt-8">
+            {/* Followed Channels — quiet 1:1 archival tiles */}
             {visibleChannels.length > 0 && (
               <section aria-label="Followed channels" className="space-y-4">
-                <h2 className="text-xs font-medium uppercase tracking-wider text-arena-fg-subtle">
-                  Channels ({channels.length})
-                </h2>
-                <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+                <div className="flex items-baseline justify-between border-b border-arena-border pb-2">
+                  <h2 className="text-sm font-medium text-arena-fg">
+                    Channels
+                  </h2>
+                  <span className="arena-mono-axis text-xs text-arena-fg-muted">
+                    {channels.length}
+                  </span>
+                </div>
+                <div className="arena-block-grid">
                   {visibleChannels.map((ch) => (
                     <article
                       key={ch.arenaChannelId}
-                      className={cn(
-                        "flex min-w-0 flex-col justify-between rounded-[3px] border bg-arena-bg p-5",
-                        VISIBILITY_BORDER[ch.visibility]
-                      )}
+                      className="group flex min-w-0 flex-col"
                     >
-                      <div className="min-w-0 space-y-2">
-                        <div className="flex items-center justify-between gap-2 text-xs text-arena-fg-muted">
-                          <span
-                            className={cn(
-                              "inline-flex items-center gap-1.5 capitalize",
-                              VISIBILITY_TEXT[ch.visibility]
-                            )}
-                          >
-                            <ArenaIcon
-                              name={VISIBILITY_ICON[ch.visibility]}
-                              size={12}
-                            />
-                            <span>{ch.visibility}</span>
-                          </span>
-                          <div className="flex shrink-0 items-center gap-2">
-                            {ch.localImport?.imported && (
-                              <Link
-                                href={`/${encodeURIComponent(ch.localImport.localOwnerUsername)}/${encodeURIComponent(ch.localImport.localChannelSlug)}`}
-                                className="inline-flex items-center gap-1 text-[11px] text-arena-fg hover:underline"
-                                title="Already imported to loc.al"
-                              >
-                                <Check className="h-3 w-3" aria-hidden="true" />
-                                <span>Imported</span>
-                              </Link>
-                            )}
-                            <span className="arena-mono-axis">
-                              {ch.blockCount}{" "}
-                              {ch.blockCount === 1 ? "block" : "blocks"}
-                            </span>
-                          </div>
-                        </div>
-
+                      <Link
+                        href={`/bridge?q=${encodeURIComponent(ch.arenaUrl)}`}
+                        className={cn(
+                          "flex aspect-square w-full flex-col items-center justify-center rounded-[var(--arena-radius-1)] border bg-arena-bg p-5 text-center transition-colors hover:bg-arena-surface/35",
+                          VISIBILITY_BORDER[ch.visibility]
+                        )}
+                      >
                         <h3
                           className={cn(
-                            "arena-wrap-anywhere text-base font-medium leading-snug",
+                            "arena-wrap-anywhere line-clamp-3 text-[19px] font-normal leading-snug tracking-tight min-[521px]:text-[21px]",
                             VISIBILITY_TEXT[ch.visibility]
                           )}
                         >
                           {ch.title}
                         </h3>
-
-                        <p className="arena-mono-axis truncate text-[11px] text-arena-fg-muted">
-                          @{ch.ownerSlug}/{ch.slug}
+                        <p
+                          className={cn(
+                            "mt-2 max-w-full truncate text-xs font-semibold",
+                            VISIBILITY_TEXT[ch.visibility]
+                          )}
+                        >
+                          by {ch.ownerName || ch.ownerSlug}
                         </p>
+                        <p
+                          className={cn(
+                            "arena-mono-axis mt-0.5 text-xs",
+                            VISIBILITY_META[ch.visibility]
+                          )}
+                        >
+                          {ch.blockCount}{" "}
+                          {ch.blockCount === 1 ? "block" : "blocks"}
+                        </p>
+                      </Link>
 
-                        {ch.descriptionMd && (
-                          <p className="arena-wrap-anywhere line-clamp-2 whitespace-pre-wrap text-xs text-arena-fg-muted">
-                            {ch.descriptionMd}
-                          </p>
-                        )}
-                      </div>
-
-                      <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-arena-border pt-3">
+                      <div className="mt-2.5 flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 px-1 text-xs text-arena-fg-muted">
                         <button
                           type="button"
                           disabled={mirroringSlug === ch.slug}
                           onClick={() => void handleMirrorChannel(ch)}
-                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-2.5 py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:opacity-50"
+                          className="cursor-pointer font-medium text-arena-fg-secondary transition-colors hover:text-arena-fg hover:underline disabled:opacity-50"
                         >
-                          <Download className="h-3 w-3" aria-hidden="true" />
-                          <span>
-                            {mirroringSlug === ch.slug
-                              ? "Queuing..."
-                              : ch.localImport?.imported
-                                ? "Re-sync"
-                                : "Mirror Locally"}
-                          </span>
+                          {mirroringSlug === ch.slug
+                            ? "Queuing…"
+                            : ch.localImport?.imported
+                              ? "Re-sync"
+                              : "Mirror"}
                         </button>
-                        <Link
-                          href={`/bridge?q=${encodeURIComponent(ch.arenaUrl)}`}
-                          className="inline-flex items-center gap-1 rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
-                        >
-                          <span>Inspect</span>
-                        </Link>
+                        <span aria-hidden="true" className="text-arena-fg-subtle">
+                          ·
+                        </span>
+                        {ch.localImport?.imported ? (
+                          <Link
+                            href={`/${encodeURIComponent(ch.localImport.localOwnerUsername)}/${encodeURIComponent(ch.localImport.localChannelSlug)}`}
+                            className="inline-flex items-center gap-1 text-arena-fg hover:underline"
+                            title="Open imported local channel"
+                          >
+                            <Check className="h-3 w-3" aria-hidden="true" />
+                            <span>Imported</span>
+                          </Link>
+                        ) : (
+                          <Link
+                            href={`/bridge?q=${encodeURIComponent(ch.arenaUrl)}`}
+                            className="transition-colors hover:text-arena-fg hover:underline"
+                          >
+                            Inspect
+                          </Link>
+                        )}
                       </div>
                     </article>
                   ))}
@@ -676,131 +658,139 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
               </section>
             )}
 
-            {/* Followed Users */}
+            {/* Followed Users — clean horizontal hairline rows */}
             {visibleUsers.length > 0 && (
-              <section aria-label="Followed users" className="space-y-4">
-                <h2 className="text-xs font-medium uppercase tracking-wider text-arena-fg-subtle">
-                  Users ({users.length})
-                </h2>
-                <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+              <section aria-label="Followed users" className="space-y-2">
+                <div className="flex items-baseline justify-between border-b border-arena-border pb-2">
+                  <h2 className="text-sm font-medium text-arena-fg">Users</h2>
+                  <span className="arena-mono-axis text-xs text-arena-fg-muted">
+                    {users.length}
+                  </span>
+                </div>
+                <div className="divide-y divide-arena-border border-b border-arena-border">
                   {visibleUsers.map((u) => (
-                    <article
+                    <div
                       key={u.arenaUserId}
-                      className="flex min-w-0 flex-col justify-between rounded-[3px] border border-arena-border bg-arena-bg p-5"
+                      className="flex flex-wrap items-center justify-between gap-4 py-3.5"
                     >
-                      <div className="min-w-0 space-y-3">
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="flex min-w-0 items-center gap-3">
-                            <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-arena-border bg-arena-surface text-xs font-medium text-arena-fg-muted">
-                              {u.avatarUrl ? (
-                                // eslint-disable-next-line @next/next/no-img-element
-                                <img
-                                  src={u.avatarUrl}
-                                  alt={u.name}
-                                  referrerPolicy="no-referrer"
-                                  className="h-full w-full object-cover"
-                                />
-                              ) : (
-                                u.initials
-                              )}
-                            </div>
-                            <div className="min-w-0">
-                              <Link
-                                href={`/bridge?q=${encodeURIComponent(`@${u.slug}`)}`}
-                                className="block truncate text-sm font-medium text-arena-fg hover:underline"
-                              >
-                                {u.name}
-                              </Link>
-                              <p className="arena-mono-axis truncate text-[11px] text-arena-fg-muted">
-                                @{u.slug}
-                              </p>
-                            </div>
-                          </div>
-
-                          <a
-                            href={u.arenaUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            aria-label={`Open ${u.name} on Are.na`}
-                            className="shrink-0 p-1 text-arena-fg-muted hover:text-arena-fg"
-                          >
-                            <ExternalLink
-                              className="h-3.5 w-3.5"
-                              aria-hidden="true"
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface text-xs font-medium text-arena-fg-muted">
+                          {u.avatarUrl ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={u.avatarUrl}
+                              alt={u.name}
+                              referrerPolicy="no-referrer"
+                              className="h-full w-full object-cover"
                             />
-                          </a>
+                          ) : (
+                            u.initials
+                          )}
                         </div>
-
-                        {u.bioPlain && (
-                          <p className="arena-wrap-anywhere line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-arena-fg-secondary">
-                            {u.bioPlain}
-                          </p>
-                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-baseline gap-x-2">
+                            <Link
+                              href={`/bridge?q=${encodeURIComponent(`@${u.slug}`)}`}
+                              className="truncate text-sm font-medium text-arena-fg hover:underline"
+                            >
+                              {u.name}
+                            </Link>
+                            <span className="arena-mono-axis truncate text-[11px] text-arena-fg-muted">
+                              @{u.slug}
+                            </span>
+                          </div>
+                          {u.bioPlain && (
+                            <p className="mt-0.5 line-clamp-1 text-xs text-arena-fg-secondary">
+                              {u.bioPlain}
+                            </p>
+                          )}
+                        </div>
                       </div>
 
-                      <div className="mt-4 flex items-center justify-between gap-2 border-t border-arena-border pt-3 text-xs text-arena-fg-muted">
+                      <div className="flex shrink-0 items-center gap-3 text-xs text-arena-fg-muted">
                         <span className="arena-mono-axis">
                           {u.channelCount} ch · {u.followerCount} followers
                         </span>
+                        <span aria-hidden="true" className="text-arena-fg-subtle">
+                          ·
+                        </span>
                         <Link
                           href={`/bridge?q=${encodeURIComponent(`@${u.slug}`)}`}
-                          className="inline-flex shrink-0 items-center gap-1 font-medium text-arena-fg hover:underline"
+                          className="inline-flex items-center gap-1 font-medium text-arena-fg hover:underline"
                         >
                           <span>Inspect</span>
                           <ArrowRight className="h-3 w-3" aria-hidden="true" />
                         </Link>
+                        <a
+                          href={u.arenaUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          aria-label={`Open ${u.name} on Are.na`}
+                          className="p-1 text-arena-fg-muted transition-colors hover:text-arena-fg"
+                        >
+                          <ExternalLink
+                            className="h-3.5 w-3.5"
+                            aria-hidden="true"
+                          />
+                        </a>
                       </div>
-                    </article>
+                    </div>
                   ))}
                 </div>
               </section>
             )}
 
-            {/* Followed Groups */}
+            {/* Followed Groups — clean horizontal hairline rows */}
             {visibleGroups.length > 0 && (
-              <section aria-label="Followed groups" className="space-y-4">
-                <h2 className="text-xs font-medium uppercase tracking-wider text-arena-fg-subtle">
-                  Groups ({groups.length})
-                </h2>
-                <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+              <section aria-label="Followed groups" className="space-y-2">
+                <div className="flex items-baseline justify-between border-b border-arena-border pb-2">
+                  <h2 className="text-sm font-medium text-arena-fg">Groups</h2>
+                  <span className="arena-mono-axis text-xs text-arena-fg-muted">
+                    {groups.length}
+                  </span>
+                </div>
+                <div className="divide-y divide-arena-border border-b border-arena-border">
                   {visibleGroups.map((g) => (
-                    <article
+                    <div
                       key={g.id}
-                      className="flex min-w-0 flex-col justify-between rounded-[3px] border border-arena-border bg-arena-bg p-5"
+                      className="flex flex-wrap items-center justify-between gap-4 py-3.5"
                     >
-                      <div className="min-w-0 space-y-2">
-                        <div className="flex items-center gap-2 text-xs text-arena-fg-muted">
-                          <ArenaIcon name="Team" size={12} />
-                          <span className="arena-mono-axis truncate">
-                            @{g.ownerSlug}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Link
+                            href={`/groups/${encodeURIComponent(g.slug)}`}
+                            className="truncate text-sm font-medium text-arena-fg hover:underline"
+                          >
+                            {g.name}
+                          </Link>
+                          <span className="arena-mono-axis inline-flex items-center gap-1 text-[11px] text-arena-fg-muted">
+                            <ArenaIcon name="Team" size={11} />
+                            <span>@{g.ownerSlug}</span>
                           </span>
                         </div>
-                        <Link
-                          href={`/groups/${encodeURIComponent(g.slug)}`}
-                          className="block truncate text-base font-medium text-arena-fg hover:underline"
-                        >
-                          {g.name}
-                        </Link>
                         {g.descriptionMd && (
-                          <p className="arena-wrap-anywhere line-clamp-2 whitespace-pre-wrap text-xs text-arena-fg-muted">
+                          <p className="mt-0.5 line-clamp-1 text-xs text-arena-fg-secondary">
                             {g.descriptionMd}
                           </p>
                         )}
                       </div>
 
-                      <div className="mt-4 flex items-center justify-between gap-2 border-t border-arena-border pt-3 text-xs text-arena-fg-muted">
+                      <div className="flex shrink-0 items-center gap-3 text-xs text-arena-fg-muted">
                         <span className="arena-mono-axis">
                           {g.channelCount} ch · {g.memberCount} members
                         </span>
+                        <span aria-hidden="true" className="text-arena-fg-subtle">
+                          ·
+                        </span>
                         <Link
                           href={`/groups/${encodeURIComponent(g.slug)}`}
-                          className="inline-flex shrink-0 items-center gap-1 font-medium text-arena-fg hover:underline"
+                          className="inline-flex items-center gap-1 font-medium text-arena-fg hover:underline"
                         >
                           <span>Open group</span>
                           <ArrowRight className="h-3 w-3" aria-hidden="true" />
                         </Link>
                       </div>
-                    </article>
+                    </div>
                   ))}
                 </div>
               </section>
