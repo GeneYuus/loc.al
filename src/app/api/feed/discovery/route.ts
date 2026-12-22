@@ -1,12 +1,8 @@
 import { desc, eq, inArray, ne, sql } from "drizzle-orm";
-import { NextResponse, type NextRequest } from "next/server";
+import { after, NextResponse, type NextRequest } from "next/server";
 import { db } from "@/db";
-import { blocks, connections, discoveryItems, users } from "@/db/schema";
+import { blocks, discoveryItems, users } from "@/db/schema";
 import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
-import {
-  extractAttachmentUrlFromSnapshot,
-  extractFallbackMediaUrlsFromSnapshot,
-} from "@/lib/arena-bridge-parser";
 import {
   DEFAULT_USER_PREFERENCES,
   getOptionalSession,
@@ -33,6 +29,20 @@ import type {
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+function scheduleAfterResponse(task: () => Promise<void>) {
+  try {
+    after(task);
+  } catch {
+    void task().catch(() => {});
+  }
+}
+
+function safeHttpUrl(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : null;
+}
+
 interface RawDiscoveryCandidate extends DiscoveryRankCandidate {
   source: DiscoveryItemSource;
   localBlockId: string | null;
@@ -46,11 +56,14 @@ interface RawDiscoveryCandidate extends DiscoveryRankCandidate {
   authorName: string | null;
   authorSlug: string | null;
   thumbPath: string | null;
+  blurDataUrl: string | null;
   remoteThumbUrl: string | null;
   localFilePath: string | null;
   originalImageUrl: string | null;
   attachmentUrl: string | null;
   mimeType: string | null;
+  width: number | null;
+  height: number | null;
   embedHtml: string | null;
   fallbackMediaUrls: string[];
 }
@@ -124,6 +137,21 @@ export async function GET(request: NextRequest) {
       ? ["arena_view_cache", "miniflux_rss", "local_folder"]
       : ["arena_view_cache", "local_folder"];
 
+    const vaultConnCountSql = sql<number>`(SELECT count(*)::int FROM connections c2 WHERE c2.block_id = ${blocks.id})`;
+    const vaultRemoteThumbSql = sql<string | null>`coalesce(
+      ${blocks.arenaSnapshotJson}->'image'->'medium'->>'src',
+      ${blocks.arenaSnapshotJson}->'image'->'large'->>'src',
+      ${blocks.arenaSnapshotJson}->'image'->'display'->>'src',
+      ${blocks.arenaSnapshotJson}->'image'->>'src',
+      ${blocks.arenaSnapshotJson}->'image'->'square'->>'src',
+      ${blocks.arenaSnapshotJson}->'image'->'small'->>'src',
+      ${blocks.arenaSnapshotJson}->>'remoteThumbUrl'
+    )`;
+    const vaultAttachmentUrlSql = sql<string | null>`coalesce(
+      ${blocks.arenaSnapshotJson}->'attachment'->>'url',
+      ${blocks.arenaSnapshotJson}->>'attachmentUrl'
+    )`;
+
     const vaultSelect = {
       id: blocks.id,
       authorId: blocks.authorId,
@@ -133,10 +161,15 @@ export async function GET(request: NextRequest) {
       contentMd: blocks.contentMd,
       sourceUrl: blocks.sourceUrl,
       thumbFilePath: blocks.thumbFilePath,
+      blurDataUrl: blocks.blurDataUrl,
       localFilePath: blocks.localFilePath,
       mimeType: blocks.mimeType,
+      width: blocks.width,
+      height: blocks.height,
       embedHtml: blocks.embedHtml,
-      arenaSnapshotJson: blocks.arenaSnapshotJson,
+      remoteThumbUrl: vaultRemoteThumbSql,
+      attachmentUrl: vaultAttachmentUrlSql,
+      connectionsCount: vaultConnCountSql,
       arenaBlockId: blocks.arenaBlockId,
       createdAt: blocks.createdAt,
       discoveryLastShownAt: blocks.discoveryLastShownAt,
@@ -145,7 +178,6 @@ export async function GET(request: NextRequest) {
       authorFullName: users.fullName,
     };
     const vaultWhere = sql`${visibleBlockSql(viewerId)} AND ${ne(blocks.type, "Channel")}`;
-    const vaultConnCountSql = sql<number>`(SELECT count(*)::int FROM connections c2 WHERE c2.block_id = ${blocks.id})`;
 
     // Fetch visible permanent vault blocks and ephemeral discovery_items in parallel.
     // In ranked mode, combine newest + highest-connection pools so older high-signal items can rank onto page 1.
@@ -208,22 +240,6 @@ export async function GET(request: NextRequest) {
       ephemeralRows.push(row);
     }
 
-    const vaultBlockIds = vaultRows.map((r) => r.id);
-    const vaultConnCountMap = new Map<string, number>();
-    if (vaultBlockIds.length > 0) {
-      const countRows = await db
-        .select({
-          blockId: connections.blockId,
-          count: sql<number>`count(*)::int`,
-        })
-        .from(connections)
-        .where(inArray(connections.blockId, vaultBlockIds))
-        .groupBy(connections.blockId);
-      for (const cr of countRows) {
-        vaultConnCountMap.set(cr.blockId, Number(cr.count ?? 0));
-      }
-    }
-
     const savedArenaBlockIds = new Set<number>();
     const candidates: RawDiscoveryCandidate[] = [];
 
@@ -235,12 +251,9 @@ export async function GET(request: NextRequest) {
       if (scope === "network" && isMine) continue;
       if (scope === "mine" && !isMine) continue;
 
-      const fallbackMediaUrls = extractFallbackMediaUrlsFromSnapshot(
-        row.arenaSnapshotJson
-      );
-      const attachmentUrl = extractAttachmentUrlFromSnapshot(
-        row.arenaSnapshotJson
-      );
+      const remoteThumbUrl = safeHttpUrl(row.remoteThumbUrl);
+      const attachmentUrl = safeHttpUrl(row.attachmentUrl);
+      const fallbackMediaUrls = remoteThumbUrl ? [remoteThumbUrl] : [];
       const isAnimatedGif =
         (row.mimeType ?? "").toLowerCase() === "image/gif" ||
         /\.gif(?:\?|$|#)/i.test(row.localFilePath ?? "");
@@ -261,14 +274,17 @@ export async function GET(request: NextRequest) {
         thumbPath: isAnimatedGif
           ? row.localFilePath || row.thumbFilePath
           : row.thumbFilePath || row.localFilePath,
-        remoteThumbUrl: fallbackMediaUrls[0] ?? null,
+        blurDataUrl: row.blurDataUrl ?? null,
+        remoteThumbUrl,
         localFilePath: row.localFilePath,
-        originalImageUrl: fallbackMediaUrls[0] ?? null,
+        originalImageUrl: remoteThumbUrl,
         attachmentUrl,
         mimeType: row.mimeType,
+        width: row.width ?? null,
+        height: row.height ?? null,
         embedHtml: row.embedHtml,
         fallbackMediaUrls,
-        connectionsCount: vaultConnCountMap.get(row.id) ?? 0,
+        connectionsCount: Number(row.connectionsCount ?? 0),
         publishedAt: row.createdAt,
         lastShownAt: row.discoveryLastShownAt ?? null,
         seenCount: row.discoverySeenCount ?? 0,
@@ -341,11 +357,14 @@ export async function GET(request: NextRequest) {
         authorName: row.authorName,
         authorSlug: row.authorSlug,
         thumbPath: row.thumbPath,
+        blurDataUrl: row.blurDataUrl ?? null,
         remoteThumbUrl: row.remoteThumbUrl,
         localFilePath: cachedAssetPath || attachmentUrl || row.thumbPath || originalImageUrl || null,
         originalImageUrl,
         attachmentUrl,
         mimeType,
+        width: null,
+        height: null,
         embedHtml,
         fallbackMediaUrls,
         connectionsCount: row.connectionsCount ?? 0,
@@ -378,11 +397,14 @@ export async function GET(request: NextRequest) {
       authorName: entry.item.authorName,
       authorSlug: entry.item.authorSlug,
       thumbPath: entry.item.thumbPath,
+      blurDataUrl: entry.item.blurDataUrl,
       remoteThumbUrl: entry.item.remoteThumbUrl,
       localFilePath: entry.item.localFilePath,
       originalImageUrl: entry.item.originalImageUrl,
       attachmentUrl: entry.item.attachmentUrl,
       mimeType: entry.item.mimeType,
+      width: entry.item.width,
+      height: entry.item.height,
       embedHtml: entry.item.embedHtml,
       fallbackMediaUrls: entry.item.fallbackMediaUrls,
       connectionsCount: entry.item.connectionsCount,
@@ -400,7 +422,7 @@ export async function GET(request: NextRequest) {
       score: Math.round(entry.score * 10000) / 10000,
     }));
 
-    // Best-effort impression recording for novelty cooldown on future refreshes
+    // Best-effort post-response impression recording for novelty cooldown without stalling TTFB
     const shownVaultIds = items
       .map((i) => i.localBlockId)
       .filter((id): id is string => Boolean(id));
@@ -408,20 +430,24 @@ export async function GET(request: NextRequest) {
       .map((i) => i.discoveryItemId)
       .filter((id): id is string => Boolean(id));
 
-    await Promise.allSettled([
-      shownVaultIds.length > 0
-        ? db
-            .update(blocks)
-            .set({
-              discoveryLastShownAt: new Date(),
-              discoverySeenCount: sql`${blocks.discoverySeenCount} + 1`,
-            })
-            .where(inArray(blocks.id, shownVaultIds))
-        : Promise.resolve(),
-      shownDiscoveryIds.length > 0
-        ? markDiscoveryItemsShown(shownDiscoveryIds)
-        : Promise.resolve(),
-    ]);
+    if (shownVaultIds.length > 0 || shownDiscoveryIds.length > 0) {
+      scheduleAfterResponse(async () => {
+        await Promise.allSettled([
+          shownVaultIds.length > 0
+            ? db
+                .update(blocks)
+                .set({
+                  discoveryLastShownAt: new Date(),
+                  discoverySeenCount: sql`${blocks.discoverySeenCount} + 1`,
+                })
+                .where(inArray(blocks.id, shownVaultIds))
+            : Promise.resolve(),
+          shownDiscoveryIds.length > 0
+            ? markDiscoveryItemsShown(shownDiscoveryIds)
+            : Promise.resolve(),
+        ]);
+      });
+    }
 
     const sourceCounts = {
       localVault: 0,

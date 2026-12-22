@@ -273,6 +273,8 @@ function isGifMediaHint(
 function readArenaImageUrls(block: ArenaBlock): {
   preview: string | null;
   thumb: string | null;
+  small: string | null;
+  square: string | null;
   original: string | null;
   alt: string | null;
   contentType: string | null;
@@ -323,9 +325,19 @@ function readArenaImageUrls(block: ArenaBlock): {
   const thumb = isAnimatedGif
     ? (img?.src ?? preview ?? null)
     : (img?.square?.src ?? img?.medium?.src ?? img?.small?.src ?? preview ?? null);
+  const small =
+    typeof img?.small?.src === "string" && isSafeHttpUrl(img.small.src.trim())
+      ? img.small.src.trim()
+      : null;
+  const square =
+    typeof img?.square?.src === "string" && isSafeHttpUrl(img.square.src.trim())
+      ? img.square.src.trim()
+      : null;
   return {
     preview,
     thumb,
+    small,
+    square,
     original: img?.src ?? preview,
     alt: img?.alt_text ?? null,
     contentType,
@@ -425,6 +437,8 @@ export function normalizeRemoteBlock(
     sourceUrl: classified.sourceUrl,
     previewImageUrl,
     thumbnailUrl,
+    smallImageUrl: img.small,
+    squareImageUrl: img.square,
     imageContentType: img.contentType,
     attachmentUrl,
     attachmentFilename,
@@ -522,6 +536,8 @@ export function remotePreviewToBlockSummary(
     altText: null,
     localFilePath,
     thumbFilePath,
+    smallImageUrl: preview.smallImageUrl ?? null,
+    squareImageUrl: preview.squareImageUrl ?? null,
     fallbackMediaUrls,
     mimeType,
     fileSizeBytes: preview.attachmentFileSize ?? null,
@@ -698,12 +714,25 @@ async function inspectChannelBySlugOrId(
   per: number,
   writeEnabled: boolean
 ): Promise<BridgeInspectResponse> {
-  const channel = await client.channels.get(slugOrId);
-  const contents = await client.channels.contents(channel.slug, {
-    page,
-    per,
-    sort: "position_desc",
-  });
+  let channel: ArenaChannel;
+  let contents: Awaited<ReturnType<ArenaV3Client["channels"]["contents"]>>;
+  if (typeof slugOrId === "string") {
+    [channel, contents] = await Promise.all([
+      client.channels.get(slugOrId),
+      client.channels.contents(slugOrId, {
+        page,
+        per,
+        sort: "position_desc",
+      }),
+    ]);
+  } else {
+    channel = await client.channels.get(slugOrId);
+    contents = await client.channels.contents(channel.slug, {
+      page,
+      per,
+      sort: "position_desc",
+    });
+  }
 
   const blocksList: BridgeRemoteBlockPreview[] = [];
   const nestedChannels: BridgeRemoteChannelPreview[] = [];
@@ -789,12 +818,14 @@ async function inspectUserBySlug(
   per: number,
   writeEnabled: boolean
 ): Promise<BridgeInspectResponse> {
-  const user = await client.users.get(slug);
-  const contents = await client.users.contents(user.slug || user.id, {
-    page,
-    per,
-    type: "Channel",
-  });
+  const [user, contents] = await Promise.all([
+    client.users.get(slug),
+    client.users.contents(slug, {
+      page,
+      per,
+      type: "Channel",
+    }),
+  ]);
 
   const blocksList: BridgeRemoteBlockPreview[] = [];
   const channelsList: BridgeRemoteChannelPreview[] = [];
@@ -1841,6 +1872,7 @@ export async function mirrorAndUpsertArenaBlock(
 
   let localFilePath: string | null = null;
   let thumbFilePath: string | null = null;
+  let blurDataUrl: string | null = null;
   let mimeType: string | null = null;
   let fileSizeBytes: number | null = null;
   let width: number | null = null;
@@ -1867,6 +1899,7 @@ export async function mirrorAndUpsertArenaBlock(
         });
         localFilePath = stored.localFilePath;
         thumbFilePath = stored.thumbFilePath;
+        blurDataUrl = stored.blurDataUrl;
         mimeType = stored.mimeType;
         fileSizeBytes = stored.fileSizeBytes;
         width = stored.width ?? remoteBlock.image?.width ?? null;
@@ -1895,6 +1928,7 @@ export async function mirrorAndUpsertArenaBlock(
         });
         localFilePath = stored.localFilePath;
         thumbFilePath = stored.thumbFilePath;
+        blurDataUrl = stored.blurDataUrl ?? blurDataUrl;
         mimeType = stored.mimeType;
         fileSizeBytes = stored.fileSizeBytes;
         width = stored.width;
@@ -1927,6 +1961,7 @@ export async function mirrorAndUpsertArenaBlock(
             accept: "image/*,*/*;q=0.8",
           });
           thumbFilePath = previewStored.thumbFilePath ?? previewStored.localFilePath;
+          blurDataUrl = previewStored.blurDataUrl ?? blurDataUrl;
           width = width ?? previewStored.width;
           height = height ?? previewStored.height;
           break;
@@ -1958,6 +1993,7 @@ export async function mirrorAndUpsertArenaBlock(
         });
         localFilePath = stored.localFilePath;
         thumbFilePath = stored.thumbFilePath;
+        blurDataUrl = stored.blurDataUrl ?? blurDataUrl;
         mimeType = stored.mimeType;
         fileSizeBytes = stored.fileSizeBytes;
         width = stored.width;
@@ -2015,6 +2051,7 @@ export async function mirrorAndUpsertArenaBlock(
       embedHtml = embedHtml || scraped.embedHtml;
       localFilePath = localFilePath || scraped.localFilePath;
       thumbFilePath = thumbFilePath || scraped.thumbFilePath;
+      blurDataUrl = blurDataUrl || scraped.blurDataUrl;
       mimeType = mimeType || scraped.mimeType;
       fileSizeBytes = fileSizeBytes ?? scraped.fileSizeBytes;
       width = width ?? scraped.width;
@@ -2040,6 +2077,12 @@ export async function mirrorAndUpsertArenaBlock(
             : null,
           medium: remoteBlock.image.medium?.src
             ? { src: remoteBlock.image.medium.src }
+            : null,
+          small: remoteBlock.image.small?.src
+            ? { src: remoteBlock.image.small.src }
+            : null,
+          square: remoteBlock.image.square?.src
+            ? { src: remoteBlock.image.square.src }
             : null,
         }
       : null;
@@ -2119,6 +2162,7 @@ export async function mirrorAndUpsertArenaBlock(
         altText: altText ?? existing[0].altText,
         localFilePath: localFilePath ?? existing[0].localFilePath,
         thumbFilePath: thumbFilePath ?? existing[0].thumbFilePath,
+        blurDataUrl: blurDataUrl ?? existing[0].blurDataUrl,
         mimeType: mimeType ?? existing[0].mimeType,
         fileSizeBytes: fileSizeBytes ?? existing[0].fileSizeBytes,
         width: width ?? existing[0].width,
@@ -2149,6 +2193,7 @@ export async function mirrorAndUpsertArenaBlock(
         altText,
         localFilePath,
         thumbFilePath,
+        blurDataUrl,
         mimeType,
         fileSizeBytes,
         width,

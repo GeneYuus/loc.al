@@ -46,6 +46,20 @@ export default function RootLayout({
   return (
     <html lang="en" className={areal.variable} suppressHydrationWarning>
       <head>
+        <link
+          rel="preconnect"
+          href="https://d2w9rnfcy7mm78.cloudfront.net"
+          crossOrigin=""
+        />
+        <link
+          rel="dns-prefetch"
+          href="https://d2w9rnfcy7mm78.cloudfront.net"
+        />
+        <link
+          rel="preconnect"
+          href="https://images.are.na"
+          crossOrigin=""
+        />
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
       <body

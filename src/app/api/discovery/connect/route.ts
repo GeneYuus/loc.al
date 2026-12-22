@@ -176,6 +176,7 @@ export async function POST(request: NextRequest) {
     // into permanent `/data/media/sha256` + `blocks` + `connections`.
     let localFilePath: string | null = null;
     let thumbFilePath: string | null = null;
+    let blurDataUrl: string | null = item.blurDataUrl ?? null;
     let mimeType: string | null = null;
     let fileSizeBytes: number | null = null;
     let width: number | null = null;
@@ -213,6 +214,7 @@ export async function POST(request: NextRequest) {
         const stored = await storeMediaBuffer(imageBuffer);
         localFilePath = stored.localFilePath;
         thumbFilePath = stored.thumbFilePath;
+        blurDataUrl = stored.blurDataUrl ?? blurDataUrl;
         mimeType = stored.mimeType;
         fileSizeBytes = stored.fileSizeBytes;
         width = stored.width;
@@ -248,6 +250,7 @@ export async function POST(request: NextRequest) {
             sourceUrl: item.sourceUrl,
             localFilePath,
             thumbFilePath,
+            blurDataUrl,
             mimeType,
             fileSizeBytes,
             width,
@@ -280,6 +283,7 @@ export async function POST(request: NextRequest) {
           sourceUrl: item.sourceUrl,
           localFilePath,
           thumbFilePath,
+          blurDataUrl,
           mimeType,
           fileSizeBytes,
           width,

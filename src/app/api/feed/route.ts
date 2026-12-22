@@ -173,6 +173,7 @@ export async function GET(request: NextRequest) {
         altText: row.block.altText,
         localFilePath: row.block.localFilePath,
         thumbFilePath: row.block.thumbFilePath,
+        blurDataUrl: row.block.blurDataUrl,
         mimeType: row.block.mimeType,
         fileSizeBytes: row.block.fileSizeBytes,
         width: row.block.width,

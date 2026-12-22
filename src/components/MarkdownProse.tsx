@@ -33,7 +33,7 @@ function MarkdownProseInner({
     <div
       className={cn(
         "min-w-0 max-w-full text-arena-fg-secondary arena-wrap-anywhere",
-        compact ? "text-xs leading-relaxed" : "text-sm leading-relaxed",
+        compact ? "text-sm leading-relaxed" : "text-[0.9375rem] leading-relaxed",
         "[&_p]:mb-3 [&_p:last-child]:mb-0 [&_p]:arena-wrap-anywhere",
         "[&_h1]:mb-2 [&_h1]:text-lg [&_h1]:font-medium [&_h1]:text-arena-fg",
         "[&_h2]:mb-2 [&_h2]:text-base [&_h2]:font-medium [&_h2]:text-arena-fg",

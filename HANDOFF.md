@@ -1535,4 +1535,148 @@
 - **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled` (`0 errors`).
 - **Unresolved Items**: None.
 
+---
+
+## Pass 65 — Frosted Blur-Up Progressive Media Loader & Single-Pass Sharp LQIP
+
+### Root Causes Fixed
+1. **Single-Pass Sharp 24px WebP LQIP & Persistence**: Added `blur_data_url` (`text`) to `blocks` and `discovery_items` in `src/db/schema.ts` with idempotent `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` migrations in `src/db/migrate.ts`. Exported worker-safe `generateBlurDataUrl(pipeline)` in `src/lib/storage.ts` and wired it into `generatePreviewAndSpecs` in parallel with thumbnail generation (including static frame-0 `blurDataUrl` for animated GIF/WebP while keeping `thumbFilePath = null` so animated media continues playing in grids). Propagated `blurDataUrl` across uploads (`/api/blocks`, `/api/blocks/upload`), URL scraping (`src/lib/scraper.ts`), discovery thumbnail caching (`src/lib/cache-budget.ts`, `src/lib/discovery-arena.ts`, `src/lib/discovery-miniflux.ts`), media healing (`src/lib/media-heal.ts`), Are.na bridge/sync mirroring (`src/lib/arena-bridge-core.ts`, `src/lib/sync-engine.ts`), serializers, all block/channel/feed/search/profile API routes, and Demo Mode (`src/lib/demo-store.ts`).
+2. **Unmirrored Remote Low-Res Fallback**: Preserved `image.small.src` and `image.square.src` on `BridgeRemoteBlockPreview`, `BlockSummary`, and `arenaSnapshotJson` snapshots, and extended `resolveBlockPresentation` (`src/lib/block-media.ts`) with `lowResPreviewUrl` (preferring inline `blurDataUrl`, falling back to safe HTTPS `square`/`small` preview URLs when distinct from `previewImageUrl`).
+3. **Frosted Blur-Up `<ProgressiveBlockImage>` & Zero-Flash Cache Bypass**: Built `src/components/ProgressiveBlockImage.tsx` with a bounded 800-entry decoded-URL LRU `Set` and `useLayoutEffect` check (`img.complete && img.naturalWidth > 0`) to render cached images instantaneously with zero re-fade flash. Uncached images display a frame-0 frosted blurred backdrop (`blur-[14px]`, `bg-arena-surface/40`) and cross-fade strictly via stationary opacity (`180ms` image in / `220ms` blur out, `cubic-bezier(0.2,0,0,1)`, `motion-reduce:transition-none`, zero `scale`/`translate`/pulse), unmounting the blur layer after fade. Wired `<ProgressiveBlockImage>` into `BlockCard.tsx`, `HomeWorkspace.tsx`, and `DiscoveryFeedPanel.tsx`, and raised above-the-fold `priority` eager loading to `< 12` across `ChannelWorkspace.tsx`, `HomeWorkspace.tsx`, and `DiscoveryFeedPanel.tsx`.
+4. **RFC 9110 Multi-Value & Weak `If-None-Match` Support**: Exported `matchesIfNoneMatch(headerValue, etag)` in `src/lib/media-access.ts` (supporting `*`, comma-separated lists, and `W/` weak tags) and wired it into both ETag checks in `src/app/api/media/[...key]/route.ts`.
+
+### Files Created / Modified
+- **Created**:
+  - `src/components/ProgressiveBlockImage.tsx`
+  - `src/lib/pass65.test.ts` (6 `node:test` cases)
+- **Modified**:
+  - `src/db/schema.ts`, `src/db/migrate.ts`, `src/lib/types.ts`, `src/lib/serializers.ts`, `src/lib/storage.ts`, `src/lib/media-access.ts`, `src/lib/block-media.ts`, `src/lib/scraper.ts`, `src/lib/cache-budget.ts`, `src/lib/discovery-arena.ts`, `src/lib/discovery-miniflux.ts`, `src/lib/media-heal.ts`, `src/lib/arena-bridge-core.ts`, `src/lib/sync-engine.ts`, `src/lib/demo-store.ts`
+  - `src/app/api/media/[...key]/route.ts`, `src/app/api/blocks/route.ts`, `src/app/api/blocks/upload/route.ts`, `src/app/api/blocks/[id]/route.ts`, `src/app/api/discovery/connect/route.ts`, `src/app/api/channels/route.ts`, `src/app/api/channels/[slug]/route.ts`, `src/app/api/feed/route.ts`, `src/app/api/feed/discovery/route.ts`, `src/app/api/search/route.ts`, `src/app/api/users/[username]/route.ts`
+  - `src/components/BlockCard.tsx`, `src/components/HomeWorkspace.tsx`, `src/components/DiscoveryFeedPanel.tsx`, `src/components/ChannelWorkspace.tsx`
+  - `src/lib/pass25.test.ts` (allowlisted `ProgressiveBlockImage` encapsulation update), `HANDOFF.md`
+
+### Exact Verification Outputs (Pass 65)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **403 pass, 0 fail** across 63 files in `7.92s` (all prior tests + 6 new tests in `src/lib/pass65.test.ts`).
+- **ESLint (`lint_applet` / `npm run lint`)**: Exit code `0` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `NODE_ENV=production npm run build`)**: Exit code `0`, `Compiled successfully`, `Generating static pages (26/26)` (`0 errors`).
+- **Unresolved Items**: None.
+
+---
+
+## Pass 66 — Redis L1/L2 SWR Cache, Single-Flight Coalescing & Zero-Waterfall Speed
+
+### Root Causes Fixed
+1. **Shared Lazy Redis Singleton (`src/lib/redis.ts`)**: Created worker-safe, framework-free `getSharedRedisClient()` using a `globalThis` singleton (`enableOfflineQueue: false`, `maxRetriesPerRequest: 1`, `connectTimeout: 1500`) with a 30-second offline circuit breaker that returns `null` cleanly whenever `REDIS_URL` is unset or Redis is unreachable (full Demo Mode / AI Studio Preview parity).
+2. **Scope-Partitioned L1+L2 SWR Cache & Single-Flight Coalescing (`src/lib/arena-http-cache.ts`, `src/lib/arena-v3-client.ts`)**: Added L2 Redis backing keyed by `arena:v3:${scope}:GET:${canonicalUrl}` (`{ statusCode, etag, bodyJson, cachedAt, staleAt, expiresAt }`), L1-first lookup with Redis L2 + PostgreSQL L3 layering, `SCAN`-based prefix invalidation on writes, endpoint-pattern SWR TTL policies (`users` 5m/24h, `channels` 2m/1h, `me/feed` 60s/10m, `search` 2m/15m), per-store single-flight `inflightMap` coalescing with materialized replayable responses, and enabled fresh (`HIT`) + stale-while-revalidate (`STALE` + background `If-None-Match`) caching for both guest and authenticated scopes (backing `/api/arena/feed` automatically).
+3. **Eliminated Blocking API Waterfalls & Added 5 Composite PG Indexes**:
+   - `src/app/api/users/[username]/route.ts`: Returned local owner profile + cached `arena_social_connections` counts immediately, deferred stale identity/avatar refresh and `syncArenaSocialGraph` into Next.js `after()`, capped remote `hydrateRemoteChannelPreviews` to `maxChannels: 6`, and tightened `REMOTE_PROFILE_TIMEOUT_MS` to `6_000ms`.
+   - `src/lib/arena-bridge-core.ts`: Parallelized `channels.get` + `channels.contents` (for string slugs) and `users.get` + `users.contents` via `Promise.all`.
+   - `src/app/api/channels/[slug]/route.ts`: Lowered `REMOTE_CHANNEL_TIMEOUT_MS` to `6_000ms`.
+   - `src/app/api/feed/discovery/route.ts`: Replaced full `arenaSnapshotJson` projection with lightweight SQL JSONB thumbnail/attachment extraction, computed inline connection counts once (dropping duplicate `GROUP BY` query), and deferred impression `UPDATE`s into `after()`.
+   - `src/app/api/feed/discovery/load-more/route.ts`: Read `arenaUserId`/`arenaUsername` from the local credential row or ran `me.get()` and `me.feed()` in parallel via `Promise.all`.
+   - `src/db/schema.ts` & `src/db/migrate.ts`: Added all 5 composite indexes (`connections_channel_connected_idx`, `blocks_author_type_created_idx`, `blocks_author_type_updated_idx`, `channels_owner_visibility_updated_idx`, `discovery_items_source_conn_pub_idx`) declaratively and idempotently.
+4. **CDN Preconnects, Persistent Session Route Cache & Non-Blanking Workspaces**:
+   - `src/app/layout.tsx`: Added `<link rel="preconnect">` / `<link rel="dns-prefetch">` for `d2w9rnfcy7mm78.cloudfront.net` and `<link rel="preconnect">` for `images.are.na`.
+   - `src/lib/route-cache.ts`: Persisted up to 24 small hot read-route entries under `sessionStorage["loc_al_rc_v1"]` with SSR/quota `try/catch` guards and strict `/api/auth` exclusion.
+   - `src/components/ChannelWorkspace.tsx`, `src/components/ProfileWorkspace.tsx`, `src/components/BlockCard.tsx`: Synchronized cache hits without `queueMicrotask` lag, kept existing content softly dimmed (`opacity-65 transition-opacity`) on sort/tab switches with zero blank flashes, and wired `createRoutePrefetchHandlers` onto linked channel cards inside `ChannelWorkspace`.
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/redis.ts`
+  - `src/lib/pass66.test.ts` (5 `node:test` cases)
+- **Modified**:
+  - `src/lib/arena-http-cache.ts`, `src/lib/arena-v3-client.ts`, `src/lib/arena-bridge-core.ts`, `src/lib/route-cache.ts`
+  - `src/db/schema.ts`, `src/db/migrate.ts`
+  - `src/app/layout.tsx`, `src/app/api/users/[username]/route.ts`, `src/app/api/channels/[slug]/route.ts`, `src/app/api/feed/discovery/route.ts`, `src/app/api/feed/discovery/load-more/route.ts`
+  - `src/components/BlockCard.tsx`, `src/components/ChannelWorkspace.tsx`, `src/components/ProfileWorkspace.tsx`
+  - `src/lib/pass9.test.ts`, `src/lib/pass35.test.ts` (allowlisted superseded assertions), `HANDOFF.md`
+
+### Exact Verification Outputs (Pass 66)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **408 pass, 0 fail** across 64 files in `7.71s` (all prior tests + 5 new tests in `src/lib/pass66.test.ts`).
+- **ESLint (`lint_applet` / `npm run lint`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled` (`0 errors`).
+- **Unresolved Items**: None.
+
+---
+
+## Pass 67 — True Are.na Scale: 315px Grid Rhythm, Confident TopBar & Typography Floor Lift
+
+### Root Causes Fixed
+1. **315px Desktop Square Grid Rhythm (`src/app/globals.css`)**:
+   - Raised `:root` / `comfortable` density to `--arena-grid-min-col: 315px`, `--arena-grid-gap-x: 24px`, `--arena-grid-gap-y: 44px` (matching Are.na's 315px square tile scale and `HomeWorkspace` feed cards).
+   - Scaled `[data-density="compact"]` to `225px` (`18px` / `30px` gaps) and `[data-density="spacious"]` to `355px` (`34px` / `60px` gaps).
+   - Synced `.arena-block-cell` `contain-intrinsic-size` fallback to `auto var(--arena-grid-min-col, 315px)`.
+   - Preserved `@media (max-width: 520px)` 2-column mobile floors (`155px` / `145px` / `165px`), fluid per-density `--arena-page-px` from Pass 62, and safe-area dock bottom padding.
+2. **Confident 58px Pure Matte TopBar (`src/components/TopBar.tsx`, `src/components/BlockLightbox.tsx`)**:
+   - Lifted desktop fixed header and matching layout spacer from `h-[55px]` to `h-[58px]` (pure matte Tier-0 `bg-arena-bg`, symmetric `px-[var(--arena-page-px)]`, `gap-5` logo-to-search gap) and aligned standalone `BlockLightbox` desktop height to `calc(100dvh-58px)`.
+   - Scaled `ArenaLogo` to `size={22}`, widened `TopBarSearchBox` to `max-w-xl` with `h-9 text-[15px]` hover/focus surface tinting, bumped `+` create button and avatar orb to `h-8 w-8` (`32px`) with `h-4 w-4` icons / `text-xs` initials, bumped guest `Sign in` link to `text-[13px]`, and lifted Search, Create, and Profile popover typography (`13px` primary items, `12px` sub-labels, `11px` section headers).
+3. **Editorial Typography Floor Lift Across Rails, Headers & Prose**:
+   - `src/components/ArenaFilterRail.tsx`: Raised desktop headers and counts to `text-xs` (zero `text-[11px]`), desktop options to `text-[13px] leading-6`, and mobile pills to `h-9 text-[13px]` with `text-xs` counts.
+   - `src/components/ChannelHeader.tsx`: Raised metadata line to `text-[13px]` and action triggers (`Mirror channel`, `Are.na`, `Connect Channel`, `Edit`, `Manage`) to `h-9 px-3.5 text-[13px]`.
+   - `src/components/ProfileWorkspace.tsx`: Raised profile avatar to `h-12 w-12` (`48px`), `@username` handle to `text-sm`, Info column to `text-[13px] leading-6`, and profile header links/buttons to `text-[13px]` (`h-9`).
+   - `src/components/FollowingWorkspace.tsx`: Matched Profile/Channel H1 scale (`text-2xl md:text-4xl`), lifted handle to `text-sm`, back link to `text-[13px]`, and header buttons to `h-9 px-3.5 text-[13px]`.
+   - `src/components/HomeWorkspace.tsx`: Scaled breadcrumb heading to `text-[1.75rem] md:text-[2rem]` and feed source filter to `text-sm`.
+   - `src/components/MarkdownProse.tsx` & `src/components/BlockLightbox.tsx`: Raised `compact` Markdown prose from `text-xs` (`12px`) to `text-sm` (`14px`) and non-compact to `text-[0.9375rem]` (`15px`), and removed `compact` from Lightbox `displayDescription` so descriptions read at full `15px` editorial size.
+4. **ESLint Heap Reliability (`scripts/run-eslint.mjs`)**: Raised serialized `lint` task heap cap from `512` MB to `768` MB to accommodate 65+ test files cleanly without OOM.
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/pass67.test.ts` (4 `node:test` cases)
+- **Modified**:
+  - `src/app/globals.css`, `src/components/TopBar.tsx`, `src/components/ArenaFilterRail.tsx`, `src/components/ChannelHeader.tsx`, `src/components/ProfileWorkspace.tsx`, `src/components/FollowingWorkspace.tsx`, `src/components/HomeWorkspace.tsx`, `src/components/MarkdownProse.tsx`, `src/components/BlockLightbox.tsx`
+  - `scripts/run-eslint.mjs`
+  - Allowlisted superseded legacy test assertions: `src/lib/pass25.test.ts`, `src/lib/pass33.test.ts`, `src/lib/pass37.test.ts`, `src/lib/pass38.test.ts`, `src/lib/pass48.test.ts`, `src/lib/pass58.test.ts`, `src/lib/pass61.test.ts`, `src/lib/pass62.test.ts`
+  - `HANDOFF.md`
+
+### Exact Verification Outputs (Pass 67)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **412 pass, 0 fail** across 65 files in `8.27s` (all prior tests + 4 new tests in `src/lib/pass67.test.ts`).
+- **ESLint (`lint_applet` / `npm run lint`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled` (`0 errors`).
+- **Unresolved Items**: None.
+
+---
+
+## Pass 68 — Unified Are.na Channel Cards, Block Captions & Lightbox Editorial Polish (including Pass 67 Full-Page Scale Audit)
+
+### Root Causes Fixed
+1. **Pass 67 Full-Page Scale Audit Closures**:
+   - `src/app/globals.css`: Adjusted `.arena-settings-rail` `top` and `.arena-settings-section` `scroll-margin-top` from `72px` to `76px` for clean breathing clearance beneath the `58px` desktop TopBar.
+   - `src/components/HomeWorkspace.tsx`: Replaced hardcoded `w-[315px]` on horizontal feed cards (`FeedLocalBlockCard` and `FeedArenaBlockCard`) with `w-[var(--arena-grid-min-col,315px)]` so Feed rows honor Compact (`225px`), Comfortable (`315px`), and Spacious (`355px`) user density preferences.
+   - `src/components/DiscoveryFeedPanel.tsx`: Lifted desktop/mobile `"Include my blocks"` and `"Cache settings"` controls to `text-[13px]` (and checkbox to `h-3.5 w-3.5`) and empty-state buttons to `h-9 px-3.5 text-[13px]`.
+   - `src/components/SearchWorkspace.tsx`, `src/components/GroupsWorkspace.tsx`, `src/components/GroupDetailWorkspace.tsx`, `src/components/NotificationsWorkspace.tsx`, `src/components/OfflineVaultWorkspace.tsx`: Aligned page H1 scale to `md:text-4xl`, secondary inputs/triggers to `h-9 text-[13px] rounded-[var(--arena-radius-1)]`, and mobile search input to `text-[15px]`.
+2. **Unified Square Channel Tile (`src/components/ArenaChannelTile.tsx`)**:
+   - Created `React.memo`-wrapped `<ArenaChannelTile>` rendering Are.na's pure matte `bg-arena-bg` square (`aspect-square`, `p-6`, `rounded-[var(--arena-radius-1)]`) with crisp `1px` visibility-colored borders (`border-arena-open-border`, `border-arena-closed-border`, `border-arena-private-border`) that darken on `hover`/`group-hover` (`border-arena-open-fg` / `border-arena-fg-secondary` / `border-arena-private-fg`), centered `text-[19px] min-[521px]:text-[21px]` title, `by {ownerLabel}`, `{blockCount} block(s)`, optional `subtitle`, optional `href` + hover `prefetchHandlers`, and zero `"Open channel"` CTA noise.
+   - Adopted `<ArenaChannelTile>` across `src/components/BlockCard.tsx`, `src/components/HomeWorkspace.tsx`, `src/components/FollowingWorkspace.tsx`, and `src/components/DiscoveryFeedPanel.tsx`, removing inconsistent tinted `VISIBILITY_SURFACE` backgrounds and `"Open channel →"` footers.
+3. **Unified Block Captions, Inner Cards & Profile Channel Rows**:
+   - `src/components/BlockCard.tsx`, `src/components/HomeWorkspace.tsx`, `src/components/DiscoveryFeedPanel.tsx`: Standardized below-tile caption footers to `mt-[10px] min-h-[36px]`, `text-[13px] font-normal text-arena-fg-secondary transition-colors group-hover:text-arena-fg`, and `text-xs` secondary metadata; upgraded Text/Link/Attachment/Media inner cards to `p-6` padding with `text-sm font-medium` titles, `text-[13px]` excerpts, `text-xs` footers, and `text-[11px]` Attachment format micro-badges.
+   - `src/components/ProfileWorkspace.tsx`: Standardized horizontal channel row borders with visibility-matched hover darkening (`hover:border-arena-open-fg` / `hover:border-arena-fg-secondary` / `hover:border-arena-private-fg`), lifted channel row titles to `text-[19px]`, and replaced remaining hardcoded `rounded-[3px]` tokens with `rounded-[var(--arena-radius-1)]`.
+4. **BlockLightbox Editorial Polish (`src/components/BlockLightbox.tsx`)**:
+   - Reordered `<dl>` metadata into content-first editorial order: **By** -> **Added** -> **Modified** -> **Mirrored** -> **Source** -> **Dimensions** -> **Size** -> EXIF specs -> **Are.na** -> **Status** -> **Block ID** at the very bottom as quiet secondary `text-xs` metadata.
+   - Lifted primary `<dl>` metadata rows from `text-[0.78125rem]` / `text-[0.72rem]` to `text-[13px] leading-6`.
+   - Scaled all 3 connection row templates (`block.connections`, `dedupedRemoteChannels`, `discRemoteChannels`) from `h-[42px] text-xs` to `h-[46px] text-[13px]` (preserving `max-[520px]:h-[50px]`) with `text-xs` block counts.
+   - Lifted `Connections` / `Comments` tab buttons to `text-[13px]`, count badges & attachment chip from `text-[10px]` to `text-[11px]` (zero `text-[10px]` remaining), and comment author/date headers & local-master notes from `text-[11px]` to `text-xs`.
+
+### Files Created / Modified
+- **Created**:
+  - `src/components/ArenaChannelTile.tsx`
+  - `src/lib/pass68.test.ts` (4 `node:test` cases)
+- **Modified**:
+  - `src/app/globals.css`, `src/components/BlockCard.tsx`, `src/components/HomeWorkspace.tsx`, `src/components/FollowingWorkspace.tsx`, `src/components/ProfileWorkspace.tsx`, `src/components/DiscoveryFeedPanel.tsx`, `src/components/BlockLightbox.tsx`
+  - `src/components/SearchWorkspace.tsx`, `src/components/GroupsWorkspace.tsx`, `src/components/GroupDetailWorkspace.tsx`, `src/components/NotificationsWorkspace.tsx`, `src/components/OfflineVaultWorkspace.tsx`
+  - `src/lib/pass67.test.ts` (+1 audit case), allowlisted superseded assertions in `src/lib/pass57.test.ts` and `src/lib/pass60.test.ts`, `HANDOFF.md`
+
+### Exact Verification Outputs (Pass 68)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **417 pass, 0 fail** across 66 files in `7.97s` (all prior tests + 1 Pass 67 audit test + 4 new tests in `src/lib/pass68.test.ts`).
+- **ESLint (`lint_applet` / `npm run lint`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled` (`0 errors`).
+- **Unresolved Items**: None.
+
+
+
+
+
 

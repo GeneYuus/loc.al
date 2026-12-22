@@ -9,7 +9,7 @@ const extraArgs = process.argv.slice(2);
 const targets = extraArgs.length > 0 ? extraArgs : ['.'];
 
 const exitCode = withTaskLock('lint', () => {
-  const env = applyHeapCap(process.env, '512');
+  const env = applyHeapCap(process.env, '768');
   const result = fs.existsSync(localEslintBin)
     ? spawnSync(process.execPath, [localEslintBin, ...targets], {
         stdio: 'inherit',

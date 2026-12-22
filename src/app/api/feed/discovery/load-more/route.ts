@@ -5,8 +5,9 @@ import {
   ensureDbAndOwner,
 } from "@/lib/api-helpers";
 import { normalizeRemoteBlock } from "@/lib/arena-bridge-core";
+import { resolveArenaTokenForUser } from "@/lib/arena-credentials";
 import { normalizeArenaActivity } from "@/lib/arena-mirror";
-import { createArenaV3ClientForUser } from "@/lib/arena-v3-client";
+import { createArenaV3Client } from "@/lib/arena-v3-client";
 import { getOptionalSession, isAllowedCookieOrigin } from "@/lib/auth";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { cacheDemoDiscoveryBlocks } from "@/lib/demo-store";
@@ -71,7 +72,9 @@ export async function POST(request: NextRequest) {
         ? body.nextCursor.trim()
         : undefined;
 
-    const client = await createArenaV3ClientForUser(actorUserId, {
+    const resolvedCred = await resolveArenaTokenForUser(actorUserId);
+    const client = createArenaV3Client({
+      resolved: resolvedCred,
       mode: "interactive",
     });
     if (!client.isAuthenticated) {
@@ -142,20 +145,26 @@ export async function POST(request: NextRequest) {
     }
 
     // Default: paginate the signed-in user's live Are.na network feed (excluding own actions)
-    let myArenaUserId: number | null = null;
-    let myArenaSlug: string | null = null;
-    try {
-      const me = await client.me.get();
-      myArenaUserId = me.id ?? null;
-      myArenaSlug = me.slug ?? null;
-    } catch {
-      // Non-fatal fallback
-    }
+    let myArenaUserId: number | null = resolvedCred.arenaUserId ?? null;
+    let myArenaSlug: string | null = resolvedCred.arenaUsername ?? null;
 
-    const feedRes = await client.me.feed({
+    const feedPromise = client.me.feed({
       limit: 30,
       ...(nextCursor ? { next: nextCursor } : {}),
     });
+
+    const [meRes, feedRes] =
+      myArenaUserId !== null && myArenaSlug
+        ? [null, await feedPromise]
+        : await Promise.all([
+            client.me.get().catch(() => null),
+            feedPromise,
+          ]);
+
+    if (meRes) {
+      myArenaUserId = meRes.id ?? myArenaUserId;
+      myArenaSlug = meRes.slug ?? myArenaSlug;
+    }
 
     const activities = (feedRes.data ?? []).map((activity) =>
       normalizeArenaActivity(activity)

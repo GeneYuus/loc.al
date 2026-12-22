@@ -231,10 +231,10 @@ export function NotificationsWorkspace() {
       <main className="arena-page-shell">
         <header className="flex flex-col justify-between gap-4 border-b border-arena-border pb-6 sm:flex-row sm:items-end">
           <div className="min-w-0 space-y-1.5">
-            <h1 className="text-2xl font-medium tracking-tight text-arena-fg md:text-3xl">
+            <h1 className="text-2xl font-medium tracking-tight text-arena-fg md:text-4xl">
               Notifications
             </h1>
-            <p className="text-xs text-arena-fg-muted">
+            <p className="text-[13px] text-arena-fg-muted">
               Live Are.na activity notifications alongside local sync and
               auto-prune archive events.
               {unreadCount > 0 && (
@@ -256,7 +256,7 @@ export function NotificationsWorkspace() {
                   type="button"
                   disabled={markingAll}
                   onClick={() => void handleMarkAllRead()}
-                  className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-arena-fg bg-arena-fg px-3 py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:opacity-50"
+                  className="inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3.5 text-[13px] font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:opacity-50"
                 >
                   <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>
@@ -268,7 +268,7 @@ export function NotificationsWorkspace() {
                 type="button"
                 disabled={loading}
                 onClick={() => setReloadTick((t) => t + 1)}
-                className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
+                className="inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 text-[13px] font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
               >
                 <RefreshCw
                   className={cn(

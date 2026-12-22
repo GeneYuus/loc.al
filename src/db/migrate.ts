@@ -435,6 +435,13 @@ const STARTUP_DDL_STATEMENTS: readonly string[] = [
      AND ch_owner.is_local_owner = false
      AND ch_owner.password_hash IS NULL
      AND (conn_actor.is_local_owner = true OR conn_actor.password_hash IS NOT NULL);`,
+  `ALTER TABLE blocks ADD COLUMN IF NOT EXISTS blur_data_url text;`,
+  `ALTER TABLE discovery_items ADD COLUMN IF NOT EXISTS blur_data_url text;`,
+  `CREATE INDEX IF NOT EXISTS connections_channel_connected_idx ON connections(channel_id, connected_at DESC);`,
+  `CREATE INDEX IF NOT EXISTS blocks_author_type_created_idx ON blocks(author_id, type, created_at DESC);`,
+  `CREATE INDEX IF NOT EXISTS blocks_author_type_updated_idx ON blocks(author_id, type, updated_at DESC);`,
+  `CREATE INDEX IF NOT EXISTS channels_owner_visibility_updated_idx ON channels(owner_id, visibility, updated_at DESC);`,
+  `CREATE INDEX IF NOT EXISTS discovery_items_source_conn_pub_idx ON discovery_items(source, connections_count DESC, published_at DESC);`,
 ];
 
 /**

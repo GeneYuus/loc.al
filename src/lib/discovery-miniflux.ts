@@ -244,6 +244,7 @@ export async function syncMinifluxForUser(
       authorSlug: null,
       remoteThumbUrl,
       thumbPath: thumb?.thumbPath ?? null,
+      blurDataUrl: thumb?.blurDataUrl ?? null,
       thumbBytes: thumb?.thumbBytes ?? 0,
       connectionsCount: 0,
       publishedAt: validPublished,

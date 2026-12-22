@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAppChrome } from "@/components/AppChrome";
+import { ArenaChannelTile } from "@/components/ArenaChannelTile";
 import { ArenaFilterRail } from "@/components/ArenaFilterRail";
 import { useAuth } from "@/components/AuthProvider";
 import { BlockHoverOverlay } from "@/components/BlockHoverOverlay";
@@ -13,6 +14,7 @@ import {
   useInfiniteScrollBatch,
 } from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
+import { ProgressiveBlockImage } from "@/components/ProgressiveBlockImage";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import { generateDiscoverySeed } from "@/lib/feed-ranker";
 import { toMediaUrl } from "@/lib/media-url";
@@ -24,7 +26,6 @@ import {
   channelRouteKey,
   createRoutePrefetchHandlers,
 } from "@/lib/route-cache";
-import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   BlockSummary,
   ChannelSummary,
@@ -43,30 +44,6 @@ export interface DiscoveryFeedPanelProps {
   onVaultUpdated?: () => void;
   onChannelCreated?: (channel: ChannelSummary) => void;
 }
-
-const VISIBILITY_BORDER: Record<ChannelVisibility, string> = {
-  open: "border-arena-open-border",
-  closed: "border-arena-border-strong",
-  private: "border-arena-private-border",
-};
-
-const VISIBILITY_TITLE: Record<ChannelVisibility, string> = {
-  open: "text-arena-open-fg",
-  closed: "text-arena-fg",
-  private: "text-arena-private-fg",
-};
-
-const VISIBILITY_AUTHOR: Record<ChannelVisibility, string> = {
-  open: "text-arena-open-fg",
-  closed: "text-arena-fg-secondary",
-  private: "text-arena-private-fg",
-};
-
-const VISIBILITY_META: Record<ChannelVisibility, string> = {
-  open: "text-arena-open-fg/85",
-  closed: "text-arena-fg-muted",
-  private: "text-arena-private-fg/85",
-};
 
 function formatRelativeVerbose(iso: string): string {
   const ms = new Date(iso).getTime();
@@ -904,19 +881,19 @@ export function DiscoveryFeedPanel({
           </div>
 
           {/* Quiet Right-Aligned Secondary Controls */}
-          <div className="flex shrink-0 flex-wrap items-center gap-4 pt-0.5 text-[11px] text-arena-fg-subtle">
-            <label className="inline-flex cursor-pointer items-center gap-1.5 transition-colors hover:text-arena-fg-muted">
+          <div className="flex shrink-0 flex-wrap items-center gap-4 pt-0.5 text-[13px] text-arena-fg-muted">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 transition-colors hover:text-arena-fg">
               <input
                 type="checkbox"
                 checked={includeMyBlocks}
                 onChange={(e) => handleToggleIncludeMyBlocks(e.target.checked)}
-                className="h-3 w-3 cursor-pointer accent-[var(--arena-fg)]"
+                className="h-3.5 w-3.5 cursor-pointer accent-[var(--arena-fg)]"
               />
               <span>Include my blocks</span>
             </label>
             <Link
               href="/settings#discovery-cache"
-              className="transition-colors hover:text-arena-fg-muted"
+              className="transition-colors hover:text-arena-fg"
             >
               Cache settings
             </Link>
@@ -942,7 +919,7 @@ export function DiscoveryFeedPanel({
             onChange={handleSelectSort}
           />
 
-          <div className="flex items-center justify-between pt-1 text-xs">
+          <div className="flex items-center justify-between pt-1 text-[13px]">
             <label className="inline-flex cursor-pointer items-center gap-2 text-arena-fg-secondary">
               <input
                 type="checkbox"
@@ -988,12 +965,12 @@ export function DiscoveryFeedPanel({
                 ? "No channels in Explore yet."
                 : "Nothing in Explore yet."}
           </p>
-          <div className="mt-5 flex flex-wrap items-center justify-center gap-3 text-xs">
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-3 text-[13px]">
             {!includeMyBlocks && (
               <button
                 type="button"
                 onClick={() => handleToggleIncludeMyBlocks(true)}
-                className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg px-4 py-2 font-medium text-arena-fg transition-colors hover:bg-arena-surface"
+                className="inline-flex h-9 cursor-pointer items-center rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg px-3.5 font-medium text-arena-fg transition-colors hover:bg-arena-surface"
               >
                 Include my blocks
               </button>
@@ -1003,7 +980,7 @@ export function DiscoveryFeedPanel({
                 type="button"
                 disabled={arenaLoading}
                 onClick={() => void handleLoadMoreFromArena()}
-                className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 font-medium text-arena-bg"
+                className="inline-flex h-9 cursor-pointer items-center rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3.5 font-medium text-arena-bg"
               >
                 {arenaLoading ? "Loading..." : "Load Are.na Feed"}
               </button>
@@ -1011,7 +988,7 @@ export function DiscoveryFeedPanel({
               <button
                 type="button"
                 onClick={openArenaConnect}
-                className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 font-medium text-arena-bg"
+                className="inline-flex h-9 cursor-pointer items-center rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3.5 font-medium text-arena-bg"
               >
                 Connect Are.na
               </button>
@@ -1035,52 +1012,17 @@ export function DiscoveryFeedPanel({
                     key={entry.key}
                     className="group flex min-w-0 flex-col"
                   >
-                    <Link
+                    <ArenaChannelTile
                       href={`/${encodeURIComponent(channel.ownerUsername)}/${encodeURIComponent(channel.slug)}`}
-                      {...createRoutePrefetchHandlers(
+                      prefetchHandlers={createRoutePrefetchHandlers(
                         channelRouteKey(channel.slug)
                       )}
-                      className={cn(
-                        "flex aspect-square w-full flex-col items-center justify-center rounded-[var(--arena-radius-1)] border bg-arena-bg p-5 text-center transition-colors hover:bg-arena-surface/35",
-                        VISIBILITY_BORDER[channel.visibility]
-                      )}
-                    >
-                      <h2
-                        className={cn(
-                          "arena-wrap-anywhere line-clamp-3 text-[19px] font-normal leading-snug tracking-tight min-[521px]:text-[21px]",
-                          VISIBILITY_TITLE[channel.visibility]
-                        )}
-                      >
-                        {channel.title}
-                      </h2>
-                      <p
-                        className={cn(
-                          "mt-2 max-w-full truncate text-xs font-semibold",
-                          VISIBILITY_AUTHOR[channel.visibility]
-                        )}
-                      >
-                        by {authorLabel}
-                      </p>
-                      <p
-                        className={cn(
-                          "mt-0.5 text-xs",
-                          VISIBILITY_META[channel.visibility]
-                        )}
-                      >
-                        {channel.blockCount}{" "}
-                        {channel.blockCount === 1 ? "block" : "blocks"}
-                      </p>
-                      {relTime && (
-                        <p
-                          className={cn(
-                            "mt-0.5 max-w-full truncate text-xs",
-                            VISIBILITY_META[channel.visibility]
-                          )}
-                        >
-                          {relTime}
-                        </p>
-                      )}
-                    </Link>
+                      title={channel.title}
+                      ownerLabel={authorLabel}
+                      blockCount={channel.blockCount}
+                      visibility={channel.visibility}
+                      subtitle={relTime || null}
+                    />
                   </article>
                 );
               }
@@ -1138,25 +1080,28 @@ export function DiscoveryFeedPanel({
                       className="flex h-full w-full cursor-pointer items-center justify-center text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-arena-focus"
                     >
                       {previewSrc ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
+                        <ProgressiveBlockImage
                           src={previewSrc}
+                          blurSrc={item.blurDataUrl ?? null}
                           alt={item.title || "Block preview"}
-                          loading={entryIdx < 4 ? "eager" : "lazy"}
-                          decoding="async"
-                          fetchPriority={entryIdx < 4 ? "high" : undefined}
-                          referrerPolicy="no-referrer"
+                          width={
+                            item.width && item.height ? item.width : undefined
+                          }
+                          height={
+                            item.width && item.height ? item.height : undefined
+                          }
+                          priority={entryIdx < 12}
                           onError={() =>
                             handleExploreImageError(item, previewSrc)
                           }
                           className="max-h-full max-w-full object-contain"
                         />
                       ) : (
-                        <div className="flex h-full w-full flex-col justify-between p-4">
-                          <p className="arena-wrap-anywhere line-clamp-6 text-xs leading-relaxed text-arena-fg">
+                        <div className="flex h-full w-full flex-col justify-between p-6">
+                          <p className="arena-wrap-anywhere line-clamp-6 text-sm leading-relaxed text-arena-fg">
                             {excerpt || item.title || "Untitled"}
                           </p>
-                          <span className="truncate text-[10px] text-arena-fg-subtle">
+                          <span className="truncate text-xs text-arena-fg-muted">
                             {item.type}
                           </span>
                         </div>
@@ -1185,12 +1130,12 @@ export function DiscoveryFeedPanel({
 
                   </div>
 
-                  {/* Quiet single-line centered caption matching real Are.na */}
-                  <div className="mt-[10px] min-h-[20px] px-1 text-center">
+                  {/* Quiet centered caption matching real Are.na */}
+                  <div className="mt-[10px] min-h-[36px] px-1 text-center">
                     <button
                       type="button"
                       onClick={() => openExploreBlock(item, blockIdx)}
-                      className="max-w-full cursor-pointer truncate text-xs font-normal text-arena-fg-muted transition-colors hover:text-arena-fg hover:underline"
+                      className="max-w-full cursor-pointer truncate text-[13px] font-normal text-arena-fg-secondary transition-colors group-hover:text-arena-fg hover:underline"
                     >
                       {displayCaption}
                     </button>

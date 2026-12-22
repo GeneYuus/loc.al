@@ -362,13 +362,21 @@ describe("Pass 9 — createArenaV3Fetch middleware (User-Agent, 429 retry, ETag/
       },
     });
 
-    // 1. Cold GET stores ETag
+    // 1. Cold GET stores ETag and SWR record
     const first = await authFetch("https://api.are.na/v3/channels/private-board");
     assert.equal(first.status, 200);
     assert.deepEqual(await first.json(), { id: 88, title: "Private Board" });
     assert.equal(seenIfNoneMatch[0], null);
 
-    // 2. Second GET sends If-None-Match and converts 304 -> 200 cached JSON body
+    // 2a. Immediate repeat within fresh SWR TTL returns 0ms scope-partitioned HIT
+    const freshHit = await authFetch("https://api.are.na/v3/channels/private-board");
+    assert.equal(freshHit.status, 200);
+    assert.equal(freshHit.headers.get("x-loc-al-cache"), "HIT");
+    assert.deepEqual(await freshHit.json(), { id: 88, title: "Private Board" });
+    assert.equal(getCalls, 1);
+
+    // 2b. Once expired, GET sends If-None-Match and converts 304 -> 200 cached JSON body
+    now += 60 * 60 * 1000 + 1_000;
     const second = await authFetch("https://api.are.na/v3/channels/private-board");
     assert.equal(second.status, 200);
     assert.equal(second.headers.get("x-loc-al-cache"), "REVALIDATED");

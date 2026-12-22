@@ -205,7 +205,7 @@ describe("Pass 48: 60/120fps render isolation, streaming sync I/O & split worker
     assert.match(profileWs, /ProfileEditModal/);
 
     const globalsCss = readRepoFile("src/app/globals.css");
-    assert.match(globalsCss, /contain-intrinsic-size:\s*auto var\(--arena-grid-min-col,\s*260px\)/);
+    assert.match(globalsCss, /contain-intrinsic-size:\s*auto var\(--arena-grid-min-col,\s*315px\)/);
 
     // 3. Streaming hash, Sharp concurrency cap, sync batching & per-channel locks
     const storageSrc = readRepoFile("src/lib/storage.ts");

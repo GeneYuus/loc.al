@@ -210,8 +210,8 @@ describe("Pass 62 — TopBar Logo/Avatar Spacing, Are.na Avatar Sync & Profile F
     const profileSrc = readSrc("src/components/ProfileWorkspace.tsx");
     const followingSrc = readSrc("src/components/FollowingWorkspace.tsx");
 
-    // Circular 44px avatar next to profile header
-    assert.match(profileSrc, /h-11 w-11 shrink-0 rounded-full border border-arena-border/);
+    // Circular 48px avatar next to profile header (lifted from 44px in Pass 67)
+    assert.match(profileSrc, /h-12 w-12 shrink-0 rounded-full border border-arena-border/);
     assert.match(profileSrc, /ProfileHeaderAvatar/);
 
     // Clickable Following & Followers links in Info & View rail

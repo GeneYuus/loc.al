@@ -42,9 +42,9 @@ describe("Pass 37 — Unified Are.na Margins, 3-Tier Visual Spacing, 4-Slot Mobi
     assert.match(css, /--arena-page-px:\s*clamp\(20px,\s*3vw,\s*48px\)/);
     assert.match(css, /--arena-page-pt:\s*clamp\(24px,\s*2\.6vw,\s*36px\)/);
     assert.match(css, /--arena-section-gap:\s*clamp\(24px,\s*2\.8vw,\s*38px\)/);
-    assert.match(css, /--arena-grid-gap-x:\s*28px/);
-    assert.match(css, /--arena-grid-gap-y:\s*48px/);
-    assert.match(css, /--arena-grid-min-col:\s*260px/);
+    assert.match(css, /--arena-grid-gap-x:\s*24px/);
+    assert.match(css, /--arena-grid-gap-y:\s*44px/);
+    assert.match(css, /--arena-grid-min-col:\s*315px/);
     assert.match(css, /\[data-density="compact"\]/);
     assert.match(css, /\[data-density="spacious"\]/);
     assert.match(css, /calc\(env\(safe-area-inset-top\)\s*\+\s*20px\)/);

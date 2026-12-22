@@ -129,6 +129,9 @@ interface DemoBlockRecord {
   altText: string | null;
   localFilePath: string | null;
   thumbFilePath: string | null;
+  blurDataUrl?: string | null;
+  smallImageUrl?: string | null;
+  squareImageUrl?: string | null;
   mimeType: string | null;
   fileSizeBytes: number | null;
   width: number | null;
@@ -178,6 +181,9 @@ interface DemoDiscoveryRecord {
   authorSlug: string | null;
   thumbPath: string | null;
   remoteThumbUrl: string | null;
+  blurDataUrl?: string | null;
+  width?: number | null;
+  height?: number | null;
   thumbSizeBytes: number;
   connectionsCount: number;
   publishedAt: string;
@@ -582,6 +588,7 @@ async function createSeedDemoStore(): Promise<DemoStoreData> {
       altText: "Monolith Grid Study 01 architectural grid specimen",
       localFilePath: imgGrid.localFilePath,
       thumbFilePath: imgGrid.thumbFilePath,
+      blurDataUrl: imgGrid.blurDataUrl,
       mimeType: imgGrid.mimeType,
       fileSizeBytes: imgGrid.fileSizeBytes,
       width: imgGrid.width,
@@ -606,6 +613,7 @@ async function createSeedDemoStore(): Promise<DemoStoreData> {
       altText: "Modular Index Card No. 42 specimen",
       localFilePath: imgCard.localFilePath,
       thumbFilePath: imgCard.thumbFilePath,
+      blurDataUrl: imgCard.blurDataUrl,
       mimeType: imgCard.mimeType,
       fileSizeBytes: imgCard.fileSizeBytes,
       width: imgCard.width,
@@ -630,6 +638,7 @@ async function createSeedDemoStore(): Promise<DemoStoreData> {
       altText: "Swiss typographic proportion specimen Aa",
       localFilePath: imgType.localFilePath,
       thumbFilePath: imgType.thumbFilePath,
+      blurDataUrl: imgType.blurDataUrl,
       mimeType: imgType.mimeType,
       fileSizeBytes: imgType.fileSizeBytes,
       width: imgType.width,
@@ -654,6 +663,7 @@ async function createSeedDemoStore(): Promise<DemoStoreData> {
       altText: "Acoustic Horizon concentric circle diagram",
       localFilePath: imgWaves.localFilePath,
       thumbFilePath: imgWaves.thumbFilePath,
+      blurDataUrl: imgWaves.blurDataUrl,
       mimeType: imgWaves.mimeType,
       fileSizeBytes: imgWaves.fileSizeBytes,
       width: imgWaves.width,
@@ -678,6 +688,7 @@ async function createSeedDemoStore(): Promise<DemoStoreData> {
       altText: "Pavilion colonnade elevation drawing",
       localFilePath: imgColonnade.localFilePath,
       thumbFilePath: imgColonnade.thumbFilePath,
+      blurDataUrl: imgColonnade.blurDataUrl,
       mimeType: imgColonnade.mimeType,
       fileSizeBytes: imgColonnade.fileSizeBytes,
       width: imgColonnade.width,
@@ -774,6 +785,7 @@ async function createSeedDemoStore(): Promise<DemoStoreData> {
       altText: "Preview card for Are.na about page",
       localFilePath: imgLinkArena.localFilePath,
       thumbFilePath: imgLinkArena.thumbFilePath,
+      blurDataUrl: imgLinkArena.blurDataUrl,
       mimeType: imgLinkArena.mimeType,
       fileSizeBytes: imgLinkArena.fileSizeBytes,
       width: imgLinkArena.width,
@@ -798,6 +810,7 @@ async function createSeedDemoStore(): Promise<DemoStoreData> {
       altText: "Preview card for Local-First Software essay",
       localFilePath: imgLinkLocalFirst.localFilePath,
       thumbFilePath: imgLinkLocalFirst.thumbFilePath,
+      blurDataUrl: imgLinkLocalFirst.blurDataUrl,
       mimeType: imgLinkLocalFirst.mimeType,
       fileSizeBytes: imgLinkLocalFirst.fileSizeBytes,
       width: imgLinkLocalFirst.width,
@@ -846,6 +859,7 @@ async function createSeedDemoStore(): Promise<DemoStoreData> {
       altText: "Ambient Study 04 media poster frame",
       localFilePath: imgMediaPreview.localFilePath,
       thumbFilePath: imgMediaPreview.thumbFilePath,
+      blurDataUrl: imgMediaPreview.blurDataUrl,
       mimeType: imgMediaPreview.mimeType,
       fileSizeBytes: imgMediaPreview.fileSizeBytes,
       width: imgMediaPreview.width,
@@ -1086,6 +1100,9 @@ async function createSeedDemoStore(): Promise<DemoStoreData> {
       authorSlug: "studio-index",
       thumbPath: imgCard.localFilePath,
       remoteThumbUrl: null,
+      blurDataUrl: imgCard.blurDataUrl,
+      width: imgCard.width,
+      height: imgCard.height,
       thumbSizeBytes: imgCard.fileSizeBytes,
       connectionsCount: 14,
       publishedAt: hoursAgo(6),
@@ -1106,6 +1123,9 @@ async function createSeedDemoStore(): Promise<DemoStoreData> {
       authorSlug: "local",
       thumbPath: imgWaves.localFilePath,
       remoteThumbUrl: null,
+      blurDataUrl: imgWaves.blurDataUrl,
+      width: imgWaves.width,
+      height: imgWaves.height,
       thumbSizeBytes: imgWaves.fileSizeBytes,
       connectionsCount: 2,
       publishedAt: hoursAgo(18),
@@ -1592,6 +1612,9 @@ function toBlockSummary(
     altText: block.altText,
     localFilePath: block.localFilePath,
     thumbFilePath: block.thumbFilePath,
+    blurDataUrl: block.blurDataUrl ?? null,
+    smallImageUrl: block.smallImageUrl ?? null,
+    squareImageUrl: block.squareImageUrl ?? null,
     mimeType: block.mimeType,
     fileSizeBytes: block.fileSizeBytes,
     width: block.width,
@@ -2132,6 +2155,7 @@ export async function getDemoBlockDetail(blockId: string): Promise<BlockDetail |
             altText: null,
             localFilePath: cached.thumbPath || cached.remoteThumbUrl,
             thumbFilePath: cached.thumbPath || cached.remoteThumbUrl,
+            blurDataUrl: cached.blurDataUrl ?? null,
             mimeType: null,
             fileSizeBytes: cached.thumbSizeBytes || null,
             width: null,
@@ -2222,6 +2246,7 @@ export async function createDemoBlock(input: {
   altText?: string | null;
   localFilePath?: string | null;
   thumbFilePath?: string | null;
+  blurDataUrl?: string | null;
   mimeType?: string | null;
   fileSizeBytes?: number | null;
   width?: number | null;
@@ -2251,6 +2276,7 @@ export async function createDemoBlock(input: {
     altText: input.altText ?? null,
     localFilePath: input.localFilePath ?? null,
     thumbFilePath: input.thumbFilePath ?? null,
+    blurDataUrl: input.blurDataUrl ?? null,
     mimeType: input.mimeType ?? null,
     fileSizeBytes: input.fileSizeBytes ?? null,
     width: input.width ?? null,
@@ -2929,6 +2955,9 @@ interface RawDemoDiscoveryCandidate extends DiscoveryRankCandidate {
   authorSlug: string | null;
   thumbPath: string | null;
   remoteThumbUrl: string | null;
+  blurDataUrl: string | null;
+  width: number | null;
+  height: number | null;
   localFilePath: string | null;
   originalImageUrl: string | null;
   attachmentUrl: string | null;
@@ -3001,6 +3030,9 @@ export async function getDemoDiscoveryFeed(options: {
       authorSlug: block.authorUsername || author.username,
       thumbPath: block.thumbFilePath || block.localFilePath,
       remoteThumbUrl: null,
+      blurDataUrl: block.blurDataUrl ?? null,
+      width: block.width ?? null,
+      height: block.height ?? null,
       localFilePath: block.localFilePath,
       originalImageUrl: null,
       attachmentUrl: null,
@@ -3041,6 +3073,9 @@ export async function getDemoDiscoveryFeed(options: {
         authorSlug: item.authorSlug,
         thumbPath: item.thumbPath,
         remoteThumbUrl: item.remoteThumbUrl,
+        blurDataUrl: item.blurDataUrl ?? null,
+        width: item.width ?? null,
+        height: item.height ?? null,
         localFilePath: item.thumbPath || item.remoteThumbUrl,
         originalImageUrl: item.remoteThumbUrl,
         attachmentUrl: null,
@@ -3079,6 +3114,9 @@ export async function getDemoDiscoveryFeed(options: {
     authorSlug: entry.item.authorSlug,
     thumbPath: entry.item.thumbPath,
     remoteThumbUrl: entry.item.remoteThumbUrl,
+    blurDataUrl: entry.item.blurDataUrl,
+    width: entry.item.width,
+    height: entry.item.height,
     localFilePath: entry.item.localFilePath,
     originalImageUrl: entry.item.originalImageUrl,
     attachmentUrl: entry.item.attachmentUrl,
@@ -3152,8 +3190,11 @@ export async function promoteDemoDiscoveryItem(input: {
       sourceUrl: item.sourceUrl,
       localFilePath: imageRef,
       thumbFilePath: item.remoteThumbUrl && item.thumbPath ? item.thumbPath : imageRef,
+      blurDataUrl: item.blurDataUrl ?? null,
       mimeType: item.thumbPath?.endsWith(".svg") ? "image/svg+xml" : null,
       fileSizeBytes: item.thumbSizeBytes || null,
+      width: item.width ?? null,
+      height: item.height ?? null,
     });
     blockId = created.block.id;
     store.discoveryItems.splice(discIdx, 1);
@@ -3426,6 +3467,8 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
       demoBlock.thumbFilePath = isAnimatedGif
         ? null
         : (demoBlock.thumbFilePath || thumbRef);
+      demoBlock.smallImageUrl = remote.smallImageUrl ?? demoBlock.smallImageUrl ?? null;
+      demoBlock.squareImageUrl = remote.squareImageUrl ?? demoBlock.squareImageUrl ?? null;
       demoBlock.mimeType = resolvedMime ?? demoBlock.mimeType;
       demoBlock.fileSizeBytes =
         remote.attachmentFileSize ?? demoBlock.fileSizeBytes;
@@ -3455,6 +3498,8 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
         altText: remote.title,
         localFilePath: fileRef,
         thumbFilePath: thumbRef,
+        smallImageUrl: remote.smallImageUrl ?? null,
+        squareImageUrl: remote.squareImageUrl ?? null,
         mimeType: resolvedMime,
         fileSizeBytes: remote.attachmentFileSize,
         width: null,
@@ -3931,6 +3976,8 @@ export async function connectDemoBridgedBlock(input: {
       altText: input.block.title,
       localFilePath: fileRef,
       thumbFilePath: thumbRef,
+      smallImageUrl: input.block.smallImageUrl ?? null,
+      squareImageUrl: input.block.squareImageUrl ?? null,
       mimeType: input.block.attachmentContentType,
       fileSizeBytes: input.block.attachmentFileSize,
       width: null,

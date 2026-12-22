@@ -256,6 +256,7 @@ async function loadBlockDetail(
     altText: row.block.altText,
     localFilePath: row.block.localFilePath,
     thumbFilePath: row.block.thumbFilePath,
+    blurDataUrl: row.block.blurDataUrl,
     fallbackMediaUrls: extractFallbackMediaUrlsFromSnapshot(
       row.block.arenaSnapshotJson
     ),

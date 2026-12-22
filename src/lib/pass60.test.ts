@@ -59,7 +59,7 @@ describe("Pass 60 — Full-App Are.na Aesthetic Cohesion, Radius Normalization &
     assert.doesNotMatch(following, /Are\.na users following/);
     assert.doesNotMatch(following, /\brounded-\[[23]px\]/);
     assert.match(following, /className="arena-block-grid"/);
-    assert.match(following, /aspect-square w-full flex-col items-center justify-center rounded-\[var\(--arena-radius-1\)\]/);
+    assert.match(following, /<ArenaChannelTile\b/);
     assert.doesNotMatch(following, /border-t border-arena-border pt-3/);
     assert.match(following, /divide-y divide-arena-border border-b border-arena-border/);
 

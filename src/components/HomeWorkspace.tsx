@@ -17,6 +17,7 @@ import {
   useAppChrome,
   useChromeChannelCreated,
 } from "@/components/AppChrome";
+import { ArenaChannelTile } from "@/components/ArenaChannelTile";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { BlockHoverOverlay } from "@/components/BlockHoverOverlay";
@@ -28,6 +29,7 @@ import {
 } from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { MarkdownProse } from "@/components/MarkdownProse";
+import { ProgressiveBlockImage } from "@/components/ProgressiveBlockImage";
 import { formatRelativeTime } from "@/components/settings/settings-types";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import { resolveBlockPresentation } from "@/lib/block-media";
@@ -108,12 +110,6 @@ const VISIBILITY_TEXT: Record<ChannelVisibility, string> = {
   open: "text-arena-open-fg",
   closed: "text-arena-closed-fg",
   private: "text-arena-private-fg",
-};
-
-const VISIBILITY_SURFACE: Record<ChannelVisibility, string> = {
-  open: "arena-channel-open border-arena-open-border",
-  closed: "arena-channel-closed border-arena-closed-border",
-  private: "arena-channel-private border-arena-private-border",
 };
 
 function formatFeedTimestamp(iso: string): string {
@@ -245,7 +241,7 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
   return (
     <article
       className={cn(
-        "group relative flex w-[315px] max-w-full min-w-0 flex-col max-[520px]:w-full",
+        "group relative flex w-[var(--arena-grid-min-col,315px)] max-w-full min-w-0 flex-col max-[520px]:w-full",
         connectOpen && "z-30"
       )}
     >
@@ -262,25 +258,23 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
         }}
         className={cn(
           "arena-block-cell relative w-full cursor-pointer overflow-hidden text-left focus-visible:outline-2 focus-visible:outline-arena-focus",
-          useBorderedFrame ? "arena-block-frame" : "arena-block-stage",
-          effectiveType === "Channel" &&
-            block.linkedChannel &&
-            VISIBILITY_SURFACE[block.linkedChannel.visibility]
+          effectiveType === "Channel"
+            ? undefined
+            : useBorderedFrame
+              ? "arena-block-frame"
+              : "arena-block-stage"
         )}
       >
         {effectiveType === "Image" && (
           <div className="flex h-full w-full items-center justify-center bg-transparent">
             {hasThumb && previewImageUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
+              <ProgressiveBlockImage
                 src={previewImageUrl}
+                blurSrc={presentation.lowResPreviewUrl}
                 alt={block.altText || displayTitle}
                 width={intrinsicWidth}
                 height={intrinsicHeight}
-                loading={priority ? "eager" : "lazy"}
-                decoding="async"
-                fetchPriority={priority ? "high" : undefined}
-                referrerPolicy="no-referrer"
+                priority={priority}
                 onError={() => setFailedUrl(previewImageUrl)}
                 className="max-h-full max-w-full object-contain"
               />
@@ -294,17 +288,17 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
         )}
 
         {effectiveType === "Text" && (
-          <div className="relative flex h-full w-full flex-col justify-between overflow-hidden bg-arena-bg p-5">
+          <div className="relative flex h-full w-full flex-col justify-between overflow-hidden bg-arena-bg p-6">
             <div className="overflow-hidden">
               <MarkdownProse
                 content={block.contentMd || block.descriptionMd || ""}
                 compact
-                className="line-clamp-[11]"
+                className="line-clamp-[9]"
               />
             </div>
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-arena-bg to-transparent"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-arena-bg to-transparent"
             />
           </div>
         )}
@@ -312,16 +306,13 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
         {effectiveType === "Link" &&
           (hasThumb && previewImageUrl ? (
             <div className="relative flex h-full w-full items-center justify-center bg-transparent">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
+              <ProgressiveBlockImage
                 src={previewImageUrl}
+                blurSrc={presentation.lowResPreviewUrl}
                 alt={block.altText || displayTitle}
                 width={intrinsicWidth}
                 height={intrinsicHeight}
-                loading={priority ? "eager" : "lazy"}
-                decoding="async"
-                fetchPriority={priority ? "high" : undefined}
-                referrerPolicy="no-referrer"
+                priority={priority}
                 onError={() => setFailedUrl(previewImageUrl)}
                 className="max-h-full max-w-full object-contain"
               />
@@ -333,22 +324,22 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
               </span>
             </div>
           ) : (
-            <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-5">
+            <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-6">
               <div className="flex items-center justify-between gap-2 text-arena-fg-muted">
                 <Globe className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <ExternalLink className="h-3 w-3 shrink-0 opacity-60" aria-hidden="true" />
+                <ExternalLink className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden="true" />
               </div>
               <div className="space-y-1.5 overflow-hidden">
                 {displayTitle && displayTitle !== host && (
-                  <p className="line-clamp-2 text-xs font-medium text-arena-fg">
+                  <p className="line-clamp-3 text-sm font-medium leading-snug text-arena-fg">
                     {displayTitle}
                   </p>
                 )}
-                <p className="line-clamp-4 text-xs leading-relaxed text-arena-fg-secondary">
+                <p className="line-clamp-4 text-[13px] leading-relaxed text-arena-fg-secondary">
                   {presentation.webSnippet || safeSourceUrl}
                 </p>
               </div>
-              <span className="arena-mono-axis truncate text-[11px] text-arena-fg-muted">
+              <span className="arena-mono-axis truncate text-xs text-arena-fg-muted">
                 {host || "Link"}
               </span>
             </div>
@@ -357,36 +348,33 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
         {effectiveType === "Attachment" &&
           (hasThumb && previewImageUrl ? (
             <div className="relative flex h-full w-full items-center justify-center bg-transparent">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
+              <ProgressiveBlockImage
                 src={previewImageUrl}
+                blurSrc={presentation.lowResPreviewUrl}
                 alt={block.altText || displayTitle}
                 width={intrinsicWidth}
                 height={intrinsicHeight}
-                loading={priority ? "eager" : "lazy"}
-                decoding="async"
-                fetchPriority={priority ? "high" : undefined}
-                referrerPolicy="no-referrer"
+                priority={priority}
                 onError={() => setFailedUrl(previewImageUrl)}
                 className="max-h-full max-w-full object-contain"
               />
               <span
                 aria-hidden="true"
-                className="arena-mono-axis pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center rounded-[2px] bg-black/75 px-1.5 text-[10px] font-medium tracking-wide text-white uppercase"
+                className="arena-mono-axis pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center rounded-[2px] bg-black/75 px-1.5 text-[11px] font-medium tracking-wide text-white uppercase"
               >
                 {attachmentChip}
               </span>
             </div>
           ) : (
-            <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-5">
+            <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-6">
               <div className="flex items-center justify-between text-xs text-arena-fg-muted">
                 <FileText className="h-4 w-4" aria-hidden="true" />
                 <span className="arena-mono-axis uppercase">
                   {attachmentChip}
                 </span>
               </div>
-              <div className="space-y-1">
-                <p className="line-clamp-3 text-sm font-medium text-arena-fg">
+              <div className="space-y-1.5">
+                <p className="line-clamp-3 text-sm font-medium leading-snug text-arena-fg">
                   {displayTitle}
                 </p>
                 {block.fileSizeBytes ? (
@@ -395,7 +383,7 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
                   </p>
                 ) : null}
               </div>
-              <p className="arena-mono-axis truncate text-[11px] text-arena-fg-subtle">
+              <p className="arena-mono-axis truncate text-xs text-arena-fg-muted">
                 {block.mimeType || "Attachment"}
               </p>
             </div>
@@ -404,33 +392,30 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
         {effectiveType === "Media" && (
           <div className="relative flex h-full w-full items-center justify-center bg-transparent">
             {hasThumb && previewImageUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
+              <ProgressiveBlockImage
                 src={previewImageUrl}
+                blurSrc={presentation.lowResPreviewUrl}
                 alt={block.altText || displayTitle}
                 width={intrinsicWidth}
                 height={intrinsicHeight}
-                loading={priority ? "eager" : "lazy"}
-                decoding="async"
-                fetchPriority={priority ? "high" : undefined}
-                referrerPolicy="no-referrer"
+                priority={priority}
                 onError={() => setFailedUrl(previewImageUrl)}
                 className="max-h-full max-w-full object-contain"
               />
             ) : (
-              <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-5">
+              <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-6">
                 <Play className="h-4 w-4 text-arena-fg-muted" aria-hidden="true" />
-                <div className="space-y-1 overflow-hidden">
-                  <p className="line-clamp-3 text-xs font-medium text-arena-fg">
+                <div className="space-y-1.5 overflow-hidden">
+                  <p className="line-clamp-3 text-sm font-medium leading-snug text-arena-fg">
                     {displayTitle}
                   </p>
                   {presentation.webSnippet && (
-                    <p className="line-clamp-2 text-[11px] leading-relaxed text-arena-fg-secondary">
+                    <p className="line-clamp-4 text-[13px] leading-relaxed text-arena-fg-secondary">
                       {presentation.webSnippet}
                     </p>
                   )}
                 </div>
-                <span className="arena-mono-axis truncate text-[11px] text-arena-fg-muted">
+                <span className="arena-mono-axis truncate text-xs text-arena-fg-muted">
                   {host || "Media"}
                 </span>
               </div>
@@ -445,20 +430,14 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
         )}
 
         {effectiveType === "Channel" && (
-          <div className="flex h-full w-full flex-col items-center justify-center p-6 text-center">
-            <p className="arena-wrap-anywhere line-clamp-3 text-lg font-medium leading-snug">
-              {block.linkedChannel?.title || displayTitle}
-            </p>
-            <p className="mt-2 truncate text-xs opacity-80">
-              by {block.linkedChannel?.ownerUsername || block.authorUsername}
-            </p>
-            {block.linkedChannel && (
-              <p className="mt-0.5 text-xs opacity-70">
-                {block.linkedChannel.blockCount}{" "}
-                {block.linkedChannel.blockCount === 1 ? "block" : "blocks"}
-              </p>
-            )}
-          </div>
+          <ArenaChannelTile
+            title={block.linkedChannel?.title || displayTitle}
+            ownerLabel={
+              block.linkedChannel?.ownerUsername || block.authorUsername
+            }
+            blockCount={block.linkedChannel?.blockCount}
+            visibility={block.linkedChannel?.visibility ?? "closed"}
+          />
         )}
 
         {/* Minimal Are.na Hover Overlay */}
@@ -499,16 +478,16 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
         />
       )}
 
-      {/* Centered 35px caption footer */}
-      <div className="mt-[10px] min-h-[35px] px-[10px] text-center">
+      {/* Unified Are.na caption footer */}
+      <div className="mt-[10px] min-h-[36px] px-[10px] text-center">
         <button
           type="button"
           onClick={handleActivate}
-          className="block w-full cursor-pointer truncate text-xs font-medium text-arena-fg hover:underline"
+          className="block w-full cursor-pointer truncate text-[13px] font-normal text-arena-fg-secondary transition-colors group-hover:text-arena-fg hover:underline"
         >
           {displayTitle}
         </button>
-        <p className="mt-0.5 truncate text-[11px] text-arena-fg-muted">
+        <p className="mt-0.5 truncate text-xs text-arena-fg-muted">
           {authorLabel} · {effectiveType}
         </p>
       </div>
@@ -568,6 +547,8 @@ const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
     thumbFilePath: isGif
       ? null
       : block.thumbnailUrl || block.previewImageUrl,
+    smallImageUrl: block.smallImageUrl ?? null,
+    squareImageUrl: block.squareImageUrl ?? null,
     mimeType: resolvedMime,
     linkedChannelId: null,
     linkedChannel: null,
@@ -594,7 +575,7 @@ const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
   return (
     <article
       className={cn(
-        "group relative flex w-[315px] max-w-full min-w-0 flex-col max-[520px]:w-full",
+        "group relative flex w-[var(--arena-grid-min-col,315px)] max-w-full min-w-0 flex-col max-[520px]:w-full",
         isConnectOpen && "z-30"
       )}
     >
@@ -620,14 +601,11 @@ const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
         {effectiveType === "Image" && (
           <div className="flex h-full w-full items-center justify-center bg-transparent">
             {hasThumb && previewUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
+              <ProgressiveBlockImage
                 src={previewUrl}
+                blurSrc={presentation.lowResPreviewUrl}
                 alt={displayTitle}
-                loading={priority ? "eager" : "lazy"}
-                decoding="async"
-                fetchPriority={priority ? "high" : undefined}
-                referrerPolicy="no-referrer"
+                priority={priority}
                 onError={() => setFailedUrl(previewUrl)}
                 className="max-h-full max-w-full object-contain"
               />
@@ -641,17 +619,17 @@ const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
         )}
 
         {effectiveType === "Text" && (
-          <div className="relative flex h-full w-full flex-col justify-between overflow-hidden bg-arena-bg p-5">
+          <div className="relative flex h-full w-full flex-col justify-between overflow-hidden bg-arena-bg p-6">
             <div className="overflow-hidden">
               <MarkdownProse
                 content={block.contentMd || block.descriptionMd || displayTitle}
                 compact
-                className="line-clamp-[11]"
+                className="line-clamp-[9]"
               />
             </div>
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-arena-bg to-transparent"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-arena-bg to-transparent"
             />
           </div>
         )}
@@ -659,14 +637,11 @@ const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
         {effectiveType === "Link" &&
           (hasThumb && previewUrl ? (
             <div className="relative flex h-full w-full items-center justify-center bg-transparent">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
+              <ProgressiveBlockImage
                 src={previewUrl}
+                blurSrc={presentation.lowResPreviewUrl}
                 alt={displayTitle}
-                loading={priority ? "eager" : "lazy"}
-                decoding="async"
-                fetchPriority={priority ? "high" : undefined}
-                referrerPolicy="no-referrer"
+                priority={priority}
                 onError={() => setFailedUrl(previewUrl)}
                 className="max-h-full max-w-full object-contain"
               />
@@ -678,22 +653,22 @@ const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
               </span>
             </div>
           ) : (
-            <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-5">
+            <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-6">
               <div className="flex items-center justify-between gap-2 text-arena-fg-muted">
                 <Globe className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <ExternalLink className="h-3 w-3 shrink-0 opacity-60" aria-hidden="true" />
+                <ExternalLink className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden="true" />
               </div>
               <div className="space-y-1.5 overflow-hidden">
                 {displayTitle && displayTitle !== host && (
-                  <p className="line-clamp-2 text-xs font-medium text-arena-fg">
+                  <p className="line-clamp-3 text-sm font-medium leading-snug text-arena-fg">
                     {displayTitle}
                   </p>
                 )}
-                <p className="line-clamp-4 text-xs leading-relaxed text-arena-fg-secondary">
+                <p className="line-clamp-4 text-[13px] leading-relaxed text-arena-fg-secondary">
                   {presentation.webSnippet || safeSourceUrl}
                 </p>
               </div>
-              <span className="arena-mono-axis truncate text-[11px] text-arena-fg-muted">
+              <span className="arena-mono-axis truncate text-xs text-arena-fg-muted">
                 {host || "Link"}
               </span>
             </div>
@@ -702,34 +677,31 @@ const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
         {effectiveType === "Attachment" &&
           (hasThumb && previewUrl ? (
             <div className="relative flex h-full w-full items-center justify-center bg-transparent">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
+              <ProgressiveBlockImage
                 src={previewUrl}
+                blurSrc={presentation.lowResPreviewUrl}
                 alt={displayTitle}
-                loading={priority ? "eager" : "lazy"}
-                decoding="async"
-                fetchPriority={priority ? "high" : undefined}
-                referrerPolicy="no-referrer"
+                priority={priority}
                 onError={() => setFailedUrl(previewUrl)}
                 className="max-h-full max-w-full object-contain"
               />
               <span
                 aria-hidden="true"
-                className="arena-mono-axis pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center rounded-[2px] bg-black/75 px-1.5 text-[10px] font-medium tracking-wide text-white uppercase"
+                className="arena-mono-axis pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center rounded-[2px] bg-black/75 px-1.5 text-[11px] font-medium tracking-wide text-white uppercase"
               >
                 {attachmentChip}
               </span>
             </div>
           ) : (
-            <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-5">
+            <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-6">
               <div className="flex items-center justify-between text-xs text-arena-fg-muted">
                 <FileText className="h-4 w-4" aria-hidden="true" />
                 <span className="arena-mono-axis uppercase">
                   {attachmentChip}
                 </span>
               </div>
-              <div className="space-y-1">
-                <p className="line-clamp-3 text-sm font-medium text-arena-fg">
+              <div className="space-y-1.5">
+                <p className="line-clamp-3 text-sm font-medium leading-snug text-arena-fg">
                   {block.attachmentFilename || displayTitle}
                 </p>
                 {block.attachmentFileSize ? (
@@ -738,7 +710,7 @@ const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
                   </p>
                 ) : null}
               </div>
-              <p className="arena-mono-axis truncate text-[11px] text-arena-fg-subtle">
+              <p className="arena-mono-axis truncate text-xs text-arena-fg-muted">
                 {block.attachmentContentType || "Attachment"}
               </p>
             </div>
@@ -747,20 +719,30 @@ const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
         {effectiveType === "Media" && (
           <div className="relative flex h-full w-full items-center justify-center bg-transparent">
             {hasThumb && previewUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
+              <ProgressiveBlockImage
                 src={previewUrl}
+                blurSrc={presentation.lowResPreviewUrl}
                 alt={displayTitle}
-                loading={priority ? "eager" : "lazy"}
-                decoding="async"
-                fetchPriority={priority ? "high" : undefined}
-                referrerPolicy="no-referrer"
+                priority={priority}
                 onError={() => setFailedUrl(previewUrl)}
                 className="max-h-full max-w-full object-contain"
               />
             ) : (
-              <div className="p-5 text-center text-xs text-arena-fg-muted">
-                {displayTitle}
+              <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-6">
+                <Play className="h-4 w-4 text-arena-fg-muted" aria-hidden="true" />
+                <div className="space-y-1.5 overflow-hidden">
+                  <p className="line-clamp-3 text-sm font-medium leading-snug text-arena-fg">
+                    {displayTitle}
+                  </p>
+                  {presentation.webSnippet && (
+                    <p className="line-clamp-4 text-[13px] leading-relaxed text-arena-fg-secondary">
+                      {presentation.webSnippet}
+                    </p>
+                  )}
+                </div>
+                <span className="arena-mono-axis truncate text-xs text-arena-fg-muted">
+                  {host || "Media"}
+                </span>
               </div>
             )}
             <span
@@ -801,16 +783,16 @@ const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
         />
       )}
 
-      {/* Centered 35px caption footer */}
-      <div className="mt-[10px] min-h-[35px] px-[10px] text-center">
+      {/* Unified Are.na caption footer */}
+      <div className="mt-[10px] min-h-[36px] px-[10px] text-center">
         <button
           type="button"
           onClick={() => onOpenLightbox(groupKey, blockIndex)}
-          className="block w-full cursor-pointer truncate text-xs font-medium text-arena-fg hover:underline"
+          className="block w-full cursor-pointer truncate text-[13px] font-normal text-arena-fg-secondary transition-colors group-hover:text-arena-fg hover:underline"
         >
           {displayTitle}
         </button>
-        <p className="mt-0.5 truncate text-[11px] text-arena-fg-muted">
+        <p className="mt-0.5 truncate text-xs text-arena-fg-muted">
           {authorLabel} · {block.type}
         </p>
       </div>
@@ -1387,7 +1369,7 @@ export function HomeWorkspace() {
           <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
             <nav
               aria-label="Home views"
-              className="flex flex-wrap items-center gap-x-[0.5em] gap-y-1 text-[1.625rem] leading-[1.25] font-semibold tracking-[-0.015em] max-[520px]:text-[1.2rem] max-[520px]:leading-[1.45]"
+              className="flex flex-wrap items-center gap-x-[0.5em] gap-y-1 text-[1.75rem] leading-[1.25] font-semibold tracking-[-0.015em] md:text-[2rem] max-[520px]:text-[1.25rem] max-[520px]:leading-[1.45]"
             >
               <Link
                 href="/"
@@ -1458,7 +1440,7 @@ export function HomeWorkspace() {
 
             {/* Quiet inline utility controls */}
             {activeView === "feed" && arenaConnected && (
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
                 <div
                   role="group"
                   aria-label="Filter feed source"
@@ -1631,7 +1613,18 @@ export function HomeWorkspace() {
               </div>
             ) : (
               <div className="divide-y divide-arena-border">
-                {visibleFeedEntries.map((entry, entryIdx) => {
+                {(() => {
+                  const entryOffsets: number[] = [];
+                  let cardCursor = 0;
+                  for (const e of visibleFeedEntries) {
+                    entryOffsets.push(cardCursor);
+                    cardCursor +=
+                      e.source === "local"
+                        ? e.localGroup.blocks.length
+                        : e.arenaGroup.blocks.length;
+                  }
+                  return visibleFeedEntries.map((entry, entryIdx) => {
+                  const groupStartIndex = entryOffsets[entryIdx] ?? 0;
                   if (entry.source === "local") {
                     const group = entry.localGroup;
 
@@ -1702,7 +1695,7 @@ export function HomeWorkspace() {
                                   key={`${group.id}-${block.id}`}
                                   block={block}
                                   groupKey={entry.key}
-                                  priority={entryIdx === 0 && blockIdx < 4}
+                                  priority={groupStartIndex + blockIdx < 12}
                                   onOpen={handleOpenLocalFeedBlock}
                                   onNavigateChannel={handleNavigateFeedChannel}
                                   onConnectionsChanged={loadWorkspace}
@@ -1839,7 +1832,7 @@ export function HomeWorkspace() {
                                   groupKey={entry.key}
                                   blockIndex={blockIndex}
                                   connectKey={connectKey}
-                                  priority={entryIdx === 0 && blockIndex < 4}
+                                  priority={groupStartIndex + blockIndex < 12}
                                   fallbackAuthor={group.actor.name}
                                   isConnectOpen={openConnectBlockKey === connectKey}
                                   onToggleConnect={handleToggleArenaConnect}
@@ -1854,7 +1847,8 @@ export function HomeWorkspace() {
                       )}
                     </section>
                   );
-                })}
+                });
+                })()}
               </div>
             )}
 

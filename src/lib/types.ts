@@ -165,6 +165,9 @@ export interface BlockSummary {
   altText: string | null;
   localFilePath: string | null;
   thumbFilePath: string | null;
+  blurDataUrl?: string | null;
+  smallImageUrl?: string | null;
+  squareImageUrl?: string | null;
   fallbackMediaUrls?: string[];
   mimeType: string | null;
   fileSizeBytes: number | null;
@@ -266,6 +269,8 @@ export interface BridgeRemoteBlockPreview {
   sourceUrl: string | null;
   previewImageUrl: string | null;
   thumbnailUrl: string | null;
+  smallImageUrl?: string | null;
+  squareImageUrl?: string | null;
   imageContentType?: string | null;
   attachmentUrl?: string | null;
   attachmentFilename: string | null;
@@ -938,11 +943,14 @@ export interface DiscoveryFeedItem {
   authorName: string | null;
   authorSlug: string | null;
   thumbPath: string | null;
+  blurDataUrl?: string | null;
   remoteThumbUrl: string | null;
   localFilePath?: string | null;
   originalImageUrl?: string | null;
   attachmentUrl?: string | null;
   mimeType?: string | null;
+  width?: number | null;
+  height?: number | null;
   embedHtml?: string | null;
   fallbackMediaUrls?: string[];
   connectionsCount: number;

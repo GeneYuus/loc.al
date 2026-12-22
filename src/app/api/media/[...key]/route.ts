@@ -18,6 +18,7 @@ import {
   getCachedMediaAuth,
   getCachedMediaSessionUserId,
   hashMediaSessionToken,
+  matchesIfNoneMatch,
   setCachedMediaAuth,
   setCachedMediaSessionUserId,
   sniffSafeInlineMimeFromHeader,
@@ -372,7 +373,7 @@ export async function GET(
     });
 
     const ifNoneMatch = request.headers.get("if-none-match");
-    if (ifNoneMatch && ifNoneMatch.trim() === etag) {
+    if (matchesIfNoneMatch(ifNoneMatch, etag)) {
       return new NextResponse(null, { status: 304, headers: baseHeaders });
     }
   }
@@ -419,7 +420,7 @@ export async function GET(
     });
 
     const ifNoneMatch = request.headers.get("if-none-match");
-    if (ifNoneMatch && ifNoneMatch.trim() === etag) {
+    if (matchesIfNoneMatch(ifNoneMatch, etag)) {
       return new NextResponse(null, { status: 304, headers: baseHeaders });
     }
   }

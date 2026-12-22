@@ -86,7 +86,7 @@ function ProfileHeaderAvatar({
     return (
       <span
         aria-hidden="true"
-        className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-arena-border bg-arena-surface text-xs font-medium text-arena-fg-secondary"
+        className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-arena-border bg-arena-surface text-sm font-medium text-arena-fg-secondary"
       >
         {initials}
       </span>
@@ -100,7 +100,7 @@ function ProfileHeaderAvatar({
       alt={label}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className="h-11 w-11 shrink-0 rounded-full border border-arena-border bg-arena-surface object-cover"
+      className="h-12 w-12 shrink-0 rounded-full border border-arena-border bg-arena-surface object-cover"
     />
   );
 }
@@ -112,9 +112,9 @@ const VISIBILITY_TEXT: Record<ChannelVisibility, string> = {
 };
 
 const VISIBILITY_BORDER: Record<ChannelVisibility, string> = {
-  open: "border-arena-open-border",
-  closed: "border-arena-closed-border",
-  private: "border-arena-private-border",
+  open: "border-arena-open-border hover:border-arena-open-fg",
+  closed: "border-arena-closed-border hover:border-arena-fg-secondary",
+  private: "border-arena-private-border hover:border-arena-private-fg",
 };
 
 export { computeIsViewingOwnProfile };
@@ -485,6 +485,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
 
   const requestKey = `${routeKey}|${reloadTick}`;
   const loading = loadedKey !== requestKey;
+  const isRefreshing = loading && Boolean(data);
 
   useEffect(() => {
     const unsubCreated = subscribeBlockCreatedEvent(() => {
@@ -551,9 +552,6 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
 
     const cached = getCachedRoute<ProfileResponse>(routeKey, { touch: true });
     if (cached?.data?.user && reloadTick === 0) {
-      queueMicrotask(() => {
-        applyProfile(cached.data);
-      });
       if (Date.now() - cached.fetchedAt >= ROUTE_CACHE_DEFAULT_STALE_MS) {
         void fetchRouteSWR<ProfileResponse>(routeKey, fetcher, {
           signal: controller.signal,
@@ -985,7 +983,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
             </section>
           </div>
         ) : dbUnavailable || error || !data ? (
-          <section className="mx-auto my-12 max-w-lg rounded-[3px] border border-arena-border bg-arena-surface p-8">
+          <section className="mx-auto my-12 max-w-lg rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-8">
             <h1 className="text-lg font-medium text-arena-fg">
               {dbUnavailable ? "PostgreSQL not connected" : "Profile unavailable"}
             </h1>
@@ -1050,7 +1048,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                     );
                   })()}
                   <div className="min-w-0 space-y-1.5">
-                    <p className="arena-mono-axis truncate text-xs text-arena-fg-muted">
+                    <p className="arena-mono-axis truncate text-sm text-arena-fg-muted">
                       @{data.user.username}
                     </p>
                     <h1 className="arena-wrap-anywhere text-balance text-2xl font-medium tracking-tight text-arena-fg md:text-4xl">
@@ -1066,7 +1064,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                         href="https://www.are.na/settings"
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 rounded-[var(--arena-radius-1)] px-2 py-1.5 text-xs font-medium text-arena-fg-muted transition-colors hover:text-arena-fg hover:underline"
+                        className="inline-flex h-9 items-center gap-1 rounded-[var(--arena-radius-1)] px-2.5 text-[13px] font-medium text-arena-fg-muted transition-colors hover:text-arena-fg hover:underline"
                       >
                         <span>Edit on Are.na</span>
                         <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1077,7 +1075,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                         onClick={() => void handleSyncArenaProfile()}
                         title="Sync profile from Are.na"
                         aria-label="Sync profile from Are.na"
-                        className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] text-arena-fg-muted transition-colors hover:bg-arena-surface hover:text-arena-fg disabled:opacity-50"
+                        className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] text-arena-fg-muted transition-colors hover:bg-arena-surface hover:text-arena-fg disabled:opacity-50"
                       >
                         <RefreshCw
                           className={cn(
@@ -1090,7 +1088,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                       </button>
                     </div>
                     {arenaRefreshError && (
-                      <p role="alert" className="text-[11px] text-arena-private-fg">
+                      <p role="alert" className="text-xs text-arena-private-fg">
                         {arenaRefreshError}
                       </p>
                     )}
@@ -1101,7 +1099,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                     onClick={handleOpenEditProfile}
                     aria-haspopup="dialog"
                     aria-expanded={editProfileOpen}
-                    className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 self-start rounded-[3px] bg-arena-surface px-3.5 py-2 text-xs font-medium text-arena-fg-secondary transition-colors hover:bg-arena-surface-hover hover:text-arena-fg md:self-auto"
+                    className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 self-start rounded-[var(--arena-radius-1)] bg-arena-surface px-3.5 text-[13px] font-medium text-arena-fg-secondary transition-colors hover:bg-arena-surface-hover hover:text-arena-fg md:self-auto"
                   >
                     <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Edit Profile</span>
@@ -1113,10 +1111,10 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
               <div className="mt-7 grid grid-cols-1 gap-6 min-[521px]:grid-cols-2 lg:grid-cols-[minmax(200px,1.5fr)_repeat(auto-fit,minmax(130px,1fr))]">
                 {/* Info Column */}
                 <div className="min-w-0">
-                  <p className="mb-2 border-b border-arena-border pb-1.5 text-xs text-arena-fg-muted">
+                  <p className="mb-1.5 border-b border-arena-border pb-1 text-xs text-arena-fg-muted">
                     Info
                   </p>
-                  <div className="space-y-2 border-l border-arena-border pl-2.5 text-xs">
+                  <div className="space-y-2 border-l border-arena-border pl-2.5 text-[13px] leading-6">
                     {data.user.bio && (
                       <p className="arena-wrap-anywhere leading-relaxed text-arena-fg-secondary">
                         {data.user.bio}
@@ -1272,7 +1270,14 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
 
             {/* Body */}
             {activeTab === "channels" ? (
-              <section aria-label="Profile channels" className="pt-6">
+              <section
+                aria-label="Profile channels"
+                aria-busy={isRefreshing || undefined}
+                className={cn(
+                  "pt-6 transition-opacity",
+                  isRefreshing && "opacity-65"
+                )}
+              >
                 {mirrorActionNotice && (
                   <p
                     role="status"
@@ -1313,7 +1318,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                         <div
                           key={channel.id}
                           className={cn(
-                            "group min-w-0 rounded-[var(--arena-radius-1)] border bg-arena-bg transition-colors hover:border-arena-border-strong",
+                            "group min-w-0 rounded-[var(--arena-radius-1)] border bg-arena-bg transition-colors duration-150",
                             VISIBILITY_BORDER[channel.visibility]
                           )}
                         >
@@ -1329,7 +1334,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                               <div className="flex min-w-0 flex-col items-center justify-center text-center min-[769px]:px-2">
                                 <h2
                                   className={cn(
-                                    "arena-wrap-anywhere line-clamp-2 text-lg font-normal leading-snug tracking-tight",
+                                    "arena-wrap-anywhere line-clamp-2 text-[19px] font-normal leading-snug tracking-tight",
                                     VISIBILITY_TEXT[channel.visibility]
                                   )}
                                 >
@@ -1473,15 +1478,22 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                 )}
               </section>
             ) : activeTab === "blocks" ? (
-              <section aria-label="Profile authored blocks" className="pt-8">
+              <section
+                aria-label="Profile authored blocks"
+                aria-busy={isRefreshing || undefined}
+                className={cn(
+                  "pt-8 transition-opacity",
+                  isRefreshing && "opacity-65"
+                )}
+              >
                 {data.blocks.length === 0 ? (
-                  <div className="rounded-[3px] border border-arena-border bg-arena-surface px-6 py-12 text-center">
+                  <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-6 py-12 text-center">
                     <p className="text-sm text-arena-fg-secondary">
                       No authored blocks match these filters.
                     </p>
                     <Link
                       href="/"
-                      className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-arena-fg hover:underline"
+                      className="mt-4 inline-flex items-center gap-1 text-[13px] font-medium text-arena-fg hover:underline"
                     >
                       <span>Return to Feed</span>
                       <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1512,15 +1524,22 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                 )}
               </section>
             ) : (
-              <section aria-label="Collected external blocks" className="pt-8">
+              <section
+                aria-label="Collected external blocks"
+                aria-busy={isRefreshing || undefined}
+                className={cn(
+                  "pt-8 transition-opacity",
+                  isRefreshing && "opacity-65"
+                )}
+              >
                 {collectedBlocks.length === 0 ? (
-                  <div className="rounded-[3px] border border-arena-border bg-arena-surface px-6 py-10 text-center">
+                  <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-6 py-10 text-center">
                     <p className="text-sm text-arena-fg-secondary">
                       No collected blocks yet.
                     </p>
                     <Link
                       href="/?mode=explore"
-                      className="mt-3.5 inline-flex items-center gap-1.5 rounded-[3px] border border-arena-border bg-arena-bg px-3.5 py-2 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
+                      className="mt-3.5 inline-flex h-9 items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 text-[13px] font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
                     >
                       <span>Explore Are.na</span>
                       <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />

@@ -476,11 +476,11 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                       </Link>
                     </div>
 
-                    <h1 className="arena-wrap-anywhere text-2xl font-medium tracking-tight text-arena-fg md:text-3xl">
+                    <h1 className="arena-wrap-anywhere text-2xl font-medium tracking-tight text-arena-fg md:text-4xl">
                       {data.group.name}
                     </h1>
 
-                    <p className="arena-mono-axis text-xs text-arena-fg-muted">
+                    <p className="arena-mono-axis text-[13px] text-arena-fg-muted">
                       {data.group.channelCount}{" "}
                       {data.group.channelCount === 1 ? "channel" : "channels"} ·{" "}
                       {data.group.memberCount}{" "}
@@ -500,7 +500,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                     href={data.group.arenaUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface"
+                    className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 text-[13px] font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface"
                   >
                     <span>Open on Are.na</span>
                     <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
@@ -513,7 +513,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                 <div
                   role="tablist"
                   aria-label="Group sections"
-                  className="inline-flex items-center gap-1 rounded-[3px] border border-arena-border bg-arena-surface p-1"
+                  className="inline-flex items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-1"
                 >
                   {(
                     [
@@ -535,7 +535,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                       aria-selected={activeTab === tab.id}
                       onClick={() => navigateGroup({ tab: tab.id })}
                       className={cn(
-                        "cursor-pointer whitespace-nowrap rounded-[2px] px-3 py-1 text-xs font-medium transition-colors",
+                        "inline-flex h-8 cursor-pointer items-center whitespace-nowrap rounded-[2px] px-3 text-[13px] font-medium transition-colors",
                         activeTab === tab.id
                           ? "border border-arena-border bg-arena-bg text-arena-fg"
                           : "border border-transparent text-arena-fg-muted hover:text-arena-fg"
@@ -550,7 +550,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                   <div
                     role="group"
                     aria-label="Filter group contents"
-                    className="inline-flex items-center gap-1 rounded-[3px] border border-arena-border bg-arena-surface p-1"
+                    className="inline-flex items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-1"
                   >
                     {(
                       [
@@ -564,7 +564,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                         type="button"
                         onClick={() => navigateGroup({ type: opt.id })}
                         className={cn(
-                          "cursor-pointer whitespace-nowrap rounded-[2px] px-2.5 py-1 text-xs transition-colors",
+                          "inline-flex h-8 cursor-pointer items-center whitespace-nowrap rounded-[2px] px-3 text-[13px] transition-colors",
                           contentFilter === opt.id
                             ? "border border-arena-border bg-arena-bg font-medium text-arena-fg"
                             : "border border-transparent text-arena-fg-muted hover:text-arena-fg"

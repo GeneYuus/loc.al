@@ -500,7 +500,7 @@ export function OfflineVaultWorkspace() {
           <div className="flex flex-wrap items-center justify-between gap-4">
             <nav
               aria-label="Offline breadcrumb"
-              className="flex flex-wrap items-center gap-x-2 gap-y-1 text-2xl font-medium tracking-tight text-arena-fg md:text-3xl"
+              className="flex flex-wrap items-center gap-x-2 gap-y-1 text-2xl font-medium tracking-tight text-arena-fg md:text-4xl"
             >
               <Link
                 href="/"
@@ -519,7 +519,7 @@ export function OfflineVaultWorkspace() {
               onClick={() => setManageOpen(true)}
               aria-haspopup="dialog"
               aria-expanded={manageOpen}
-              className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
+              className="inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 text-[13px] font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Manage</span>
@@ -527,7 +527,7 @@ export function OfflineVaultWorkspace() {
           </div>
 
           {/* Unboxed archival metadata strip */}
-          <p className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-arena-fg-muted">
+          <p className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-arena-fg-muted">
             <HardDrive className="h-3.5 w-3.5 text-arena-fg-secondary" aria-hidden="true" />
             <span className="arena-mono-axis">{channels.length} channels</span>
             <span aria-hidden="true">·</span>
@@ -560,7 +560,7 @@ export function OfflineVaultWorkspace() {
                 onChange={(e) => setLocalQuery(e.target.value)}
                 placeholder="Filter local archive..."
                 aria-label="Filter local channels, blocks, and pruned files"
-                className="w-full border-0 bg-transparent py-1 pr-6 pl-6 text-xs text-arena-fg placeholder:text-arena-fg-muted focus:outline-none"
+                className="h-9 w-full border-0 bg-transparent pr-6 pl-6 text-[13px] text-arena-fg placeholder:text-arena-fg-muted focus:outline-none"
               />
               {localQuery && (
                 <button

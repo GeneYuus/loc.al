@@ -12,6 +12,9 @@ export const ROUTE_CACHE_MAX_ENTRIES = 64;
 export const ROUTE_CACHE_DEFAULT_STALE_MS = 30_000;
 export const ROUTE_CACHE_DEFAULT_MAX_AGE_MS = 300_000;
 export const ROUTE_PREFETCH_DEBOUNCE_MS = 80;
+export const ROUTE_CACHE_SESSION_STORAGE_KEY = "loc_al_rc_v1";
+export const ROUTE_CACHE_SESSION_MAX_ENTRIES = 24;
+export const ROUTE_CACHE_SESSION_MAX_ENTRY_BYTES = 131_072;
 
 export class RouteFetchError extends Error {
   readonly status: number;
@@ -92,6 +95,151 @@ const routeCache = new Map<string, InternalEntry>();
 const inflightRequests = new Map<string, Promise<unknown>>();
 let maxCacheEntries = ROUTE_CACHE_MAX_ENTRIES;
 let invalidationEpoch = 0;
+let sessionHydrated = false;
+
+function getSessionStorageSafe(): Storage | null {
+  try {
+    if (typeof window !== "undefined" && window.sessionStorage) {
+      return window.sessionStorage;
+    }
+    if (
+      typeof globalThis !== "undefined" &&
+      "sessionStorage" in globalThis &&
+      globalThis.sessionStorage
+    ) {
+      return globalThis.sessionStorage;
+    }
+  } catch {
+    // Ignore SecurityError / disabled storage
+  }
+  return null;
+}
+
+/**
+ * Only persist hot read-only view routes (`/api/feed`, `/api/channels`, `/api/users`)
+ * into `sessionStorage` so auth/session endpoints are never serialized to storage.
+ */
+export function isPersistableHotRouteKey(key: string): boolean {
+  if (!key || !key.startsWith("/api/")) return false;
+  if (key.startsWith("/api/auth")) return false;
+  return (
+    key === "/api/feed" ||
+    key.startsWith("/api/feed?") ||
+    key.startsWith("/api/feed/discovery") ||
+    key === "/api/channels" ||
+    key.startsWith("/api/channels?") ||
+    key.startsWith("/api/channels/") ||
+    key.startsWith("/api/users/")
+  );
+}
+
+/**
+ * Lazily hydrates hot read-route entries from `sessionStorage` once per browser
+ * reload so recent feed, channel, and profile views render instantaneously.
+ */
+export function hydrateRouteCacheFromSession(now: number = Date.now()): void {
+  if (sessionHydrated) return;
+  const storage = getSessionStorageSafe();
+  if (!storage) return;
+  sessionHydrated = true;
+
+  try {
+    const raw = storage.getItem(ROUTE_CACHE_SESSION_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return;
+
+    for (const item of parsed) {
+      if (
+        !Array.isArray(item) ||
+        item.length !== 2 ||
+        typeof item[0] !== "string" ||
+        !item[1] ||
+        typeof item[1] !== "object"
+      ) {
+        continue;
+      }
+      const [key, entry] = item as [string, Partial<InternalEntry>];
+      if (
+        !isPersistableHotRouteKey(key) ||
+        typeof entry.fetchedAt !== "number" ||
+        !Number.isFinite(entry.fetchedAt) ||
+        now - entry.fetchedAt > ROUTE_CACHE_DEFAULT_MAX_AGE_MS ||
+        !defaultShouldCache(entry.data)
+      ) {
+        continue;
+      }
+      if (!routeCache.has(key)) {
+        routeCache.set(key, {
+          data: entry.data,
+          fetchedAt: entry.fetchedAt,
+        });
+      }
+    }
+
+    while (routeCache.size > maxCacheEntries) {
+      const oldestKey = routeCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      routeCache.delete(oldestKey);
+    }
+  } catch {
+    // Ignore malformed sessionStorage payloads
+  }
+}
+
+function persistHotRoutesToSession(): void {
+  const storage = getSessionStorageSafe();
+  if (!storage) return;
+
+  try {
+    const persistable: Array<[string, InternalEntry]> = [];
+    for (const [key, entry] of routeCache.entries()) {
+      if (!isPersistableHotRouteKey(key) || !defaultShouldCache(entry.data)) {
+        continue;
+      }
+      try {
+        const serializedEntry = JSON.stringify(entry);
+        if (serializedEntry.length <= ROUTE_CACHE_SESSION_MAX_ENTRY_BYTES) {
+          persistable.push([key, entry]);
+        }
+      } catch {
+        // Skip non-serializable entries
+      }
+    }
+
+    const bounded = persistable.slice(-ROUTE_CACHE_SESSION_MAX_ENTRIES);
+    if (bounded.length === 0) {
+      storage.removeItem(ROUTE_CACHE_SESSION_STORAGE_KEY);
+      return;
+    }
+
+    try {
+      storage.setItem(ROUTE_CACHE_SESSION_STORAGE_KEY, JSON.stringify(bounded));
+    } catch {
+      // Quota fallback: keep only the 8 newest hot entries
+      try {
+        storage.setItem(
+          ROUTE_CACHE_SESSION_STORAGE_KEY,
+          JSON.stringify(bounded.slice(-8))
+        );
+      } catch {
+        // Silently ignore if sessionStorage quota is full
+      }
+    }
+  } catch {
+    // Never throw from storage persistence
+  }
+}
+
+/**
+ * Resets in-memory route cache state and session hydration flag (for unit tests
+ * simulating a fresh page reload with preserved `sessionStorage`).
+ */
+export function resetRouteCacheMemoryForTests(): void {
+  routeCache.clear();
+  inflightRequests.clear();
+  sessionHydrated = false;
+}
 
 export function defaultShouldCache(data: unknown): boolean {
   if (data === null || data === undefined) return false;
@@ -142,10 +290,11 @@ export function getCachedRoute<T>(
   options?: RouteCacheReadOptions
 ): RouteCacheEntry<T> | null {
   if (!key) return null;
+  const now = options?.now ?? Date.now();
+  hydrateRouteCacheFromSession(now);
   const entry = routeCache.get(key);
   if (!entry) return null;
 
-  const now = options?.now ?? Date.now();
   const maxAgeMs = options?.maxAgeMs ?? ROUTE_CACHE_DEFAULT_MAX_AGE_MS;
   if (now - entry.fetchedAt > maxAgeMs) {
     if (options?.touch) {
@@ -164,7 +313,8 @@ export function getCachedRoute<T>(
 }
 
 /**
- * Stores a route payload in the bounded LRU cache.
+ * Stores a route payload in the bounded LRU cache and persists hot read routes
+ * safely to `sessionStorage`.
  */
 export function setCachedRoute<T>(
   key: string,
@@ -172,6 +322,7 @@ export function setCachedRoute<T>(
   fetchedAt: number = Date.now()
 ): void {
   if (!key) return;
+  hydrateRouteCacheFromSession(fetchedAt);
   if (routeCache.has(key)) {
     routeCache.delete(key);
   }
@@ -181,6 +332,10 @@ export function setCachedRoute<T>(
     const oldestKey = routeCache.keys().next().value;
     if (oldestKey === undefined) break;
     routeCache.delete(oldestKey);
+  }
+
+  if (isPersistableHotRouteKey(key)) {
+    persistHotRoutesToSession();
   }
 }
 
@@ -308,6 +463,14 @@ export function invalidateRouteCache(prefix?: string): void {
   if (!prefix) {
     routeCache.clear();
     inflightRequests.clear();
+    const storage = getSessionStorageSafe();
+    if (storage) {
+      try {
+        storage.removeItem(ROUTE_CACHE_SESSION_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+    }
     return;
   }
   for (const key of Array.from(routeCache.keys())) {
@@ -320,6 +483,7 @@ export function invalidateRouteCache(prefix?: string): void {
       inflightRequests.delete(key);
     }
   }
+  persistHotRoutesToSession();
 }
 
 /**

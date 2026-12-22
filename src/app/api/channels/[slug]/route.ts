@@ -111,7 +111,7 @@ async function findChannelBySlugOrId(slugOrId: string) {
   return row ?? null;
 }
 
-const REMOTE_CHANNEL_TIMEOUT_MS = 12_000;
+const REMOTE_CHANNEL_TIMEOUT_MS = 6_000;
 
 async function resolveRemoteArenaChannelFallback(params: {
   slug: string;
@@ -542,6 +542,7 @@ export async function GET(
           altText: row.block.altText,
           localFilePath: row.block.localFilePath,
           thumbFilePath: row.block.thumbFilePath,
+          blurDataUrl: row.block.blurDataUrl,
           mimeType: row.block.mimeType,
           fileSizeBytes: row.block.fileSizeBytes,
           width: row.block.width,

@@ -174,10 +174,60 @@ export interface ArenaV3FetchMiddlewareOptions {
   timeoutMs?: number;
 }
 
+interface MaterializedHttpResponse {
+  status: number;
+  headers: Array<[string, string]>;
+  bodyBuffer: ArrayBuffer;
+}
+
+function buildResponseFromMaterialized(
+  m: MaterializedHttpResponse
+): Response {
+  const headers = new Headers(m.headers);
+  return new Response(m.bodyBuffer.slice(0), {
+    status: m.status,
+    headers,
+  });
+}
+
+async function materializeResponse(
+  response: Response
+): Promise<MaterializedHttpResponse> {
+  const bodyBuffer = await response.arrayBuffer();
+  const headers: Array<[string, string]> = [];
+  response.headers.forEach((value, key) => {
+    headers.push([key, value]);
+  });
+  return {
+    status: response.status,
+    headers,
+    bodyBuffer,
+  };
+}
+
+// Per-cache-store single-flight map keyed by `${scope}:GET:${canonicalUrl}` so
+// concurrent identical reads share one upstream HTTP request while remaining
+// strictly isolated across user scopes and unit test cache stores.
+const inflightByStore = new WeakMap<
+  ArenaHttpCacheStore,
+  Map<string, Promise<MaterializedHttpResponse>>
+>();
+
+function getInflightMapForStore(
+  cacheStore: ArenaHttpCacheStore
+): Map<string, Promise<MaterializedHttpResponse>> {
+  let inflightMap = inflightByStore.get(cacheStore);
+  if (!inflightMap) {
+    inflightMap = new Map<string, Promise<MaterializedHttpResponse>>();
+    inflightByStore.set(cacheStore, inflightMap);
+  }
+  return inflightMap;
+}
+
 /**
  * Builds a `fetch`-compatible middleware for Are.na API v3.0.0 that enforces:
  * 1. Mandatory `User-Agent` header injection.
- * 2. Identity-partitioned HTTP `Cache-Control` (public max-age=300) and `ETag` / `If-None-Match` (`304 Not Modified`) caching.
+ * 2. Identity-partitioned L1/L2 SWR caching (`HIT` when fresh, `STALE` + background `If-None-Match` revalidation when stale) and per-scope single-flight coalescing for both guest and authenticated users.
  * 3. Header-driven dual-bucket rate limiting (`read-minute`, `write-minute`, `write-hour`), 250–500ms write pacing, and `429` wait-until-reset retries (background) or fast-fail (interactive).
  */
 export function createArenaV3Fetch(
@@ -193,6 +243,7 @@ export function createArenaV3Fetch(
   const maxRetries =
     options.maxRetries ?? (mode === "interactive" ? 0 : MAX_429_RETRIES);
   const timeoutMs = options.timeoutMs ?? DEFAULT_ARENA_FETCH_TIMEOUT_MS;
+  const inflightMap = getInflightMapForStore(cacheStore);
 
   return async function arenaV3Fetch(
     input: RequestInfo | URL,
@@ -212,26 +263,161 @@ export function createArenaV3Fetch(
       ? buildArenaCacheKey(options.identity.identityKey, url)
       : null;
 
-    let cachedRecord: CachedArenaHttpRecord | null = null;
+    const executeUpstreamGet = async (
+      cachedRecord: CachedArenaHttpRecord | null,
+      upstreamHeaders: Headers,
+      signal?: AbortSignal | null
+    ): Promise<MaterializedHttpResponse> => {
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        await rateLimiter.acquireSlot(options.identity, method);
+
+        const response = await baseFetch(url, {
+          ...init,
+          method,
+          headers: upstreamHeaders,
+          body: undefined,
+          signal: composeTimeoutSignal(signal, timeoutMs),
+        });
+
+        const parsedRl = await rateLimiter.recordResponseHeaders(
+          options.identity,
+          response.headers,
+          method,
+          response.status
+        );
+
+        if (response.status === 429 && attempt < maxRetries) {
+          const nowMs = nowFn();
+          const waitMs = computeRateLimitWaitMs(parsedRl, attempt, { nowMs });
+          const affectedBucket =
+            parsedRl.bucket ??
+            (isWriteHttpMethod(method) ? "write-minute" : "read-minute");
+          await rateLimiter.recordPause(options.identity, affectedBucket, waitMs);
+          await sleepFn(waitMs);
+          continue;
+        }
+
+        if (response.status === 304 && cachedRecord && cacheKey) {
+          const refreshed = computeCacheRecordFromResponse({
+            cacheKey,
+            statusCode: cachedRecord.statusCode || 200,
+            headers: response.headers.get("etag")
+              ? response.headers
+              : new Headers({
+                  ...(cachedRecord.etag ? { etag: cachedRecord.etag } : {}),
+                  ...(response.headers.get("cache-control")
+                    ? { "cache-control": response.headers.get("cache-control")! }
+                    : {}),
+                }),
+            bodyJson: cachedRecord.bodyJson,
+            isAuthenticated: options.isAuthenticated,
+            nowMs: nowFn(),
+          });
+          if (refreshed) {
+            await cacheStore.set(refreshed);
+          }
+          return materializeResponse(
+            buildCachedJsonResponse(refreshed ?? cachedRecord, "REVALIDATED")
+          );
+        }
+
+        if (cacheKey && response.ok) {
+          const contentType = response.headers.get("content-type") ?? "";
+          if (contentType.toLowerCase().includes("json") || contentType === "") {
+            try {
+              const parsedBody = await response.clone().json();
+              const record = computeCacheRecordFromResponse({
+                cacheKey,
+                statusCode: response.status,
+                headers: response.headers,
+                bodyJson: parsedBody,
+                isAuthenticated: options.isAuthenticated,
+                nowMs: nowFn(),
+              });
+              if (record) {
+                await cacheStore.set(record);
+              }
+            } catch {
+              // Skip caching non-JSON payloads
+            }
+          }
+        }
+
+        return materializeResponse(response);
+      }
+
+      throw new Error("Exceeded maximum Are.na rate-limit retry attempts.");
+    };
+
+    const runSingleFlightGet = (
+      key: string,
+      cachedRecord: CachedArenaHttpRecord | null,
+      upstreamHeaders: Headers,
+      signal?: AbortSignal | null
+    ): Promise<MaterializedHttpResponse> => {
+      const existing = inflightMap.get(key);
+      if (existing) {
+        return existing;
+      }
+
+      const promise = executeUpstreamGet(
+        cachedRecord,
+        upstreamHeaders,
+        signal
+      ).finally(() => {
+        if (inflightMap.get(key) === promise) {
+          inflightMap.delete(key);
+        }
+      });
+
+      inflightMap.set(key, promise);
+      return promise;
+    };
+
     if (cacheKey) {
-      cachedRecord = await cacheStore.get(cacheKey);
+      const cachedRecord = await cacheStore.get(cacheKey);
       const nowMs = nowFn();
 
-      // Unauthenticated public reads honor Cache-Control: max-age=300, public locally
-      if (
-        cachedRecord &&
-        !options.isAuthenticated &&
-        cachedRecord.expiresAt.getTime() > nowMs
-      ) {
-        return buildCachedJsonResponse(cachedRecord, "HIT");
+      if (cachedRecord) {
+        const staleAtMs = (cachedRecord.staleAt ?? cachedRecord.expiresAt).getTime();
+        const expiresAtMs = cachedRecord.expiresAt.getTime();
+
+        // Fresh L1/L2 hit (both guest and authenticated, partitioned by scope): 0ms upstream
+        if (nowMs <= staleAtMs) {
+          return buildCachedJsonResponse(cachedRecord, "HIT");
+        }
+
+        // Stale-While-Revalidate window: return cached body immediately & revalidate in background
+        if (nowMs <= expiresAtMs) {
+          const bgHeaders = new Headers(headers);
+          if (cachedRecord.etag && !bgHeaders.has("If-None-Match")) {
+            bgHeaders.set("If-None-Match", cachedRecord.etag);
+          }
+          void runSingleFlightGet(cacheKey, cachedRecord, bgHeaders, null).catch(
+            () => {
+              // Keep stale cached view intact on background revalidation error
+            }
+          );
+          return buildCachedJsonResponse(cachedRecord, "STALE");
+        }
+
+        // Expired entry with ETag: attach conditional If-None-Match on foreground miss
+        if (cachedRecord.etag && !headers.has("If-None-Match")) {
+          headers.set("If-None-Match", cachedRecord.etag);
+        }
       }
 
-      // Conditional revalidation via If-None-Match when we have a stored ETag
-      if (cachedRecord?.etag && !headers.has("If-None-Match")) {
-        headers.set("If-None-Match", cachedRecord.etag);
-      }
+      // Single-flight foreground fetch for cache misses / expired entries
+      const materialized = await runSingleFlightGet(
+        cacheKey,
+        cachedRecord,
+        headers,
+        init?.signal
+      );
+      return buildResponseFromMaterialized(materialized);
     }
 
+    // Non-cacheable requests (POST/PUT/PATCH/DELETE or excluded GET paths)
     const requestBody =
       init?.body !== undefined
         ? init.body
@@ -269,50 +455,6 @@ export function createArenaV3Fetch(
         await rateLimiter.recordPause(options.identity, affectedBucket, waitMs);
         await sleepFn(waitMs);
         continue;
-      }
-
-      if (response.status === 304 && cachedRecord && cacheKey) {
-        const refreshed = computeCacheRecordFromResponse({
-          cacheKey,
-          statusCode: cachedRecord.statusCode || 200,
-          headers: response.headers.get("etag")
-            ? response.headers
-            : new Headers({
-                ...(cachedRecord.etag ? { etag: cachedRecord.etag } : {}),
-                ...(response.headers.get("cache-control")
-                  ? { "cache-control": response.headers.get("cache-control")! }
-                  : {}),
-              }),
-          bodyJson: cachedRecord.bodyJson,
-          isAuthenticated: options.isAuthenticated,
-          nowMs: nowFn(),
-        });
-        if (refreshed) {
-          await cacheStore.set(refreshed);
-        }
-        return buildCachedJsonResponse(refreshed ?? cachedRecord, "REVALIDATED");
-      }
-
-      if (cacheKey && response.ok) {
-        const contentType = response.headers.get("content-type") ?? "";
-        if (contentType.toLowerCase().includes("json") || contentType === "") {
-          try {
-            const parsedBody = await response.clone().json();
-            const record = computeCacheRecordFromResponse({
-              cacheKey,
-              statusCode: response.status,
-              headers: response.headers,
-              bodyJson: parsedBody,
-              isAuthenticated: options.isAuthenticated,
-              nowMs: nowFn(),
-            });
-            if (record) {
-              await cacheStore.set(record);
-            }
-          } catch {
-            // Skip caching non-JSON payloads
-          }
-        }
       }
 
       if (isWriteHttpMethod(method) && response.ok) {

@@ -293,7 +293,7 @@ const TopBarSearchBox = React.memo(function TopBarSearchBox({
   };
 
   return (
-    <div ref={searchBoxRef} className="relative min-w-0 flex-1 max-w-md">
+    <div ref={searchBoxRef} className="relative min-w-0 flex-1 max-w-xl">
       <form onSubmit={handleSearchSubmit} role="search" className="relative">
         <input
           ref={searchInputRef}
@@ -303,16 +303,16 @@ const TopBarSearchBox = React.memo(function TopBarSearchBox({
           onChange={(e) => handleQueryInput(e.target.value)}
           placeholder="Search loc.al"
           aria-label="Search loc.al channels and blocks"
-          className="w-full border-0 bg-transparent py-1 pr-7 pl-0 text-sm text-arena-fg placeholder:text-arena-fg-muted focus:outline-none"
+          className="h-9 w-full rounded-[var(--arena-radius-1)] border-0 bg-transparent px-2.5 pr-8 text-[15px] text-arena-fg placeholder:text-arena-fg-muted transition-colors hover:bg-arena-surface/70 focus:bg-arena-surface focus:outline-none"
         />
         {activeQuery ? (
           <button
             type="button"
             onClick={() => handleQueryInput("")}
             aria-label="Clear search"
-            className="absolute top-1/2 right-1 -translate-y-1/2 cursor-pointer text-arena-fg-muted hover:text-arena-fg"
+            className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer text-arena-fg-muted hover:text-arena-fg"
           >
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         ) : null}
 
@@ -348,19 +348,19 @@ const TopBarSearchBox = React.memo(function TopBarSearchBox({
                   className="fixed z-[50] overflow-hidden rounded-xl"
                 >
                   {previewLoading ? (
-                    <p className="px-3.5 py-4 text-xs text-arena-fg-muted">
+                    <p className="px-3.5 py-4 text-[13px] text-arena-fg-muted">
                       Searching &ldquo;{trimmedQuery}&rdquo;...
                     </p>
                   ) : previewChannels.length === 0 &&
                     previewBlocks.length === 0 ? (
-                    <p className="px-3.5 py-4 text-xs text-arena-fg-muted">
+                    <p className="px-3.5 py-4 text-[13px] text-arena-fg-muted">
                       No quick matches for &ldquo;{trimmedQuery}&rdquo;.
                     </p>
                   ) : (
                     <div className="max-h-[420px] divide-y divide-arena-border overflow-y-auto">
                       {previewChannels.length > 0 && (
                         <div className="py-1.5">
-                          <p className="px-3.5 py-1 text-[10px] font-medium uppercase tracking-wider text-arena-fg-subtle">
+                          <p className="px-3.5 py-1 text-[11px] font-medium uppercase tracking-wider text-arena-fg-subtle">
                             Channels
                           </p>
                           {previewChannels.map((ch) => (
@@ -368,13 +368,13 @@ const TopBarSearchBox = React.memo(function TopBarSearchBox({
                               key={ch.id}
                               href={`/${encodeURIComponent(ch.ownerUsername)}/${encodeURIComponent(ch.slug)}`}
                               onClick={() => setSearchFocused(false)}
-                              className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs transition-colors hover:bg-arena-surface"
+                              className="flex items-center justify-between gap-2 px-3.5 py-2 text-[13px] transition-colors hover:bg-arena-surface"
                             >
                               <span className="flex min-w-0 items-center gap-2">
                                 <span className={VISIBILITY_TEXT[ch.visibility]}>
                                   <ArenaIcon
                                     name={VISIBILITY_ICON[ch.visibility]}
-                                    size={11}
+                                    size={12}
                                   />
                                 </span>
                                 <span
@@ -386,7 +386,7 @@ const TopBarSearchBox = React.memo(function TopBarSearchBox({
                                   {ch.title}
                                 </span>
                               </span>
-                              <span className="arena-mono-axis shrink-0 text-[11px] text-arena-fg-muted">
+                              <span className="arena-mono-axis shrink-0 text-xs text-arena-fg-muted">
                                 {ch.blockCount}
                               </span>
                             </Link>
@@ -396,7 +396,7 @@ const TopBarSearchBox = React.memo(function TopBarSearchBox({
 
                       {previewBlocks.length > 0 && (
                         <div className="py-1.5">
-                          <p className="px-3.5 py-1 text-[10px] font-medium uppercase tracking-wider text-arena-fg-subtle">
+                          <p className="px-3.5 py-1 text-[11px] font-medium uppercase tracking-wider text-arena-fg-subtle">
                             Blocks
                           </p>
                           {previewBlocks.map((block) => {
@@ -416,9 +416,9 @@ const TopBarSearchBox = React.memo(function TopBarSearchBox({
                                     block
                                   );
                                 }}
-                                className="flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-2 text-left text-xs transition-colors hover:bg-arena-surface"
+                                className="flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-2 text-left text-[13px] transition-colors hover:bg-arena-surface"
                               >
-                                <span className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-arena-border bg-arena-surface text-[10px] text-arena-fg-muted">
+                                <span className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-arena-border bg-arena-surface text-[11px] text-arena-fg-muted">
                                   {thumb ? (
                                     // eslint-disable-next-line @next/next/no-img-element
                                     <img
@@ -436,7 +436,7 @@ const TopBarSearchBox = React.memo(function TopBarSearchBox({
                                     block.contentMd?.slice(0, 48) ||
                                     `Untitled ${block.type}`}
                                 </span>
-                                <span className="shrink-0 text-[11px] text-arena-fg-muted">
+                                <span className="shrink-0 text-xs text-arena-fg-muted">
                                   {block.type}
                                 </span>
                               </button>
@@ -451,7 +451,7 @@ const TopBarSearchBox = React.memo(function TopBarSearchBox({
                     <button
                       type="button"
                       onClick={navigateToSearch}
-                      className="flex w-full cursor-pointer items-center justify-between text-xs font-medium text-arena-fg hover:underline"
+                      className="flex w-full cursor-pointer items-center justify-between text-[13px] font-medium text-arena-fg hover:underline"
                     >
                       <span className="truncate">
                         View all results for &ldquo;{trimmedQuery}&rdquo;
@@ -787,18 +787,18 @@ function TopBarInner({
     <>
       {authenticated && authUser ? (
         <div className="border-b border-arena-border px-3.5 py-2.5">
-          <p className="truncate text-xs font-medium text-arena-fg">
+          <p className="truncate text-[13px] font-medium text-arena-fg">
             {ownerDisplay}
           </p>
-          <p className="arena-mono-axis truncate text-[11px] text-arena-fg-muted">
+          <p className="arena-mono-axis truncate text-xs text-arena-fg-muted">
             @{ownerUsername}
             {authUser.role === "admin" ? " · admin" : ""}
           </p>
         </div>
       ) : (
         <div className="border-b border-arena-border px-3.5 py-2.5">
-          <p className="text-xs font-medium text-arena-fg">loc.al Guest</p>
-          <p className="mt-0.5 text-[11px] text-arena-fg-muted">
+          <p className="text-[13px] font-medium text-arena-fg">loc.al Guest</p>
+          <p className="mt-0.5 text-xs text-arena-fg-muted">
             Browse openly or sign in to create channels &amp; sync.
           </p>
         </div>
@@ -814,9 +814,9 @@ function TopBarInner({
           )
         )}
         onClick={onNavigate}
-        className="flex items-center gap-2 px-3.5 py-2 text-xs text-arena-fg transition-colors hover:bg-arena-surface"
+        className="flex items-center gap-2.5 px-3.5 py-2 text-[13px] text-arena-fg transition-colors hover:bg-arena-surface"
       >
-        <User className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
+        <User className="h-4 w-4 text-arena-fg-muted" aria-hidden="true" />
         <span>Profile</span>
       </Link>
 
@@ -827,21 +827,21 @@ function TopBarInner({
           aria-current={isNotificationsActive ? "page" : undefined}
           onClick={onNavigate}
           className={cn(
-            "flex items-center justify-between gap-2 px-3.5 py-2 text-xs transition-colors hover:bg-arena-surface",
+            "flex items-center justify-between gap-2 px-3.5 py-2 text-[13px] transition-colors hover:bg-arena-surface",
             isNotificationsActive
               ? "bg-arena-surface/80 font-medium text-arena-fg"
               : "text-arena-fg"
           )}
         >
-          <span className="inline-flex items-center gap-2">
+          <span className="inline-flex items-center gap-2.5">
             <Bell
-              className="h-3.5 w-3.5 text-arena-fg-muted"
+              className="h-4 w-4 text-arena-fg-muted"
               aria-hidden="true"
             />
             <span>Notifications</span>
           </span>
           {effectiveUnreadCount > 0 && (
-            <span className="arena-mono-axis text-[11px] font-medium text-arena-notification">
+            <span className="arena-mono-axis text-xs font-medium text-arena-notification">
               {effectiveUnreadCount}
             </span>
           )}
@@ -856,14 +856,14 @@ function TopBarInner({
         aria-current={isSettingsActive ? "page" : undefined}
         onClick={onNavigate}
         className={cn(
-          "flex items-center gap-2 px-3.5 py-2 text-xs transition-colors hover:bg-arena-surface",
+          "flex items-center gap-2.5 px-3.5 py-2 text-[13px] transition-colors hover:bg-arena-surface",
           isSettingsActive
             ? "bg-arena-surface/80 font-medium text-arena-fg"
             : "text-arena-fg"
         )}
       >
         <Settings
-          className="h-3.5 w-3.5 text-arena-fg-muted"
+          className="h-4 w-4 text-arena-fg-muted"
           aria-hidden="true"
         />
         <span>Settings</span>
@@ -873,23 +873,23 @@ function TopBarInner({
         type="button"
         role="menuitem"
         onClick={toggleTheme}
-        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2 text-left text-xs text-arena-fg transition-colors hover:bg-arena-surface"
+        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2 text-left text-[13px] text-arena-fg transition-colors hover:bg-arena-surface"
       >
-        <span className="inline-flex items-center gap-2">
+        <span className="inline-flex items-center gap-2.5">
           {isDark ? (
             <Sun
-              className="h-3.5 w-3.5 text-arena-fg-muted"
+              className="h-4 w-4 text-arena-fg-muted"
               aria-hidden="true"
             />
           ) : (
             <Moon
-              className="h-3.5 w-3.5 text-arena-fg-muted"
+              className="h-4 w-4 text-arena-fg-muted"
               aria-hidden="true"
             />
           )}
           <span>Cycle Theme</span>
         </span>
-        <span className="arena-mono-axis text-[11px] capitalize text-arena-fg-muted">
+        <span className="arena-mono-axis text-xs capitalize text-arena-fg-muted">
           {themePreference === "twilight"
             ? `twilight (${theme})`
             : themeLabel}
@@ -906,10 +906,10 @@ function TopBarInner({
               onNavigate();
               void signOut();
             }}
-            className="flex w-full cursor-pointer items-center gap-2 px-3.5 py-2 text-left text-xs text-arena-fg-secondary transition-colors hover:bg-arena-surface hover:text-arena-private-fg"
+            className="flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-2 text-left text-[13px] text-arena-fg-secondary transition-colors hover:bg-arena-surface hover:text-arena-private-fg"
           >
             <LogOut
-              className="h-3.5 w-3.5 text-arena-fg-muted"
+              className="h-4 w-4 text-arena-fg-muted"
               aria-hidden="true"
             />
             <span>Sign out</span>
@@ -923,7 +923,7 @@ function TopBarInner({
               role="menuitem"
               href="/login"
               onClick={onNavigate}
-              className="block rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-2.5 py-1.5 text-center text-xs font-medium text-arena-bg transition-opacity hover:opacity-90"
+              className="block rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-2.5 py-1.5 text-center text-[13px] font-medium text-arena-bg transition-opacity hover:opacity-90"
             >
               Sign in
             </Link>
@@ -935,8 +935,8 @@ function TopBarInner({
 
   return (
     <>
-      {/* Desktop Fixed 55px Seamless Matte Canvas Header (> 520px) — Pure Matte Tier 0, No Bottom Border */}
-      <header className="fixed inset-x-0 top-0 z-[30] hidden h-[55px] bg-arena-bg min-[521px]:block">
+      {/* Desktop Fixed 58px Seamless Matte Canvas Header (> 520px) — Pure Matte Tier 0, No Bottom Border */}
+      <header className="fixed inset-x-0 top-0 z-[30] hidden h-[58px] bg-arena-bg min-[521px]:block">
         <div className="flex h-full w-full items-center justify-between gap-4 px-[var(--arena-page-px)]">
           {/* Left: Are.na Mark with explicit 20px (gap-5) breathing room before Search */}
           <div className="flex min-w-0 flex-1 items-center gap-5">
@@ -945,7 +945,7 @@ function TopBarInner({
               aria-label="loc.al Home"
               className="inline-flex shrink-0 items-center text-arena-fg transition-opacity hover:opacity-75"
             >
-              <ArenaIcon name="ArenaLogo" size={16} label="loc.al" />
+              <ArenaIcon name="ArenaLogo" size={22} label="loc.al" />
             </Link>
 
             <TopBarSearchBox
@@ -969,13 +969,13 @@ function TopBarInner({
                 aria-haspopup="menu"
                 title="Add block or new channel"
                 className={cn(
-                  "inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] text-arena-fg transition-colors",
+                  "inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] text-arena-fg transition-colors",
                   desktopCreateOpen
                     ? "bg-arena-surface-hover"
                     : "bg-arena-surface hover:bg-arena-surface-hover"
                 )}
               >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <Plus className="h-4 w-4" aria-hidden="true" />
               </button>
 
               {isClient &&
@@ -1011,14 +1011,14 @@ function TopBarInner({
                           className="flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-arena-surface"
                         >
                           <PlusSquare
-                            className="h-3.5 w-3.5 shrink-0 text-arena-fg-muted"
+                            className="h-4 w-4 shrink-0 text-arena-fg-muted"
                             aria-hidden="true"
                           />
                           <span className="min-w-0">
-                            <span className="block text-xs font-medium text-arena-fg">
+                            <span className="block text-[13px] font-medium text-arena-fg">
                               Add block
                             </span>
-                            <span className="block text-[11px] text-arena-fg-muted">
+                            <span className="block text-xs text-arena-fg-muted">
                               Note, link, image, or file
                             </span>
                           </span>
@@ -1030,14 +1030,14 @@ function TopBarInner({
                           className="flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-arena-surface"
                         >
                           <FolderPlus
-                            className="h-3.5 w-3.5 shrink-0 text-arena-fg-muted"
+                            className="h-4 w-4 shrink-0 text-arena-fg-muted"
                             aria-hidden="true"
                           />
                           <span className="min-w-0">
-                            <span className="block text-xs font-medium text-arena-fg">
+                            <span className="block text-[13px] font-medium text-arena-fg">
                               New channel
                             </span>
-                            <span className="block text-[11px] text-arena-fg-muted">
+                            <span className="block text-xs text-arena-fg-muted">
                               Create a new collection
                             </span>
                           </span>
@@ -1052,7 +1052,7 @@ function TopBarInner({
             {!authenticated && (
               <Link
                 href="/login"
-                className="shrink-0 whitespace-nowrap px-1.5 py-1 text-xs text-arena-fg-muted transition-colors hover:text-arena-fg"
+                className="shrink-0 whitespace-nowrap px-1.5 py-1 text-[13px] text-arena-fg-muted transition-colors hover:text-arena-fg"
               >
                 Sign in
               </Link>
@@ -1069,7 +1069,7 @@ function TopBarInner({
                 aria-expanded={profileOpen}
                 aria-haspopup="menu"
                 className={cn(
-                  "relative inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full border text-[11px] font-medium text-arena-fg transition-colors",
+                  "relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full border text-xs font-medium text-arena-fg transition-colors",
                   profileOpen
                     ? "border-arena-fg bg-arena-surface"
                     : "border-arena-border bg-arena-surface hover:border-arena-fg"
@@ -1086,7 +1086,7 @@ function TopBarInner({
                 ) : authenticated && authUser ? (
                   <span>{initials}</span>
                 ) : (
-                  <User className="h-3.5 w-3.5 text-arena-fg-muted" aria-hidden="true" />
+                  <User className="h-4 w-4 text-arena-fg-muted" aria-hidden="true" />
                 )}
               </button>
 
@@ -1128,8 +1128,8 @@ function TopBarInner({
         </div>
       </header>
 
-      {/* 55px spacer for fixed desktop canvas header */}
-      <div aria-hidden="true" className="hidden h-[55px] min-[521px]:block" />
+      {/* 58px spacer for fixed desktop canvas header */}
+      <div aria-hidden="true" className="hidden h-[58px] min-[521px]:block" />
 
       {/* Mobile Floating 4-Slot Subtle Frosted Pill Dock (<= 520px) */}
       <nav
@@ -1172,10 +1172,10 @@ function TopBarInner({
                       aria-hidden="true"
                     />
                     <span className="min-w-0">
-                      <span className="block text-xs font-medium text-arena-fg">
+                      <span className="block text-[13px] font-medium text-arena-fg">
                         Add block
                       </span>
-                      <span className="block text-[11px] text-arena-fg-muted">
+                      <span className="block text-xs text-arena-fg-muted">
                         Note, link, image, or file
                       </span>
                     </span>
@@ -1191,10 +1191,10 @@ function TopBarInner({
                       aria-hidden="true"
                     />
                     <span className="min-w-0">
-                      <span className="block text-xs font-medium text-arena-fg">
+                      <span className="block text-[13px] font-medium text-arena-fg">
                         New channel
                       </span>
-                      <span className="block text-[11px] text-arena-fg-muted">
+                      <span className="block text-xs text-arena-fg-muted">
                         Create a new collection
                       </span>
                     </span>

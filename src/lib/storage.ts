@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, createWriteStream, promises as fs } from "node:fs";
 import path from "node:path";
-import sharp from "sharp";
+import sharp, { type Sharp } from "sharp";
 import { isDemoModeEnabled, resolveEffectiveMediaRoot } from "@/lib/demo-mode";
 import {
   decodeBmpToRgba,
@@ -83,6 +83,8 @@ export interface StoredMediaResult {
   localFilePath: string;
   /** Relative thumbnail path within MEDIA_ROOT, e.g. `thumbs/ab/<sha256>.webp`, or null */
   thumbFilePath: string | null;
+  /** Tiny inline 24px WebP data URL (`data:image/webp;base64,...`) for frame-0 frosted blur-up */
+  blurDataUrl: string | null;
   mimeType: AllowedMimeType;
   extension: string;
   fileSizeBytes: number;
@@ -863,6 +865,32 @@ async function writeFileAtomically(
   }
 }
 
+/**
+ * Generates a tiny 24px inline WebP LQIP (`data:image/webp;base64,...`) by cloning
+ * an already-decoded Sharp pipeline (zero extra disk reads). Returns `null` on error.
+ */
+export async function generateBlurDataUrl(
+  pipeline: Sharp
+): Promise<string | null> {
+  try {
+    const buf = await pipeline
+      .clone()
+      .rotate()
+      .resize({
+        width: 24,
+        height: 24,
+        fit: "inside",
+        withoutEnlargement: true,
+      })
+      .webp({ quality: 20, effort: 2, smartSubsample: true })
+      .toBuffer();
+    if (!buf || buf.byteLength === 0) return null;
+    return `data:image/webp;base64,${buf.toString("base64")}`;
+  } catch {
+    return null;
+  }
+}
+
 async function generatePreviewAndSpecs(params: {
   absoluteOriginalPath: string;
   inMemoryBuffer?: Buffer;
@@ -875,6 +903,7 @@ async function generatePreviewAndSpecs(params: {
   width: number | null;
   height: number | null;
   thumbFilePath: string | null;
+  blurDataUrl: string | null;
   imageSpecs: ExtractedImageSpecs | null;
 }> {
   const {
@@ -890,6 +919,7 @@ async function generatePreviewAndSpecs(params: {
   let width: number | null = null;
   let height: number | null = null;
   let thumbFilePath: string | null = null;
+  let blurDataUrl: string | null = null;
   let imageSpecs: ExtractedImageSpecs | null = null;
 
   const isAnimatedAsset =
@@ -943,32 +973,42 @@ async function generatePreviewAndSpecs(params: {
           software: null,
         };
 
-        if (!(await fileExists(absoluteThumbPath))) {
-          const thumbBuffer = await sharp(decoded.data, {
-            raw: {
-              width: decoded.width,
-              height: decoded.height,
-              channels: 4,
-            },
-            limitInputPixels: SHARP_MAX_INPUT_PIXELS,
-          })
-            .resize({
-              width: THUMB_MAX_EDGE_PX,
-              height: THUMB_MAX_EDGE_PX,
-              fit: "inside",
-              withoutEnlargement: true,
-            })
-            .webp({ quality: 84, effort: 3 })
-            .toBuffer();
+        const rawImage = sharp(decoded.data, {
+          raw: {
+            width: decoded.width,
+            height: decoded.height,
+            channels: 4,
+          },
+          limitInputPixels: SHARP_MAX_INPUT_PIXELS,
+        });
 
-          await writeFileAtomically(absoluteThumbPath, thumbBuffer);
-        }
+        const thumbExists = await fileExists(absoluteThumbPath);
+        const [, lqip] = await Promise.all([
+          thumbExists
+            ? Promise.resolve()
+            : rawImage
+                .clone()
+                .resize({
+                  width: THUMB_MAX_EDGE_PX,
+                  height: THUMB_MAX_EDGE_PX,
+                  fit: "inside",
+                  withoutEnlargement: true,
+                })
+                .webp({ quality: 84, effort: 3 })
+                .toBuffer()
+                .then((thumbBuffer) =>
+                  writeFileAtomically(absoluteThumbPath, thumbBuffer)
+                ),
+          generateBlurDataUrl(rawImage),
+        ]);
+
+        blurDataUrl = lqip;
         thumbFilePath = candidateThumbRelative;
       }
     } catch {
       thumbFilePath = null;
     }
-    return { width, height, thumbFilePath, imageSpecs };
+    return { width, height, thumbFilePath, blurDataUrl, imageSpecs };
   }
 
   if (detected.isThumbnailable && !shouldSkipRasterThumb) {
@@ -984,26 +1024,33 @@ async function generatePreviewAndSpecs(params: {
       width = imageSpecs.width;
       height = imageSpecs.height;
 
-      if (!(await fileExists(absoluteThumbPath))) {
-        const thumbBuffer = await image
-          .clone()
-          .rotate()
-          .resize({
-            width: THUMB_MAX_EDGE_PX,
-            height: THUMB_MAX_EDGE_PX,
-            fit: "inside",
-            withoutEnlargement: true,
-          })
-          .webp({ quality: 84, effort: 3 })
-          .toBuffer();
+      const thumbExists = await fileExists(absoluteThumbPath);
+      const [, lqip] = await Promise.all([
+        thumbExists
+          ? Promise.resolve()
+          : image
+              .clone()
+              .rotate()
+              .resize({
+                width: THUMB_MAX_EDGE_PX,
+                height: THUMB_MAX_EDGE_PX,
+                fit: "inside",
+                withoutEnlargement: true,
+              })
+              .webp({ quality: 84, effort: 3 })
+              .toBuffer()
+              .then((thumbBuffer) =>
+                writeFileAtomically(absoluteThumbPath, thumbBuffer)
+              ),
+        generateBlurDataUrl(image),
+      ]);
 
-        await writeFileAtomically(absoluteThumbPath, thumbBuffer);
-      }
-
+      blurDataUrl = lqip;
       thumbFilePath = candidateThumbRelative;
     } catch {
       // If sharp cannot rasterize an edge-case image/HEIC/TIFF/JXL/SVG, preserve the original safely.
       thumbFilePath = null;
+      blurDataUrl = null;
       if (detected.mimeType === "image/jxl") {
         const jxlSpecs = parseJxlHeaderSpecs(headBuffer);
         if (jxlSpecs) {
@@ -1014,21 +1061,27 @@ async function generatePreviewAndSpecs(params: {
       }
     }
   } else if (isAnimatedAsset) {
-    // Extract dimensions & specs for animated GIF/WebP without writing a static WebP thumbnail
-    // so grids and lightbox animate the original directly.
+    // Extract dimensions, specs, and a frame-0 static blurDataUrl for animated GIF/WebP
+    // while keeping thumbFilePath = null so grids and lightbox animate the original directly.
     try {
       const sharpInput = inMemoryBuffer ?? absoluteOriginalPath;
-      const metadata = await sharp(sharpInput, {
+      const image = sharp(sharpInput, {
         animated: false,
         failOn: "none",
         limitInputPixels: SHARP_MAX_INPUT_PIXELS,
-      }).metadata();
+      });
+      const [metadata, lqip] = await Promise.all([
+        image.metadata(),
+        generateBlurDataUrl(image),
+      ]);
       imageSpecs = extractImageSpecsFromSharpMetadata(metadata);
       width = imageSpecs.width;
       height = imageSpecs.height;
+      blurDataUrl = lqip;
     } catch {
       width = null;
       height = null;
+      blurDataUrl = null;
     }
     thumbFilePath = null;
   } else if (detected.mimeType === "image/svg+xml") {
@@ -1036,7 +1089,7 @@ async function generatePreviewAndSpecs(params: {
     height = 800;
   }
 
-  return { width, height, thumbFilePath, imageSpecs };
+  return { width, height, thumbFilePath, blurDataUrl, imageSpecs };
 }
 
 /**
@@ -1078,7 +1131,7 @@ export async function storeMediaBuffer(
     await writeFileAtomically(absoluteOriginalPath, finalBuffer);
   }
 
-  const { width, height, thumbFilePath, imageSpecs } =
+  const { width, height, thumbFilePath, blurDataUrl, imageSpecs } =
     await generatePreviewAndSpecs({
       absoluteOriginalPath,
       inMemoryBuffer: finalBuffer,
@@ -1093,6 +1146,7 @@ export async function storeMediaBuffer(
     sha256,
     localFilePath,
     thumbFilePath,
+    blurDataUrl,
     mimeType: detected.mimeType,
     extension: detected.extension,
     fileSizeBytes: finalBuffer.byteLength,
@@ -1211,7 +1265,7 @@ export async function storeMediaStream(
       await fs.rename(tempPath, absoluteOriginalPath);
     }
 
-    const { width, height, thumbFilePath, imageSpecs } =
+    const { width, height, thumbFilePath, blurDataUrl, imageSpecs } =
       await generatePreviewAndSpecs({
         absoluteOriginalPath,
         headBuffer,
@@ -1225,6 +1279,7 @@ export async function storeMediaStream(
       sha256,
       localFilePath,
       thumbFilePath,
+      blurDataUrl,
       mimeType: detected.mimeType,
       extension: detected.extension,
       fileSizeBytes: totalBytes,

@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql, type SQL } from "drizzle-orm";
 import { ArenaNotFoundError, ArenaRateLimitError } from "@aredotna/sdk";
 import { db } from "@/db";
@@ -45,7 +45,7 @@ import type {
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const REMOTE_PROFILE_TIMEOUT_MS = 14_000;
+const REMOTE_PROFILE_TIMEOUT_MS = 6_000;
 const OWNER_ARENA_ENRICH_TIMEOUT_MS = 3_500;
 const OWNER_SOCIAL_STALE_MS = 10 * 60 * 1000;
 const DEFAULT_PROFILE_BLOCKS_PER = 48;
@@ -55,6 +55,16 @@ const ownerSocialHydrationInFlight = new Map<
   string,
   Promise<{ followingCount: number; followersCount: number } | null>
 >();
+
+const ownerIdentityRefreshInFlight = new Set<string>();
+
+function scheduleAfterResponse(task: () => Promise<void>) {
+  try {
+    after(task);
+  } catch {
+    void task().catch(() => {});
+  }
+}
 
 function parseSort(raw: string | null): ProfileApiSortMode {
   if (
@@ -217,7 +227,7 @@ async function resolveRemoteArenaUserFallback(params: {
       tab !== "blocks"
         ? hydrateRemoteChannelPreviews(sortedChannels, {
             actorUserId,
-            maxChannels: 12,
+            maxChannels: 6,
             perChannel: 3,
             concurrency: 4,
           }).catch(() => new Map<string, BlockSummary[]>())
@@ -610,6 +620,7 @@ export async function GET(
             origin: BlockSummary["origin"];
             title: string | null;
             thumb_file_path: string | null;
+            blur_data_url: string | null;
             local_file_path: string | null;
             source_url: string | null;
             content_md: string | null;
@@ -640,6 +651,7 @@ export async function GET(
               b.origin,
               b.title,
               b.thumb_file_path,
+              b.blur_data_url,
               b.local_file_path,
               b.source_url,
               left(b.content_md, 400) AS content_md,
@@ -721,6 +733,7 @@ export async function GET(
           altText: null,
           localFilePath: pr.local_file_path,
           thumbFilePath: pr.thumb_file_path,
+          blurDataUrl: pr.blur_data_url,
           mimeType: null,
           fileSizeBytes: null,
           width: null,
@@ -797,6 +810,7 @@ export async function GET(
         altText: row.block.altText,
         localFilePath: row.block.localFilePath,
         thumbFilePath: row.block.thumbFilePath,
+        blurDataUrl: row.block.blurDataUrl,
         mimeType: row.block.mimeType,
         fileSizeBytes: row.block.fileSizeBytes,
         width: row.block.width,
@@ -843,6 +857,7 @@ export async function GET(
           altText: row.block.altText,
           localFilePath: row.block.localFilePath,
           thumbFilePath: row.block.thumbFilePath,
+          blurDataUrl: row.block.blurDataUrl,
           mimeType: row.block.mimeType,
           fileSizeBytes: row.block.fileSizeBytes,
           width: row.block.width,
@@ -917,17 +932,34 @@ export async function GET(
         const needsOwnerRefresh =
           !localSocial?.hasSnapshot || !ownerAvatarPath || snapshotStale;
 
-        if (needsOwnerRefresh) {
-          let ownerTimer: ReturnType<typeof setTimeout> | null = null;
-          try {
-            const client = await createArenaV3ClientForUser(user.id, {
-              mode: "interactive",
-            });
+        if (needsOwnerRefresh && !ownerIdentityRefreshInFlight.has(user.id)) {
+          const capturedUserId = user.id;
+          const capturedUsername = user.username;
+          const capturedFullName = user.fullName;
+          const capturedBio = user.bio;
+          const capturedArenaUserId = user.arenaUserId;
+          const capturedAvatarPath = ownerAvatarPath;
+          const capturedHasSnapshot = Boolean(localSocial?.hasSnapshot);
+          const capturedOwnerCred = {
+            arenaUsername: ownerCred.arenaUsername,
+            arenaUserId: ownerCred.arenaUserId,
+          };
 
-            if (client.isAuthenticated) {
+          ownerIdentityRefreshInFlight.add(capturedUserId);
+          scheduleAfterResponse(async () => {
+            let ownerTimer: ReturnType<typeof setTimeout> | null = null;
+            try {
+              const client = await createArenaV3ClientForUser(capturedUserId, {
+                mode: "interactive",
+              });
+
+              if (!client.isAuthenticated) {
+                return;
+              }
+
               const liveUser = await Promise.race([
-                (ownerCred.arenaUsername
-                  ? client.users.get(ownerCred.arenaUsername)
+                (capturedOwnerCred.arenaUsername
+                  ? client.users.get(capturedOwnerCred.arenaUsername)
                   : client.me.get()
                 ).catch(() => client.me.get()),
                 new Promise<null>((resolve) => {
@@ -938,114 +970,73 @@ export async function GET(
                 }),
               ]);
 
-              if (liveUser) {
-                const liveCounts = (
-                  liveUser as unknown as {
-                    counts?: { following?: number; followers?: number };
-                  }
-                ).counts;
-                if (typeof liveCounts?.following === "number") {
-                  remoteFollowingCount = liveCounts.following;
-                }
-                if (typeof liveCounts?.followers === "number") {
-                  remoteFollowerCount = liveCounts.followers;
-                }
-
-                const liveBio = extractArenaBio(
-                  (liveUser as unknown as { bio?: unknown }).bio
-                );
-                if (liveBio) {
-                  remoteBio = liveBio;
-                }
-
-                const liveAvatarUrl = extractArenaAvatarUrl(
-                  (liveUser as unknown as { avatar?: unknown }).avatar
-                );
-                if (liveAvatarUrl) {
-                  remoteAvatarUrl = liveAvatarUrl;
-                }
-
-                const liveSlug =
-                  (liveUser as unknown as { slug?: string }).slug ||
-                  ownerCred.arenaUsername ||
-                  user.username;
-                const liveName =
-                  (liveUser as unknown as { name?: string }).name ??
-                  user.fullName;
-                const liveId =
-                  (liveUser as unknown as { id?: number }).id ??
-                  ownerCred.arenaUserId ??
-                  user.arenaUserId;
-
-                if (
-                  (liveAvatarUrl && (!ownerAvatarPath || ownerAvatarPath.startsWith("http"))) ||
-                  (liveBio && liveBio !== user.bio)
-                ) {
-                  const mirrored = await syncLocalUserWithArenaIdentity({
-                    userId: user.id,
-                    arenaUserId: liveId,
-                    arenaUsername: liveSlug,
-                    arenaFullName: liveName,
-                    arenaAvatarUrl: liveAvatarUrl,
-                    arenaBio: liveBio,
-                  }).catch(() => null);
-                  if (mirrored) {
-                    ownerAvatarPath = mirrored.avatarPath;
-                    if (mirrored.bio) {
-                      remoteBio = mirrored.bio;
-                    }
-                  }
-                }
-
-                if (!localSocial?.hasSnapshot) {
-                  let syncPromise = ownerSocialHydrationInFlight.get(user.id);
-                  if (!syncPromise) {
-                    syncPromise = syncArenaSocialGraph({
-                      userId: user.id,
-                      client,
-                      targetRef: liveSlug,
-                      targetArenaUsername: liveSlug,
-                      maxPagesPerRelation: 6,
-                    })
-                      .then((res) => ({
-                        followingCount: res.followingCount,
-                        followersCount: res.followersCount,
-                      }))
-                      .catch(() => null)
-                      .finally(() => {
-                        ownerSocialHydrationInFlight.delete(user.id);
-                      });
-                    ownerSocialHydrationInFlight.set(user.id, syncPromise);
-                  }
-
-                  let socialTimer: ReturnType<typeof setTimeout> | null = null;
-                  const hydratedCounts = await Promise.race([
-                    syncPromise,
-                    new Promise<null>((resolve) => {
-                      socialTimer = setTimeout(
-                        () => resolve(null),
-                        OWNER_ARENA_ENRICH_TIMEOUT_MS
-                      );
-                    }),
-                  ]);
-                  if (socialTimer) clearTimeout(socialTimer);
-
-                  if (hydratedCounts) {
-                    if (remoteFollowingCount === undefined) {
-                      remoteFollowingCount = hydratedCounts.followingCount;
-                    }
-                    if (remoteFollowerCount === undefined) {
-                      remoteFollowerCount = hydratedCounts.followersCount;
-                    }
-                  }
-                }
+              if (!liveUser) {
+                return;
               }
+
+              const liveBio = extractArenaBio(
+                (liveUser as unknown as { bio?: unknown }).bio
+              );
+              const liveAvatarUrl = extractArenaAvatarUrl(
+                (liveUser as unknown as { avatar?: unknown }).avatar
+              );
+              const liveSlug =
+                (liveUser as unknown as { slug?: string }).slug ||
+                capturedOwnerCred.arenaUsername ||
+                capturedUsername;
+              const liveName =
+                (liveUser as unknown as { name?: string }).name ??
+                capturedFullName;
+              const liveId =
+                (liveUser as unknown as { id?: number }).id ??
+                capturedOwnerCred.arenaUserId ??
+                capturedArenaUserId;
+
+              if (
+                (liveAvatarUrl &&
+                  (!capturedAvatarPath ||
+                    capturedAvatarPath.startsWith("http"))) ||
+                (liveBio && liveBio !== capturedBio)
+              ) {
+                await syncLocalUserWithArenaIdentity({
+                  userId: capturedUserId,
+                  arenaUserId: liveId,
+                  arenaUsername: liveSlug,
+                  arenaFullName: liveName,
+                  arenaAvatarUrl: liveAvatarUrl,
+                  arenaBio: liveBio,
+                }).catch(() => null);
+              }
+
+              if (!capturedHasSnapshot || snapshotStale) {
+                let syncPromise = ownerSocialHydrationInFlight.get(capturedUserId);
+                if (!syncPromise) {
+                  syncPromise = syncArenaSocialGraph({
+                    userId: capturedUserId,
+                    client,
+                    targetRef: liveSlug,
+                    targetArenaUsername: liveSlug,
+                    maxPagesPerRelation: 6,
+                  })
+                    .then((res) => ({
+                      followingCount: res.followingCount,
+                      followersCount: res.followersCount,
+                    }))
+                    .catch(() => null)
+                    .finally(() => {
+                      ownerSocialHydrationInFlight.delete(capturedUserId);
+                    });
+                  ownerSocialHydrationInFlight.set(capturedUserId, syncPromise);
+                }
+                await syncPromise;
+              }
+            } catch {
+              // Keep local owner profile intact if Are.na is unreachable
+            } finally {
+              if (ownerTimer) clearTimeout(ownerTimer);
+              ownerIdentityRefreshInFlight.delete(capturedUserId);
             }
-          } catch {
-            // Keep local owner profile intact if Are.na is unreachable
-          } finally {
-            if (ownerTimer) clearTimeout(ownerTimer);
-          }
+          });
         }
       }
     }
@@ -1132,7 +1123,7 @@ export async function GET(
             tab !== "blocks" && extraRemoteChannels.length > 0
               ? hydrateRemoteChannelPreviews(extraRemoteChannels, {
                   actorUserId: viewerId,
-                  maxChannels: 12,
+                  maxChannels: 6,
                   perChannel: 3,
                   concurrency: 4,
                 }).catch(() => new Map<string, BlockSummary[]>())

@@ -183,6 +183,7 @@ export async function GET(request: NextRequest) {
             origin: BlockSummary["origin"];
             title: string | null;
             thumb_file_path: string | null;
+            blur_data_url: string | null;
             local_file_path: string | null;
             source_url: string | null;
             content_md: string | null;
@@ -214,6 +215,7 @@ export async function GET(request: NextRequest) {
               b.origin,
               b.title,
               b.thumb_file_path,
+              b.blur_data_url,
               b.local_file_path,
               b.source_url,
               left(b.content_md, 400) AS content_md,
@@ -255,6 +257,7 @@ export async function GET(request: NextRequest) {
             altText: null,
             localFilePath: pr.local_file_path,
             thumbFilePath: pr.thumb_file_path,
+            blurDataUrl: pr.blur_data_url,
             mimeType: null,
             fileSizeBytes: null,
             width: null,

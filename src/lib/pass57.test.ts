@@ -121,8 +121,8 @@ describe("Pass 57 — Fluid Scalable Are.na Margins & 100% Areal Variable Font P
 
     // Unified page heading scale (text-2xl md:text-3xl) and zero custom 22.5deg rotated slash bars
     assert.match(hub, /text-2xl font-medium tracking-tight text-arena-fg md:text-3xl/);
-    assert.match(notifications, /text-2xl font-medium tracking-tight text-arena-fg md:text-3xl/);
-    assert.match(offline, /text-2xl font-medium tracking-tight text-arena-fg md:text-3xl/);
+    assert.match(notifications, /text-2xl font-medium tracking-tight text-arena-fg md:text-4xl/);
+    assert.match(offline, /text-2xl font-medium tracking-tight text-arena-fg md:text-4xl/);
     assert.doesNotMatch(offline, /rotate-\[22\.5deg\]/);
     assert.doesNotMatch(home, /rotate-\[22\.5deg\]/);
   });

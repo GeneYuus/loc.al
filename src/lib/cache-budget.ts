@@ -9,6 +9,7 @@ import { invalidateMediaAuthCache } from "@/lib/media-access";
 import { ssrfSafeFetch } from "@/lib/scraper";
 import {
   detectAllowedFileType,
+  generateBlurDataUrl,
   getMediaRoot,
   isAnimatedWebpBuffer,
 } from "@/lib/storage";
@@ -99,22 +100,35 @@ function isGifHeader(buffer: Buffer): boolean {
 export async function cacheDiscoveryThumbnailBuffer(
   buffer: Buffer,
   mediaRoot = getMediaRoot()
-): Promise<{ thumbPath: string; thumbBytes: number } | null> {
+): Promise<{
+  thumbPath: string;
+  thumbBytes: number;
+  blurDataUrl: string | null;
+} | null> {
   if (!buffer || buffer.length === 0) return null;
 
   try {
-    // Preserve animated GIFs and animated WebPs directly without flattening frames
+    // Preserve animated GIFs and animated WebPs directly without flattening frames,
+    // while still generating a static frame-0 LQIP blurDataUrl for instant frosted load-in.
     if (isGifHeader(buffer) && buffer.length <= MAX_DISCOVERY_THUMB_FETCH_BYTES) {
       const hash = createHash("sha256").update(buffer).digest("hex");
       const prefix = hash.slice(0, 2);
       const thumbPath = `${DISCOVERY_CACHE_DIR_NAME}/${prefix}/${hash}.gif`;
       const absPath = resolveEphemeralCachePath(thumbPath, mediaRoot);
+      const blurDataUrl = await generateBlurDataUrl(
+        sharp(buffer, {
+          animated: false,
+          pages: 1,
+          failOn: "none",
+          limitInputPixels: 40_000_000,
+        })
+      );
       try {
         const stat = await fs.stat(absPath);
-        return { thumbPath, thumbBytes: stat.size };
+        return { thumbPath, thumbBytes: stat.size, blurDataUrl };
       } catch {
         await writeAtomicFile(absPath, buffer);
-        return { thumbPath, thumbBytes: buffer.length };
+        return { thumbPath, thumbBytes: buffer.length, blurDataUrl };
       }
     }
 
@@ -126,29 +140,43 @@ export async function cacheDiscoveryThumbnailBuffer(
       const prefix = hash.slice(0, 2);
       const thumbPath = `${DISCOVERY_CACHE_DIR_NAME}/${prefix}/${hash}.webp`;
       const absPath = resolveEphemeralCachePath(thumbPath, mediaRoot);
+      const blurDataUrl = await generateBlurDataUrl(
+        sharp(buffer, {
+          animated: false,
+          pages: 1,
+          failOn: "none",
+          limitInputPixels: 40_000_000,
+        })
+      );
       try {
         const stat = await fs.stat(absPath);
-        return { thumbPath, thumbBytes: stat.size };
+        return { thumbPath, thumbBytes: stat.size, blurDataUrl };
       } catch {
         await writeAtomicFile(absPath, buffer);
-        return { thumbPath, thumbBytes: buffer.length };
+        return { thumbPath, thumbBytes: buffer.length, blurDataUrl };
       }
     }
 
-    const webpBuffer = await sharp(buffer, {
+    const baseSharp = sharp(buffer, {
       animated: false,
       failOn: "none",
       limitInputPixels: 40_000_000,
-    })
-      .rotate()
-      .resize({
-        width: DISCOVERY_THUMB_EDGE_PX,
-        height: DISCOVERY_THUMB_EDGE_PX,
-        fit: "inside",
-        withoutEnlargement: true,
-      })
-      .webp({ quality: 82 })
-      .toBuffer();
+    });
+
+    const [webpBuffer, blurDataUrl] = await Promise.all([
+      baseSharp
+        .clone()
+        .rotate()
+        .resize({
+          width: DISCOVERY_THUMB_EDGE_PX,
+          height: DISCOVERY_THUMB_EDGE_PX,
+          fit: "inside",
+          withoutEnlargement: true,
+        })
+        .webp({ quality: 82 })
+        .toBuffer(),
+      generateBlurDataUrl(baseSharp),
+    ]);
 
     const hash = createHash("sha256").update(webpBuffer).digest("hex");
     const prefix = hash.slice(0, 2);
@@ -157,10 +185,10 @@ export async function cacheDiscoveryThumbnailBuffer(
 
     try {
       const stat = await fs.stat(absPath);
-      return { thumbPath, thumbBytes: stat.size };
+      return { thumbPath, thumbBytes: stat.size, blurDataUrl };
     } catch {
       await writeAtomicFile(absPath, webpBuffer);
-      return { thumbPath, thumbBytes: webpBuffer.length };
+      return { thumbPath, thumbBytes: webpBuffer.length, blurDataUrl };
     }
   } catch {
     return null;
@@ -174,7 +202,11 @@ export async function cacheDiscoveryThumbnailBuffer(
 export async function mirrorDiscoveryThumbnailFromUrl(
   remoteUrl: string | null | undefined,
   mediaRoot = getMediaRoot()
-): Promise<{ thumbPath: string; thumbBytes: number } | null> {
+): Promise<{
+  thumbPath: string;
+  thumbBytes: number;
+  blurDataUrl: string | null;
+} | null> {
   if (!remoteUrl || !/^https?:\/\//i.test(remoteUrl.trim())) {
     return null;
   }
@@ -272,6 +304,7 @@ export interface UpsertDiscoveryItemInput {
   arenaBlockId?: number | null;
   remoteThumbUrl?: string | null;
   thumbPath?: string | null;
+  blurDataUrl?: string | null;
   thumbBytes?: number;
   connectionsCount?: number;
   publishedAt?: Date;
@@ -302,6 +335,7 @@ export async function upsertDiscoveryItem(
       arenaBlockId: input.arenaBlockId ?? null,
       remoteThumbUrl: input.remoteThumbUrl ?? null,
       thumbPath: safeThumbPath,
+      blurDataUrl: input.blurDataUrl ?? null,
       thumbBytes: safeThumbBytes,
       connectionsCount: Math.max(0, Math.floor(input.connectionsCount ?? 0)),
       publishedAt: input.publishedAt ?? now,
@@ -323,6 +357,7 @@ export async function upsertDiscoveryItem(
         ...(safeThumbPath
           ? { thumbPath: safeThumbPath, thumbBytes: safeThumbBytes }
           : {}),
+        ...(input.blurDataUrl ? { blurDataUrl: input.blurDataUrl } : {}),
         connectionsCount: Math.max(0, Math.floor(input.connectionsCount ?? 0)),
         publishedAt: input.publishedAt ?? now,
         fetchedAt: now,

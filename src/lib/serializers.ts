@@ -19,6 +19,7 @@ export const BLOCK_SUMMARY_COLUMNS = {
   altText: blocks.altText,
   localFilePath: blocks.localFilePath,
   thumbFilePath: blocks.thumbFilePath,
+  blurDataUrl: blocks.blurDataUrl,
   mimeType: blocks.mimeType,
   fileSizeBytes: blocks.fileSizeBytes,
   width: blocks.width,

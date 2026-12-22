@@ -256,6 +256,11 @@ export const channels = pgTable(
   (table) => [
     index("channels_owner_id_idx").on(table.ownerId),
     index("channels_owner_updated_idx").on(table.ownerId, table.updatedAt),
+    index("channels_owner_visibility_updated_idx").on(
+      table.ownerId,
+      table.visibility,
+      table.updatedAt.desc()
+    ),
     index("channels_visibility_idx").on(table.visibility),
     index("channels_arena_slug_idx").on(table.arenaSlug),
   ]
@@ -278,6 +283,7 @@ export const blocks = pgTable(
     altText: text("alt_text"),
     localFilePath: text("local_file_path"),
     thumbFilePath: text("thumb_file_path"),
+    blurDataUrl: text("blur_data_url"),
     mimeType: text("mime_type"),
     fileSizeBytes: bigint("file_size_bytes", { mode: "number" }),
     width: integer("width"),
@@ -314,6 +320,16 @@ export const blocks = pgTable(
   },
   (table) => [
     index("blocks_author_id_idx").on(table.authorId),
+    index("blocks_author_type_created_idx").on(
+      table.authorId,
+      table.type,
+      table.createdAt.desc()
+    ),
+    index("blocks_author_type_updated_idx").on(
+      table.authorId,
+      table.type,
+      table.updatedAt.desc()
+    ),
     index("blocks_type_idx").on(table.type),
     index("blocks_linked_channel_id_idx").on(table.linkedChannelId),
     index("blocks_sync_state_idx").on(table.syncState),
@@ -372,6 +388,10 @@ export const connections = pgTable(
     index("connections_block_id_idx").on(table.blockId),
     index("connections_sync_state_idx").on(table.syncState),
     index("connections_connected_at_idx").on(table.connectedAt),
+    index("connections_channel_connected_idx").on(
+      table.channelId,
+      table.connectedAt.desc()
+    ),
     index("connections_channel_sync_state_idx").on(
       table.channelId,
       table.syncState
@@ -570,6 +590,7 @@ export const discoveryItems = pgTable(
     arenaBlockId: bigint("arena_block_id", { mode: "number" }),
     remoteThumbUrl: text("remote_thumb_url"),
     thumbPath: text("thumb_path"),
+    blurDataUrl: text("blur_data_url"),
     thumbBytes: bigint("thumb_bytes", { mode: "number" }).notNull().default(0),
     connectionsCount: integer("connections_count").notNull().default(0),
     publishedAt: timestamp("published_at", { withTimezone: true })
@@ -590,6 +611,11 @@ export const discoveryItems = pgTable(
     index("discovery_items_source_published_idx").on(
       table.source,
       table.publishedAt
+    ),
+    index("discovery_items_source_conn_pub_idx").on(
+      table.source,
+      table.connectionsCount.desc(),
+      table.publishedAt.desc()
     ),
     index("discovery_items_lru_idx").on(table.lastShownAt, table.fetchedAt),
     index("discovery_items_arena_block_id_idx").on(table.arenaBlockId),

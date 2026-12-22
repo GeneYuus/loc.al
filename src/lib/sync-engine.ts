@@ -790,6 +790,7 @@ async function pullSingleRemoteBlock(params: {
 
   let localFilePath = existing?.localFilePath ?? null;
   let thumbFilePath = existing?.thumbFilePath ?? null;
+  let blurDataUrl = existing?.blurDataUrl ?? null;
   let mimeType = existing?.mimeType ?? null;
   let fileSizeBytes = existing?.fileSizeBytes ?? null;
   let width = existing?.width ?? null;
@@ -1024,6 +1025,7 @@ async function pullSingleRemoteBlock(params: {
           });
           localFilePath = stored.localFilePath;
           thumbFilePath = stored.thumbFilePath;
+          blurDataUrl = stored.blurDataUrl ?? blurDataUrl;
           mimeType = stored.mimeType;
           fileSizeBytes = stored.fileSizeBytes;
           width = stored.width ?? remoteBlock.image?.width ?? null;
@@ -1057,6 +1059,7 @@ async function pullSingleRemoteBlock(params: {
           });
           localFilePath = stored.localFilePath;
           thumbFilePath = stored.thumbFilePath;
+          blurDataUrl = stored.blurDataUrl ?? blurDataUrl;
           mimeType = stored.mimeType;
           fileSizeBytes = stored.fileSizeBytes;
           width = stored.width;
@@ -1093,6 +1096,7 @@ async function pullSingleRemoteBlock(params: {
             });
             thumbFilePath =
               previewStored.thumbFilePath ?? previewStored.localFilePath;
+            blurDataUrl = previewStored.blurDataUrl ?? blurDataUrl;
             width = width ?? previewStored.width;
             height = height ?? previewStored.height;
             break;
@@ -1139,6 +1143,7 @@ async function pullSingleRemoteBlock(params: {
           });
           localFilePath = stored.localFilePath;
           thumbFilePath = stored.thumbFilePath;
+          blurDataUrl = stored.blurDataUrl ?? blurDataUrl;
           mimeType = stored.mimeType;
           fileSizeBytes = stored.fileSizeBytes;
           width = stored.width;
@@ -1224,6 +1229,12 @@ async function pullSingleRemoteBlock(params: {
           medium: remoteBlock.image.medium?.src
             ? { src: remoteBlock.image.medium.src }
             : null,
+          small: remoteBlock.image.small?.src
+            ? { src: remoteBlock.image.small.src }
+            : null,
+          square: remoteBlock.image.square?.src
+            ? { src: remoteBlock.image.square.src }
+            : null,
         }
       : null;
   const snapshotAttachment =
@@ -1277,6 +1288,7 @@ async function pullSingleRemoteBlock(params: {
         .set({
           localFilePath,
           thumbFilePath,
+          blurDataUrl,
           mimeType,
           fileSizeBytes,
           width,
@@ -1307,6 +1319,7 @@ async function pullSingleRemoteBlock(params: {
         .set({
           localFilePath,
           thumbFilePath,
+          blurDataUrl,
           localVerifiedSha256: verifiedSha256,
           arenaSnapshotJson: {
             ...baseSnapshot,
@@ -1323,6 +1336,7 @@ async function pullSingleRemoteBlock(params: {
         .set({
           localFilePath,
           thumbFilePath,
+          blurDataUrl,
           localVerifiedSha256: verifiedSha256,
           arenaSourceUrl,
           arenaSnapshotJson: baseSnapshot,
@@ -1356,6 +1370,7 @@ async function pullSingleRemoteBlock(params: {
           altText,
           localFilePath,
           thumbFilePath,
+          blurDataUrl,
           mimeType,
           fileSizeBytes,
           width,
@@ -1398,6 +1413,7 @@ async function pullSingleRemoteBlock(params: {
         altText,
         localFilePath,
         thumbFilePath,
+        blurDataUrl,
         mimeType,
         fileSizeBytes,
         width,

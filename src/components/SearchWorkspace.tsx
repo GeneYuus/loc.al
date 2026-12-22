@@ -257,11 +257,11 @@ export function SearchWorkspace() {
         {/* Search Header & Query Form */}
         <section className="pb-4">
           <div className="flex flex-wrap items-baseline justify-between gap-4">
-            <h1 className="text-2xl font-medium tracking-tight text-arena-fg md:text-3xl">
+            <h1 className="text-2xl font-medium tracking-tight text-arena-fg md:text-4xl">
               Search
             </h1>
             {data && !loading && (
-              <span className="arena-mono-axis text-xs text-arena-fg-muted">
+              <span className="arena-mono-axis text-[13px] text-arena-fg-muted">
                 {data.counts.total}{" "}
                 {data.counts.total === 1 ? "result" : "results"}
               </span>
@@ -284,7 +284,7 @@ export function SearchWorkspace() {
                 onChange={(e) => setInputValue(e.target.value)}
                 placeholder="Search titles, notes, URLs, channels, or comments..."
                 aria-label="Search query"
-                className="w-full min-h-[44px] border-b border-arena-border bg-transparent py-2.5 pr-8 pl-7 text-sm text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
+                className="w-full min-h-[44px] border-b border-arena-border bg-transparent py-2.5 pr-8 pl-7 text-[15px] text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
               />
               {inputValue && (
                 <button
@@ -344,7 +344,7 @@ export function SearchWorkspace() {
             <button
               type="button"
               onClick={() => setReloadTick((t) => t + 1)}
-              className="mt-5 inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
+              className="mt-5 inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3.5 text-[13px] font-medium text-arena-bg"
             >
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Retry</span>

@@ -39,7 +39,7 @@ export function ArenaFilterRail<T extends string = string>({
         variant === "responsive" ? "hidden min-[521px]:block" : "block"
       )}
     >
-      <p className="mb-1.5 border-b border-arena-border pb-1 text-[11px] font-normal text-arena-fg-muted">
+      <p className="mb-1.5 border-b border-arena-border pb-1 text-xs font-normal text-arena-fg-muted">
         {label}
       </p>
       <div
@@ -50,7 +50,7 @@ export function ArenaFilterRail<T extends string = string>({
         {options.map((option) => {
           const active = !option.href && option.id === value;
           const itemClass = cn(
-            "relative flex w-full cursor-pointer items-center gap-1.5 text-left text-xs leading-5 whitespace-nowrap transition-colors",
+            "relative flex w-full cursor-pointer items-center gap-1.5 text-left text-[13px] leading-6 whitespace-nowrap transition-colors",
             active
               ? "font-semibold text-arena-fg"
               : "text-arena-fg-muted hover:text-arena-fg"
@@ -61,7 +61,7 @@ export function ArenaFilterRail<T extends string = string>({
               <Link key={option.id} href={option.href} className={itemClass}>
                 <span>{option.label}</span>
                 {typeof option.count === "number" && (
-                  <span className="arena-mono-axis text-[11px] text-arena-fg-subtle">
+                  <span className="arena-mono-axis text-xs text-arena-fg-subtle">
                     {option.count}
                   </span>
                 )}
@@ -86,7 +86,7 @@ export function ArenaFilterRail<T extends string = string>({
               )}
               <span>{option.label}</span>
               {typeof option.count === "number" && (
-                <span className="arena-mono-axis text-[11px] text-arena-fg-subtle">
+                <span className="arena-mono-axis text-xs text-arena-fg-subtle">
                   {option.count}
                 </span>
               )}
@@ -114,7 +114,7 @@ export function ArenaFilterRail<T extends string = string>({
         {options.map((option) => {
           const active = !option.href && option.id === value;
           const pillClass = cn(
-            "inline-flex h-[36px] cursor-pointer items-center gap-1.5 rounded-[3px] bg-arena-surface px-3.5 text-xs font-medium whitespace-nowrap transition-colors",
+            "inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-[3px] bg-arena-surface px-3.5 text-[13px] font-medium whitespace-nowrap transition-colors",
             active
               ? "text-arena-fg"
               : "text-arena-fg-secondary hover:text-arena-fg"
@@ -125,7 +125,7 @@ export function ArenaFilterRail<T extends string = string>({
               <Link key={option.id} href={option.href} className={pillClass}>
                 <span>{option.label}</span>
                 {typeof option.count === "number" && (
-                  <span className="arena-mono-axis text-[11px] text-arena-fg-muted">
+                  <span className="arena-mono-axis text-xs text-arena-fg-muted">
                     {option.count}
                   </span>
                 )}
@@ -150,7 +150,7 @@ export function ArenaFilterRail<T extends string = string>({
               )}
               <span>{option.label}</span>
               {typeof option.count === "number" && (
-                <span className="arena-mono-axis text-[11px] text-arena-fg-muted">
+                <span className="arena-mono-axis text-xs text-arena-fg-muted">
                   {option.count}
                 </span>
               )}

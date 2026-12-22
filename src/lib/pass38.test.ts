@@ -25,7 +25,7 @@ describe("Pass 38 — Borderless Are.na Canvas, Underlined Filter Rails & Profil
     const cellBlock = extractCssBlock(css, ".arena-block-cell {");
     assert.match(cellBlock, /aspect-ratio:\s*1 \/ 1;/);
     assert.match(cellBlock, /content-visibility:\s*auto;/);
-    assert.match(cellBlock, /contain-intrinsic-size:\s*auto\s+var\(--arena-grid-min-col,\s*260px\);/);
+    assert.match(cellBlock, /contain-intrinsic-size:\s*auto\s+var\(--arena-grid-min-col,\s*315px\);/);
     assert.doesNotMatch(cellBlock, /border:\s*1px solid/);
     assert.doesNotMatch(cellBlock, /background-color:/);
 
@@ -78,7 +78,7 @@ describe("Pass 38 — Borderless Are.na Canvas, Underlined Filter Rails & Profil
     assert.match(rail, /border-l border-arena-border pl-2\.5/);
     assert.doesNotMatch(rail, /border-l-2/);
     assert.match(rail, /h-\[5px\] w-\[5px\] rounded-full bg-arena-fg/);
-    assert.match(rail, /h-\[36px\][\s\S]*?bg-arena-surface[\s\S]*?px-3\.5/);
+    assert.match(rail, /(?:h-9|h-\[36px\])[\s\S]*?bg-arena-surface[\s\S]*?px-3\.5/);
     assert.match(rail, /CheckCircle2/);
     assert.doesNotMatch(rail, /border-arena-border bg-arena-surface/);
   });

@@ -47,7 +47,7 @@ describe("Pass 58 — Airy Detail Views, Guaranteed Media Fit & Eliminating Nest
     // mode="page" locks desktop height to viewport split while remaining fluid on mobile
     assert.match(
       lightbox,
-      /max-\[520px\]:min-h-\[calc\(100dvh-57px\)\]\s+min-\[521px\]:h-\[calc\(100dvh-57px\)\]\s+min-\[521px\]:overflow-hidden/
+      /max-\[520px\]:min-h-\[calc\(100dvh-58px\)\]\s+min-\[521px\]:h-\[calc\(100dvh-58px\)\]\s+min-\[521px\]:overflow-hidden/
     );
 
     // isAutoHeightStageType includes Link and Channel so only Image uses fixed 50dvh pinch stage

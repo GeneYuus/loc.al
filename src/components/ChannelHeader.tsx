@@ -520,14 +520,14 @@ export function ChannelHeader({
           </h1>
 
           {/* Quiet Channel Metadata Line */}
-          <div className="flex flex-wrap items-center gap-2 text-xs text-arena-fg-muted">
+          <div className="flex flex-wrap items-center gap-2 text-[13px] text-arena-fg-muted">
             <span
               className={cn(
                 "inline-flex items-center gap-1.5 font-medium",
                 VISIBILITY_TEXT_CLASS[channel.visibility]
               )}
             >
-              <ArenaIcon name={VISIBILITY_ICON[channel.visibility]} size={12} />
+              <ArenaIcon name={VISIBILITY_ICON[channel.visibility]} size={13} />
               <span>{VISIBILITY_LABEL[channel.visibility]}</span>
             </span>
             <span aria-hidden="true">·</span>
@@ -594,7 +594,7 @@ export function ChannelHeader({
                 type="button"
                 disabled={mirroringRemote || remoteMirrored}
                 onClick={() => void handleMirrorChannel()}
-                className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface-hover disabled:cursor-default disabled:opacity-65"
+                className="inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-3.5 text-[13px] font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface-hover disabled:cursor-default disabled:opacity-65"
               >
                 {remoteMirrored ? (
                   <Check className="h-3.5 w-3.5 text-arena-open-fg" aria-hidden="true" />
@@ -614,10 +614,10 @@ export function ChannelHeader({
                   href={channel.arenaUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:bg-arena-surface-hover hover:text-arena-fg"
+                  className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] bg-arena-surface px-3.5 text-[13px] font-medium text-arena-fg-secondary transition-colors hover:bg-arena-surface-hover hover:text-arena-fg"
                 >
                   <span>Are.na</span>
-                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                 </a>
               )}
             </>
@@ -631,10 +631,10 @@ export function ChannelHeader({
                   data-connect-trigger="true"
                   onClick={() => setConnectOpen((prev) => !prev)}
                   aria-expanded={connectOpen}
-                  className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:bg-arena-surface-hover"
+                  className="inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] bg-arena-surface px-3.5 text-[13px] font-medium text-arena-fg transition-colors hover:bg-arena-surface-hover"
                 >
                   <span>Connect Channel</span>
-                  <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
 
                 <ConnectPopover
@@ -654,7 +654,7 @@ export function ChannelHeader({
                   onClick={openModal}
                   aria-haspopup="dialog"
                   aria-expanded={modalOpen}
-                  className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:bg-arena-surface-hover hover:text-arena-fg"
+                  className="inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] bg-arena-surface px-3.5 text-[13px] font-medium text-arena-fg-secondary transition-colors hover:bg-arena-surface-hover hover:text-arena-fg"
                 >
                   <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Edit</span>
@@ -665,7 +665,7 @@ export function ChannelHeader({
                   onClick={openModal}
                   aria-haspopup="dialog"
                   aria-expanded={modalOpen}
-                  className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:bg-arena-surface-hover hover:text-arena-fg"
+                  className="inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] bg-arena-surface px-3.5 text-[13px] font-medium text-arena-fg-secondary transition-colors hover:bg-arena-surface-hover hover:text-arena-fg"
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Manage</span>

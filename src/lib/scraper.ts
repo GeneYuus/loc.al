@@ -37,6 +37,7 @@ export interface ScrapedUrlResult {
   thumbnailSourceUrl: string | null;
   localFilePath: string | null;
   thumbFilePath: string | null;
+  blurDataUrl: string | null;
   mimeType: string | null;
   fileSizeBytes: number | null;
   width: number | null;
@@ -571,6 +572,7 @@ async function mirrorThumbnailUrl(
 ): Promise<{
   localFilePath: string | null;
   thumbFilePath: string | null;
+  blurDataUrl: string | null;
   mimeType: string | null;
   fileSizeBytes: number | null;
   width: number | null;
@@ -579,6 +581,7 @@ async function mirrorThumbnailUrl(
   const empty = {
     localFilePath: null,
     thumbFilePath: null,
+    blurDataUrl: null,
     mimeType: null,
     fileSizeBytes: null,
     width: null,
@@ -603,6 +606,7 @@ async function mirrorThumbnailUrl(
     return {
       localFilePath: stored.localFilePath,
       thumbFilePath: stored.thumbFilePath,
+      blurDataUrl: stored.blurDataUrl,
       mimeType: stored.mimeType,
       fileSizeBytes: stored.fileSizeBytes,
       width: stored.width,
@@ -740,6 +744,7 @@ export async function scrapeUrl(
       thumbnailSourceUrl: null,
       localFilePath: null,
       thumbFilePath: null,
+      blurDataUrl: null,
       mimeType: null,
       fileSizeBytes: null,
       width: null,
@@ -766,6 +771,7 @@ export async function scrapeUrl(
     let storedMeta: {
       localFilePath: string | null;
       thumbFilePath: string | null;
+      blurDataUrl: string | null;
       mimeType: string | null;
       fileSizeBytes: number | null;
       width: number | null;
@@ -773,6 +779,7 @@ export async function scrapeUrl(
     } = {
       localFilePath: null,
       thumbFilePath: null,
+      blurDataUrl: null,
       mimeType: normalizedContentType || detectedDirect?.mimeType || null,
       fileSizeBytes: fetched.body.length || null,
       width: null,
@@ -785,6 +792,7 @@ export async function scrapeUrl(
       storedMeta = {
         localFilePath: stored.localFilePath,
         thumbFilePath: stored.thumbFilePath,
+        blurDataUrl: stored.blurDataUrl,
         mimeType: stored.mimeType,
         fileSizeBytes: stored.fileSizeBytes,
         width: stored.width,
@@ -848,6 +856,7 @@ export async function scrapeUrl(
         thumbnailSourceUrl: null,
         localFilePath: stored.localFilePath,
         thumbFilePath: stored.thumbFilePath,
+        blurDataUrl: stored.blurDataUrl,
         mimeType: stored.mimeType,
         fileSizeBytes: stored.fileSizeBytes,
         width: stored.width,
@@ -866,6 +875,7 @@ export async function scrapeUrl(
         thumbnailSourceUrl: null,
         localFilePath: null,
         thumbFilePath: null,
+        blurDataUrl: null,
         mimeType: normalizedContentType || null,
         fileSizeBytes: fetched.body.length || null,
         width: null,

@@ -1396,7 +1396,7 @@ export function BlockLightbox({
         "relative w-full max-w-full min-w-0 overflow-x-hidden max-[520px]:block min-[521px]:flex min-[521px]:flex-row",
         mode === "modal"
           ? "h-full bg-transparent max-[520px]:overflow-y-auto min-[521px]:overflow-hidden"
-          : "bg-arena-bg max-[520px]:min-h-[calc(100dvh-57px)] min-[521px]:h-[calc(100dvh-57px)] min-[521px]:overflow-hidden"
+          : "bg-arena-bg max-[520px]:min-h-[calc(100dvh-58px)] min-[521px]:h-[calc(100dvh-58px)] min-[521px]:overflow-hidden"
       )}
     >
       {/* Mobile Top-Left Navigation Strip (<= 520px): Exact Are.na order ×  <  > */}
@@ -1781,7 +1781,7 @@ export function BlockLightbox({
                   <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-8 py-12 text-center">
                     <div className="flex items-center gap-2 text-arena-fg-muted">
                       <FileText className="h-5 w-5" aria-hidden="true" />
-                      <span className="arena-mono-axis rounded-[2px] border border-arena-border px-1.5 py-0.5 text-[10px] font-medium uppercase text-arena-fg">
+                      <span className="arena-mono-axis rounded-[2px] border border-arena-border px-1.5 py-0.5 text-[11px] font-medium uppercase text-arena-fg">
                         {blockPresentation?.attachmentChip || "FILE"}
                       </span>
                     </div>
@@ -1950,8 +1950,8 @@ export function BlockLightbox({
               </h2>
 
                   {displayDescription ? (
-                    <div className="arena-wrap-anywhere min-w-0 text-[0.9rem] leading-[1.45] text-arena-fg-secondary">
-                      <MarkdownProse content={displayDescription} compact />
+                    <div className="arena-wrap-anywhere min-w-0 text-[0.9375rem] leading-[1.5] text-arena-fg-secondary">
+                      <MarkdownProse content={displayDescription} />
                     </div>
                   ) : (
                     <p className="text-[0.875rem] leading-[1.4] text-arena-fg-subtle">
@@ -1965,115 +1965,9 @@ export function BlockLightbox({
                     </p>
                   )}
 
-                  {/* Structured Are.na <dl> Metadata Rows */}
+                  {/* Structured Are.na <dl> Metadata Rows (content-first: By -> Added -> Source -> Specs -> Provenance -> Block ID) */}
                   <dl className="w-full min-w-0 pt-2">
-                    {(() => {
-                      const canonicalId = buildCanonicalBlockId({
-                        localBlockId: block?.id ?? discoveryItem?.localBlockId,
-                        arenaBlockId:
-                          block?.arenaBlockId ?? discoveryItem?.arenaBlockId,
-                      });
-                      if (!canonicalId) return null;
-                      const shortId =
-                        canonicalId.length > 18
-                          ? `${canonicalId.slice(0, 8)}…${canonicalId.slice(-4)}`
-                          : canonicalId;
-                      return (
-                        <div className="flex items-baseline justify-between gap-3 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
-                          <dt className="shrink-0">Block ID</dt>
-                          <dd className="flex min-w-0 items-center gap-2 text-right">
-                            <span
-                              title={canonicalId}
-                              className="arena-mono-axis truncate text-[11px] text-arena-fg-secondary"
-                            >
-                              {shortId}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (typeof window === "undefined") return;
-                                const permalink = `${window.location.origin}/block/${encodeURIComponent(canonicalId)}`;
-                                void navigator.clipboard
-                                  .writeText(permalink)
-                                  .then(() => {
-                                    setCopiedLink(true);
-                                    if (copiedLinkTimerRef.current !== null) {
-                                      window.clearTimeout(copiedLinkTimerRef.current);
-                                    }
-                                    copiedLinkTimerRef.current = window.setTimeout(
-                                      () => {
-                                        copiedLinkTimerRef.current = null;
-                                        setCopiedLink(false);
-                                      },
-                                      1800
-                                    );
-                                  })
-                                  .catch(() => undefined);
-                              }}
-                              title="Copy internal link to this block"
-                              className="inline-flex shrink-0 cursor-pointer items-center gap-1 text-[11px] text-arena-fg-muted transition-colors hover:text-arena-fg"
-                            >
-                              {copiedLink ? (
-                                <>
-                                  <Check
-                                    className="h-3 w-3 text-arena-open-fg"
-                                    aria-hidden="true"
-                                  />
-                                  <span className="text-arena-open-fg">
-                                    Copied
-                                  </span>
-                                </>
-                              ) : (
-                                <>
-                                  <Link2
-                                    className="h-3 w-3"
-                                    aria-hidden="true"
-                                  />
-                                  <span>Copy link</span>
-                                </>
-                              )}
-                            </button>
-                          </dd>
-                        </div>
-                      );
-                    })()}
-                    {displayDate && (
-                      <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
-                        <dt className="shrink-0">Added</dt>
-                        <dd
-                          title={formatCompactDate(displayDate)}
-                          className="min-w-0 truncate text-right text-arena-fg-secondary"
-                        >
-                          {formatRelativeAge(displayDate)}
-                        </dd>
-                      </div>
-                    )}
-
-                    {block?.updatedAt && (
-                      <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
-                        <dt className="shrink-0">Modified</dt>
-                        <dd
-                          title={formatCompactDate(block.updatedAt)}
-                          className="min-w-0 truncate text-right text-arena-fg-secondary"
-                        >
-                          {formatRelativeAge(block.updatedAt)}
-                        </dd>
-                      </div>
-                    )}
-
-                    {mirroredDate && (
-                      <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.72rem] text-arena-fg-muted/75">
-                        <dt className="shrink-0">Mirrored</dt>
-                        <dd
-                          title={formatCompactDate(mirroredDate)}
-                          className="arena-mono-axis min-w-0 truncate text-right text-arena-fg-muted/75"
-                        >
-                          {formatRelativeAge(mirroredDate)}
-                        </dd>
-                      </div>
-                    )}
-
-                    <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                    <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[13px] leading-6 text-arena-fg-muted">
                       <dt className="shrink-0">By</dt>
                       <dd className="min-w-0 truncate text-right font-semibold text-arena-fg">
                         {(() => {
@@ -2095,8 +1989,44 @@ export function BlockLightbox({
                       </dd>
                     </div>
 
+                    {displayDate && (
+                      <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[13px] leading-6 text-arena-fg-muted">
+                        <dt className="shrink-0">Added</dt>
+                        <dd
+                          title={formatCompactDate(displayDate)}
+                          className="min-w-0 truncate text-right text-arena-fg-secondary"
+                        >
+                          {formatRelativeAge(displayDate)}
+                        </dd>
+                      </div>
+                    )}
+
+                    {block?.updatedAt && (
+                      <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[13px] leading-6 text-arena-fg-muted">
+                        <dt className="shrink-0">Modified</dt>
+                        <dd
+                          title={formatCompactDate(block.updatedAt)}
+                          className="min-w-0 truncate text-right text-arena-fg-secondary"
+                        >
+                          {formatRelativeAge(block.updatedAt)}
+                        </dd>
+                      </div>
+                    )}
+
+                    {mirroredDate && (
+                      <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[13px] leading-6 text-arena-fg-muted/75">
+                        <dt className="shrink-0">Mirrored</dt>
+                        <dd
+                          title={formatCompactDate(mirroredDate)}
+                          className="arena-mono-axis min-w-0 truncate text-right text-arena-fg-muted/75"
+                        >
+                          {formatRelativeAge(mirroredDate)}
+                        </dd>
+                      </div>
+                    )}
+
                     {safeSourceUrl && (
-                      <div className="flex items-center justify-between gap-3 border-b border-arena-border/60 py-1 text-[0.78125rem] text-arena-fg-muted">
+                      <div className="flex items-center justify-between gap-3 border-b border-arena-border/60 py-1 text-[13px] leading-6 text-arena-fg-muted">
                         <dt className="shrink-0">Source</dt>
                         <dd className="flex min-w-0 items-center justify-end gap-1.5 text-right font-semibold text-arena-fg">
                           <CopyableSpecValue
@@ -2119,7 +2049,7 @@ export function BlockLightbox({
                     )}
 
                     {dimensionsLabel && (
-                      <div className="flex items-center justify-between gap-4 border-b border-arena-border/60 py-1 text-[0.78125rem] text-arena-fg-muted">
+                      <div className="flex items-center justify-between gap-4 border-b border-arena-border/60 py-1 text-[13px] leading-6 text-arena-fg-muted">
                         <dt className="shrink-0">Dimensions</dt>
                         <dd className="flex min-w-0 justify-end">
                           <CopyableSpecValue
@@ -2132,7 +2062,7 @@ export function BlockLightbox({
                     )}
 
                     {block?.fileSizeBytes && (
-                      <div className="flex items-center justify-between gap-4 border-b border-arena-border/60 py-1 text-[0.78125rem] text-arena-fg-muted">
+                      <div className="flex items-center justify-between gap-4 border-b border-arena-border/60 py-1 text-[13px] leading-6 text-arena-fg-muted">
                         <dt className="shrink-0">Size</dt>
                         <dd className="flex min-w-0 justify-end">
                           <CopyableSpecValue
@@ -2180,7 +2110,7 @@ export function BlockLightbox({
                       return (
                         <>
                           {colorLabel && (
-                            <div className="flex items-center justify-between gap-4 border-b border-arena-border/60 py-1 text-[0.78125rem] text-arena-fg-muted">
+                            <div className="flex items-center justify-between gap-4 border-b border-arena-border/60 py-1 text-[13px] leading-6 text-arena-fg-muted">
                               <dt className="shrink-0">Color</dt>
                               <dd className="flex min-w-0 justify-end">
                                 <CopyableSpecValue
@@ -2192,7 +2122,7 @@ export function BlockLightbox({
                             </div>
                           )}
                           {cameraLabel && (
-                            <div className="flex items-center justify-between gap-4 border-b border-arena-border/60 py-1 text-[0.78125rem] text-arena-fg-muted">
+                            <div className="flex items-center justify-between gap-4 border-b border-arena-border/60 py-1 text-[13px] leading-6 text-arena-fg-muted">
                               <dt className="shrink-0">Camera</dt>
                               <dd className="flex min-w-0 justify-end">
                                 <CopyableSpecValue
@@ -2204,7 +2134,7 @@ export function BlockLightbox({
                             </div>
                           )}
                           {specs.lensModel && (
-                            <div className="flex items-center justify-between gap-4 border-b border-arena-border/60 py-1 text-[0.78125rem] text-arena-fg-muted">
+                            <div className="flex items-center justify-between gap-4 border-b border-arena-border/60 py-1 text-[13px] leading-6 text-arena-fg-muted">
                               <dt className="shrink-0">Lens</dt>
                               <dd className="flex min-w-0 justify-end">
                                 <CopyableSpecValue
@@ -2216,7 +2146,7 @@ export function BlockLightbox({
                             </div>
                           )}
                           {exposureLabel && (
-                            <div className="flex items-center justify-between gap-4 border-b border-arena-border/60 py-1 text-[0.78125rem] text-arena-fg-muted">
+                            <div className="flex items-center justify-between gap-4 border-b border-arena-border/60 py-1 text-[13px] leading-6 text-arena-fg-muted">
                               <dt className="shrink-0">Exposure</dt>
                               <dd className="flex min-w-0 justify-end">
                                 <CopyableSpecValue
@@ -2228,7 +2158,7 @@ export function BlockLightbox({
                             </div>
                           )}
                           {specs.capturedAt && (
-                            <div className="flex items-center justify-between gap-4 border-b border-arena-border/60 py-1 text-[0.78125rem] text-arena-fg-muted">
+                            <div className="flex items-center justify-between gap-4 border-b border-arena-border/60 py-1 text-[13px] leading-6 text-arena-fg-muted">
                               <dt className="shrink-0">Captured</dt>
                               <dd className="flex min-w-0 justify-end">
                                 <CopyableSpecValue
@@ -2244,7 +2174,7 @@ export function BlockLightbox({
                     })()}
 
                     {arenaProvenanceUrl && (
-                      <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                      <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[13px] leading-6 text-arena-fg-muted">
                         <dt className="shrink-0">Are.na</dt>
                         <dd className="min-w-0 truncate text-right text-arena-fg-secondary">
                           <a
@@ -2260,7 +2190,7 @@ export function BlockLightbox({
                     )}
 
                     {statusItems.length > 0 && (
-                      <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                      <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[13px] leading-6 text-arena-fg-muted">
                         <dt className="shrink-0">Status</dt>
                         <dd className="min-w-0 truncate text-right text-arena-fg-secondary">
                           {statusItems.map((item, index) => (
@@ -2284,10 +2214,81 @@ export function BlockLightbox({
                         </dd>
                       </div>
                     )}
+
+                    {(() => {
+                      const canonicalId = buildCanonicalBlockId({
+                        localBlockId: block?.id ?? discoveryItem?.localBlockId,
+                        arenaBlockId:
+                          block?.arenaBlockId ?? discoveryItem?.arenaBlockId,
+                      });
+                      if (!canonicalId) return null;
+                      const shortId =
+                        canonicalId.length > 18
+                          ? `${canonicalId.slice(0, 8)}…${canonicalId.slice(-4)}`
+                          : canonicalId;
+                      return (
+                        <div className="flex items-baseline justify-between gap-3 border-b border-arena-border/60 py-1.5 text-xs leading-6 text-arena-fg-muted">
+                          <dt className="shrink-0">Block ID</dt>
+                          <dd className="flex min-w-0 items-center gap-2 text-right">
+                            <span
+                              title={canonicalId}
+                              className="arena-mono-axis truncate text-xs text-arena-fg-secondary"
+                            >
+                              {shortId}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (typeof window === "undefined") return;
+                                const permalink = `${window.location.origin}/block/${encodeURIComponent(canonicalId)}`;
+                                void navigator.clipboard
+                                  .writeText(permalink)
+                                  .then(() => {
+                                    setCopiedLink(true);
+                                    if (copiedLinkTimerRef.current !== null) {
+                                      window.clearTimeout(copiedLinkTimerRef.current);
+                                    }
+                                    copiedLinkTimerRef.current = window.setTimeout(
+                                      () => {
+                                        copiedLinkTimerRef.current = null;
+                                        setCopiedLink(false);
+                                      },
+                                      1800
+                                    );
+                                  })
+                                  .catch(() => undefined);
+                              }}
+                              title="Copy internal link to this block"
+                              className="inline-flex shrink-0 cursor-pointer items-center gap-1 text-xs text-arena-fg-muted transition-colors hover:text-arena-fg"
+                            >
+                              {copiedLink ? (
+                                <>
+                                  <Check
+                                    className="h-3 w-3 text-arena-open-fg"
+                                    aria-hidden="true"
+                                  />
+                                  <span className="text-arena-open-fg">
+                                    Copied
+                                  </span>
+                                </>
+                              ) : (
+                                <>
+                                  <Link2
+                                    className="h-3 w-3"
+                                    aria-hidden="true"
+                                  />
+                                  <span>Copy link</span>
+                                </>
+                              )}
+                            </button>
+                          </dd>
+                        </div>
+                      );
+                    })()}
                   </dl>
 
                   {inspection?.localOnlyReason && (
-                    <p className="pt-1 text-[11px] leading-snug text-arena-fg-muted">
+                    <p className="pt-1 text-xs leading-snug text-arena-fg-muted">
                       Local master · Not synced to Are.na ({inspection.localOnlyReason})
                     </p>
                   )}
@@ -2502,14 +2503,14 @@ export function BlockLightbox({
                       aria-selected={activeTab === "connections"}
                       onClick={() => setActiveTab("connections")}
                       className={cn(
-                        "-mb-px flex cursor-pointer items-center justify-center gap-1.5 border-b-2 py-2.5 text-xs transition-colors",
+                        "-mb-px flex cursor-pointer items-center justify-center gap-1.5 border-b-2 py-2.5 text-[13px] transition-colors",
                         activeTab === "connections"
                           ? "border-arena-fg font-semibold text-arena-fg"
                           : "border-transparent text-arena-fg-muted hover:text-arena-fg"
                       )}
                     >
                       <span>Connections</span>
-                      <span className="arena-mono-axis rounded-[2px] bg-arena-surface px-1.5 py-0.5 text-[10px] font-medium text-arena-fg-secondary">
+                      <span className="arena-mono-axis rounded-[2px] bg-arena-surface px-1.5 py-0.5 text-[11px] font-medium text-arena-fg-secondary">
                         {totalConnectionCount}
                       </span>
                     </button>
@@ -2520,7 +2521,7 @@ export function BlockLightbox({
                       aria-selected={activeTab === "comments"}
                       onClick={() => setActiveTab("comments")}
                       className={cn(
-                        "-mb-px flex cursor-pointer items-center justify-center gap-1.5 border-b-2 py-2.5 text-xs transition-colors",
+                        "-mb-px flex cursor-pointer items-center justify-center gap-1.5 border-b-2 py-2.5 text-[13px] transition-colors",
                         activeTab === "comments"
                           ? "border-arena-fg font-semibold text-arena-fg"
                           : "border-transparent text-arena-fg-muted hover:text-arena-fg"
@@ -2528,7 +2529,7 @@ export function BlockLightbox({
                     >
                       <span>Comments</span>
                       {block.comments.length > 0 && (
-                        <span className="arena-mono-axis rounded-[2px] bg-arena-surface px-1.5 py-0.5 text-[10px] font-medium text-arena-fg-secondary">
+                        <span className="arena-mono-axis rounded-[2px] bg-arena-surface px-1.5 py-0.5 text-[11px] font-medium text-arena-fg-secondary">
                           {block.comments.length}
                         </span>
                       )}
@@ -2539,12 +2540,12 @@ export function BlockLightbox({
                   <div className="w-full max-w-full min-w-0 box-border px-4 pt-4 pb-[max(3.5rem,env(safe-area-inset-bottom))] min-[521px]:px-5 min-[521px]:pb-5">
                     {activeTab === "connections" ? (
                       <div className="space-y-4">
-                        <div className="flex items-baseline justify-between gap-2 text-xs">
+                        <div className="flex items-baseline justify-between gap-2 text-[13px]">
                           <h3 className="font-semibold text-arena-fg">
                             All connections
                           </h3>
                           {latestConnectionMonth && (
-                            <span className="text-arena-fg-muted">
+                            <span className="text-xs text-arena-fg-muted">
                               {latestConnectionMonth}
                             </span>
                           )}
@@ -2560,7 +2561,7 @@ export function BlockLightbox({
                               <li
                                 key={conn.connectionId}
                                 className={cn(
-                                  "group flex h-[42px] min-w-0 items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border px-3 text-xs transition-opacity max-[520px]:h-[50px]",
+                                  "group flex h-[46px] min-w-0 items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border px-3 text-[13px] transition-opacity max-[520px]:h-[50px]",
                                   conn.visibility === "open" && "arena-channel-open",
                                   conn.visibility === "closed" && "arena-channel-closed",
                                   conn.visibility === "private" && "arena-channel-private"
@@ -2575,7 +2576,7 @@ export function BlockLightbox({
                                     <span className="truncate font-medium">
                                       {conn.title}
                                     </span>
-                                    <span className="arena-mono-axis shrink-0 text-[11px] opacity-70">
+                                    <span className="arena-mono-axis shrink-0 text-xs opacity-70">
                                       {conn.blockCount}
                                     </span>
                                   </span>
@@ -2610,7 +2611,7 @@ export function BlockLightbox({
                                 <li
                                   key={`remote-${remote.id}`}
                                   className={cn(
-                                    "group flex h-[42px] min-w-0 items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border px-3 text-xs transition-opacity max-[520px]:h-[50px]",
+                                    "group flex h-[46px] min-w-0 items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border px-3 text-[13px] transition-opacity max-[520px]:h-[50px]",
                                     remote.visibility === "open" && "arena-channel-open",
                                     remote.visibility === "private"
                                       ? "arena-channel-private"
@@ -2627,7 +2628,7 @@ export function BlockLightbox({
                                         {remote.title}
                                       </span>
                                       {typeof remote.blockCount === "number" && (
-                                        <span className="arena-mono-axis shrink-0 text-[11px] opacity-70">
+                                        <span className="arena-mono-axis shrink-0 text-xs opacity-70">
                                           {remote.blockCount}
                                         </span>
                                       )}
@@ -2653,7 +2654,7 @@ export function BlockLightbox({
                                 key={comment.id}
                                 className="group space-y-1 border-b border-arena-border/60 pb-2.5 last:border-b-0 last:pb-0"
                               >
-                                <div className="flex min-w-0 items-center justify-between gap-2 text-[11px] text-arena-fg-muted">
+                                <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-arena-fg-muted">
                                   <span className="min-w-0 truncate">
                                     {comment.authorFullName || comment.authorUsername} ·{" "}
                                     {formatCompactDate(comment.createdAt)}
@@ -2694,10 +2695,10 @@ export function BlockLightbox({
             {/* Live Are.na Connections & Mobile Safe-Area Spacing for Ephemeral Discovery Items */}
             {isEphemeralDiscovery && (
               <div className="mt-2 w-full max-w-full min-w-0 box-border border-t border-arena-border px-4 pt-4 pb-[max(3.5rem,env(safe-area-inset-bottom))] min-[521px]:px-5 min-[521px]:pb-5">
-                <div className="mb-3 flex items-baseline justify-between gap-2 text-xs">
+                <div className="mb-3 flex items-baseline justify-between gap-2 text-[13px]">
                   <h3 className="font-semibold text-arena-fg">Connections</h3>
                   {discRemoteChannels.length > 0 && (
-                    <span className="arena-mono-axis rounded-[2px] bg-arena-surface px-1.5 py-0.5 text-[10px] font-medium text-arena-fg-secondary">
+                    <span className="arena-mono-axis rounded-[2px] bg-arena-surface px-1.5 py-0.5 text-[11px] font-medium text-arena-fg-secondary">
                       {discRemoteChannels.length}
                     </span>
                   )}
@@ -2720,7 +2721,7 @@ export function BlockLightbox({
                         <li
                           key={`disc-remote-${remote.id}`}
                           className={cn(
-                            "group flex h-[42px] min-w-0 items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border px-3 text-xs transition-opacity max-[520px]:h-[50px]",
+                            "group flex h-[46px] min-w-0 items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border px-3 text-[13px] transition-opacity max-[520px]:h-[50px]",
                             remote.visibility === "open" && "arena-channel-open",
                             remote.visibility === "private"
                               ? "arena-channel-private"
@@ -2737,7 +2738,7 @@ export function BlockLightbox({
                                 {remote.title}
                               </span>
                               {typeof remote.blockCount === "number" && (
-                                <span className="arena-mono-axis shrink-0 text-[11px] opacity-70">
+                                <span className="arena-mono-axis shrink-0 text-xs opacity-70">
                                   {remote.blockCount}
                                 </span>
                               )}

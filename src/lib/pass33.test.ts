@@ -86,7 +86,7 @@ describe("Pass 33: Pure-CSS Passive Optical FX & Frontend Frame-Pacing", () => {
 
     // Archival grid cell intrinsic size tied to density token
     const blockCell = extractCssBlock(css, ".arena-block-cell {");
-    assert.match(blockCell, /contain-intrinsic-size:\s*auto\s+var\(--arena-grid-min-col,\s*260px\);/);
+    assert.match(blockCell, /contain-intrinsic-size:\s*auto\s+var\(--arena-grid-min-col,\s*315px\);/);
     assert.doesNotMatch(blockCell, /315px 350px/);
   });
 

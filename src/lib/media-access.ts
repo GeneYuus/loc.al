@@ -260,6 +260,33 @@ export function buildMediaResponseHeaders(params: {
   return headers;
 }
 
+/**
+ * Evaluates an HTTP `If-None-Match` header against a strong or weak ETag using
+ * RFC 9110 weak comparison (supports `*`, comma-separated ETag lists, and `W/` weak tags).
+ */
+export function matchesIfNoneMatch(
+  headerValue: string | null | undefined,
+  etag: string
+): boolean {
+  if (!headerValue) return false;
+  const trimmed = headerValue.trim();
+  if (!trimmed) return false;
+  if (trimmed === "*") return true;
+
+  const normalizedTarget = etag.trim().replace(/^W\//, "");
+  if (!normalizedTarget) return false;
+
+  for (const rawCandidate of trimmed.split(",")) {
+    const candidate = rawCandidate.trim();
+    if (!candidate) continue;
+    if (candidate === "*") return true;
+    if (candidate.replace(/^W\//, "") === normalizedTarget) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export interface MediaAuthCacheEntry {
   isPublic: boolean;
   ownerIds: string[];

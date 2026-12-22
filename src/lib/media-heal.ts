@@ -254,6 +254,7 @@ export async function healVaultBlockMedia(params: {
     .set({
       localFilePath: stored.localFilePath,
       thumbFilePath: stored.thumbFilePath ?? (thumbExists ? row.thumbFilePath : null),
+      blurDataUrl: stored.blurDataUrl ?? undefined,
       mimeType: stored.mimeType,
       fileSizeBytes: stored.fileSizeBytes,
       width: stored.width ?? undefined,
@@ -363,6 +364,7 @@ export async function healDiscoveryItemMedia(params: {
         arenaBlockId: remote.arenaBlockId,
         remoteThumbUrl,
         thumbPath: thumb?.thumbPath ?? null,
+        blurDataUrl: thumb?.blurDataUrl ?? null,
         thumbBytes: thumb?.thumbBytes ?? 0,
         connectionsCount: 0,
         publishedAt: remote.updatedAt ? new Date(remote.updatedAt) : new Date(),
@@ -505,6 +507,7 @@ export async function healDiscoveryItemMedia(params: {
 
   let newThumbPath = thumbExists ? row.thumbPath : null;
   let newThumbBytes = thumbExists ? row.thumbBytes : 0;
+  let newBlurDataUrl = row.blurDataUrl ?? null;
   let healedAny = false;
 
   // For legacy discovery rows missing attachmentUrl / image metadata, refresh from Are.na first
@@ -590,6 +593,9 @@ export async function healDiscoveryItemMedia(params: {
     if (mirroredThumb) {
       newThumbPath = mirroredThumb.thumbPath;
       newThumbBytes = mirroredThumb.thumbBytes;
+      if (mirroredThumb.blurDataUrl) {
+        newBlurDataUrl = mirroredThumb.blurDataUrl;
+      }
       healedAny = true;
     }
   }
@@ -599,6 +605,7 @@ export async function healDiscoveryItemMedia(params: {
       .update(discoveryItems)
       .set({
         thumbPath: newThumbPath,
+        blurDataUrl: newBlurDataUrl,
         thumbBytes:
           newThumbBytes +
           (typeof meta.cachedAssetBytes === "number" ? meta.cachedAssetBytes : 0),

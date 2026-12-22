@@ -724,6 +724,8 @@ export interface ResolvedBlockPresentation {
   effectiveType: BlockType;
   displayTitle: string;
   previewImageUrl: string | null;
+  /** Inline WebP LQIP data URI or low-res remote fallback URL for frosted blur-up */
+  lowResPreviewUrl: string | null;
   /** Full-resolution lossless image URL for Lightbox zoom/pan loupe when browser-displayable */
   lightboxImageUrl: string | null;
   originalMediaUrl: string | null;
@@ -838,7 +840,12 @@ export function resolveBlockPresentation(
     | "mimeType"
     | "linkedChannelId"
     | "linkedChannel"
-  >
+  > & {
+    blurDataUrl?: string | null;
+    smallImageUrl?: string | null;
+    squareImageUrl?: string | null;
+    arenaSnapshotJson?: Record<string, unknown> | null;
+  }
 ): ResolvedBlockPresentation {
   const classified = inferCanonicalBlockClassification({
     type: block.type,
@@ -1022,10 +1029,35 @@ export function resolveBlockPresentation(
     title: block.title,
   });
 
+  const inlineBlur =
+    typeof block.blurDataUrl === "string" && block.blurDataUrl.trim().length > 0
+      ? block.blurDataUrl.trim()
+      : null;
+  let lowResPreviewUrl: string | null = inlineBlur;
+  if (!lowResPreviewUrl) {
+    const remoteLowResCandidates = [
+      block.squareImageUrl,
+      block.smallImageUrl,
+      readSnapshotString(block.arenaSnapshotJson, "image", "square", "src"),
+      readSnapshotString(block.arenaSnapshotJson, "image", "small", "src"),
+    ];
+    for (const candidate of remoteLowResCandidates) {
+      if (
+        typeof candidate === "string" &&
+        isSafeHttpUrl(candidate) &&
+        candidate.trim() !== previewImageUrl
+      ) {
+        lowResPreviewUrl = candidate.trim();
+        break;
+      }
+    }
+  }
+
   return {
     effectiveType,
     displayTitle,
     previewImageUrl,
+    lowResPreviewUrl,
     lightboxImageUrl,
     originalMediaUrl,
     safeSourceUrl,

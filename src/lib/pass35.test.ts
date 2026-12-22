@@ -100,18 +100,18 @@ describe("Pass 35: TopBar dropdowns, active route highlight, profile nav race, f
     assert.equal(calls, 2);
   });
 
-  it("synchronizes cache hits in ProfileWorkspace & ChannelWorkspace effects and decouples shared fetchJsonRoute from effect aborts", () => {
+  it("synchronizes cache hits in ProfileWorkspace & ChannelWorkspace and decouples shared fetchJsonRoute from effect aborts", () => {
     const profileWs = readSource("src/components/ProfileWorkspace.tsx");
     const channelWs = readSource("src/components/ChannelWorkspace.tsx");
 
-    assert.match(profileWs, /queueMicrotask\(\(\)\s*=>\s*\{\s*applyProfile\(cached\.data\);/);
+    assert.match(profileWs, /getCachedRoute<ProfileResponse>\(routeKey,\s*\{\s*touch:\s*false/);
     assert.match(profileWs, /fetchJsonRoute<ProfileResponse>\(routeKey\);/);
     assert.doesNotMatch(
       profileWs,
       /fetchJsonRoute<ProfileResponse>\(routeKey,\s*\{\s*signal:\s*controller\.signal/
     );
 
-    assert.match(channelWs, /queueMicrotask\(\(\)\s*=>\s*\{\s*applyPayload\(cached\.data\);/);
+    assert.match(channelWs, /getCachedRoute<ChannelPayload>\(cacheKey,\s*\{\s*touch:\s*false/);
     assert.match(channelWs, /fetchJsonRoute<ChannelPayload>\(key\);/);
     assert.doesNotMatch(
       channelWs,

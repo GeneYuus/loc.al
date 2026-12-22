@@ -220,27 +220,29 @@ test("Pass 25: TopBar caches unread count (60s TTL), dynamically imports modals,
 
 test("Pass 25: Grid images use lazy/async decoding, BlockCard uses React.memo, and globals.css enables content-visibility", () => {
   const blockCard = readSrc("src/components/BlockCard.tsx");
+  const progressiveImage = readSrc("src/components/ProgressiveBlockImage.tsx");
   const offlineVault = readSrc("src/components/OfflineVaultWorkspace.tsx");
   const homeWorkspace = readSrc("src/components/HomeWorkspace.tsx");
   const discoveryFeed = readSrc("src/components/DiscoveryFeedPanel.tsx");
   const globalsCss = readSrc("src/app/globals.css");
 
   assert.match(blockCard, /React\.memo/);
-  assert.match(blockCard, /loading=\{priority \? "eager" : "lazy"\}/);
-  assert.match(blockCard, /decoding="async"/);
-  assert.match(blockCard, /fetchPriority=\{priority \? "high" : undefined\}/);
+  assert.match(blockCard, /<ProgressiveBlockImage\b/);
+  assert.match(progressiveImage, /loading=\{priority \? "eager" : "lazy"\}/);
+  assert.match(progressiveImage, /decoding="async"/);
+  assert.match(progressiveImage, /fetchPriority=\{priority \? "high" : undefined\}/);
 
   assert.match(offlineVault, /loading="lazy"/);
   assert.match(offlineVault, /<BlockCard[\s\S]*?priority=\{idx < 4\}/);
   assert.match(offlineVault, /decoding="async"/);
 
-  assert.match(homeWorkspace, /decoding="async"/);
-  assert.match(discoveryFeed, /decoding="async"/);
+  assert.match(homeWorkspace, /<ProgressiveBlockImage\b/);
+  assert.match(discoveryFeed, /<ProgressiveBlockImage\b/);
 
   assert.match(globalsCss, /\.arena-block-grid\s*\{[\s\S]*?contain:\s*layout style;/);
   assert.match(
     globalsCss,
-    /\.arena-block-cell\s*\{[\s\S]*?content-visibility:\s*auto;[\s\S]*?contain-intrinsic-size:\s*auto\s+var\(--arena-grid-min-col,\s*260px\);/
+    /\.arena-block-cell\s*\{[\s\S]*?content-visibility:\s*auto;[\s\S]*?contain-intrinsic-size:\s*auto\s+var\(--arena-grid-min-col,\s*315px\);/
   );
 });
 

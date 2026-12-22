@@ -34,6 +34,7 @@ import {
 } from "@/lib/pagination";
 import {
   channelRouteKey,
+  createRoutePrefetchHandlers,
   fetchJsonRoute,
   fetchRouteSWR,
   getCachedRoute,
@@ -43,6 +44,7 @@ import {
   setCachedRoute,
 } from "@/lib/route-cache";
 import { emitArenaSyncToast } from "@/lib/sync-toast";
+import { cn } from "@/lib/utils";
 import type {
   ArenaSyncFeedback,
   BlockSummary,
@@ -200,10 +202,55 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
   const [loadedSlug, setLoadedSlug] = useState<string | null>(
     initialCached?.data.channel ? slug : null
   );
+  const [loadedRequestKey, setLoadedRequestKey] = useState<string | null>(
+    initialCached?.data.channel ? `${cacheKey}|0` : null
+  );
+  const [prevNavState, setPrevNavState] = useState({ cacheKey, slug });
   const [reloadTick, setReloadTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [dbUnavailable, setDbUnavailable] = useState(false);
   const channelRef = useRef<ChannelDetail | null>(channel);
+
+  if (prevNavState.cacheKey !== cacheKey || prevNavState.slug !== slug) {
+    const slugChanged = prevNavState.slug !== slug;
+    setPrevNavState({ cacheKey, slug });
+    const nextCached =
+      getCachedRoute<ChannelPayload>(cacheKey, { touch: false }) ??
+      (effectiveSort === "manual"
+        ? getCachedRoute<ChannelPayload>(channelRouteKey(slug), { touch: false })
+        : null);
+    if (nextCached?.data.channel) {
+      const nextChannel = nextCached.data.channel;
+      const nextTotal =
+        typeof nextCached.data.totalConnections === "number"
+          ? nextCached.data.totalConnections
+          : Math.max(nextChannel.blockCount, nextChannel.connections.length);
+      const nextPage =
+        typeof nextCached.data.page === "number" ? nextCached.data.page : 1;
+      const nextExhausted =
+        nextChannel.source === "arena_remote"
+          ? !nextChannel.hasMoreRemotePages
+          : nextChannel.connections.length >= nextTotal;
+      setChannel(nextChannel);
+      setTotalConnections(nextTotal);
+      setLoadedPage(nextPage);
+      setServerExhausted(nextExhausted);
+      setLoadingMore(false);
+      setLoadedSlug(slug);
+      setLoadedRequestKey(`${cacheKey}|${reloadTick}`);
+      setError(null);
+      setDbUnavailable(false);
+    } else if (slugChanged) {
+      setChannel(null);
+      setLoadedSlug(null);
+      setLoadedRequestKey(null);
+      setLoadedPage(1);
+      setServerExhausted(false);
+      setLoadingMore(false);
+      setError(null);
+      setDbUnavailable(false);
+    }
+  }
 
   // Drag-and-drop file upload overlay & overlapping-drop accumulator
   const [isFileDragging, setIsFileDragging] = useState(false);
@@ -242,7 +289,10 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
     string | null
   >(null);
 
-  const loading = loadedSlug !== slug && !error;
+  const requestKey = `${cacheKey}|${reloadTick}`;
+  const loading = loadedSlug !== slug && !channel && !error;
+  const isRefreshing =
+    Boolean(channel) && loadedRequestKey !== requestKey && !error;
 
   useChromeChannelContext(channel?.id ?? null);
 
@@ -305,6 +355,7 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
     let cancelled = false;
     const controller = new AbortController();
     const key = `${channelRouteKey(slug)}?page=1&per=${CHANNEL_PAGE_SIZE}&sort=${effectiveSort}&dir=${effectiveDir}${ownerParam}`;
+    const currentReqKey = `${key}|${reloadTick}`;
     activeCacheKeyRef.current = key;
     loadedPageRef.current = 1;
     loadingMoreRef.current = false;
@@ -332,6 +383,7 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
       setLoadingMore(false);
       loadingMoreRef.current = false;
       setLoadedSlug(slug);
+      setLoadedRequestKey(currentReqKey);
     };
 
     const fetcher = async (): Promise<ChannelPayload> => {
@@ -346,9 +398,6 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
 
     const cached = getCachedRoute<ChannelPayload>(key, { touch: true });
     if (cached?.data.channel && reloadTick === 0) {
-      queueMicrotask(() => {
-        applyPayload(cached.data);
-      });
       if (Date.now() - cached.fetchedAt >= ROUTE_CACHE_DEFAULT_STALE_MS) {
         void fetchRouteSWR<ChannelPayload>(key, fetcher, {
           signal: controller.signal,
@@ -361,15 +410,6 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
         controller.abort();
       };
     }
-
-    queueMicrotask(() => {
-      if (!cancelled) {
-        setLoadedPage(1);
-        setServerExhausted(false);
-        serverExhaustedRef.current = false;
-        setLoadingMore(false);
-      }
-    });
 
     fetchRouteSWR<ChannelPayload>(key, fetcher, {
       force: reloadTick > 0,
@@ -391,6 +431,7 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
         }
         setChannel(null);
         setLoadedSlug(slug);
+        setLoadedRequestKey(currentReqKey);
       });
 
     return () => {
@@ -1399,7 +1440,14 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
 
             {/* VIEW 1: GRID */}
             {viewMode === "grid" && (
-              <section className="pt-8" aria-label="Channel block grid">
+              <section
+                className={cn(
+                  "pt-8 transition-opacity",
+                  isRefreshing && "opacity-65"
+                )}
+                aria-label="Channel block grid"
+                aria-busy={isRefreshing || undefined}
+              >
                 <div className="arena-block-grid">
                   {isOwnChannel && (
                     <AddBlockCard
@@ -1409,31 +1457,46 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
                     />
                   )}
 
-                  {visibleConnections.map((conn, idx) => (
-                    <BlockCard
-                      key={conn.connectionId}
-                      connectionId={conn.connectionId}
-                      block={conn.block}
-                      connectedAt={conn.connectedAt}
-                      priority={idx < 4}
-                      isPinned={conn.isPinned}
-                      draggable={isOwnChannel && effectiveSort === "manual"}
-                      isDragTarget={dragOverConnectionId === conn.connectionId}
-                      onOpen={handleOpenBlock}
-                      onNavigateChannel={handleNavigateChannel}
-                      onTogglePin={
-                        isOwnChannel ? handleCardTogglePin : undefined
-                      }
-                      onDisconnect={
-                        isOwnChannel ? handleCardDisconnect : undefined
-                      }
-                      onConnectionsChanged={loadChannel}
-                      onDragStart={handleCardDragStart}
-                      onDragOver={handleCardDragOver}
-                      onDragLeave={handleCardDragLeave}
-                      onDrop={handleCardDrop}
-                    />
-                  ))}
+                  {visibleConnections.map((conn, idx) => {
+                    const linkedChannel =
+                      conn.block.type === "Channel"
+                        ? conn.block.linkedChannel
+                        : null;
+                    const linkedPrefetchKey = linkedChannel
+                      ? `${channelRouteKey(linkedChannel.slug)}?page=1&per=${CHANNEL_PAGE_SIZE}&sort=manual&dir=asc&owner=${encodeURIComponent(linkedChannel.ownerUsername)}`
+                      : null;
+
+                    return (
+                      <BlockCard
+                        key={conn.connectionId}
+                        connectionId={conn.connectionId}
+                        block={conn.block}
+                        connectedAt={conn.connectedAt}
+                        priority={idx < 12}
+                        isPinned={conn.isPinned}
+                        draggable={isOwnChannel && effectiveSort === "manual"}
+                        isDragTarget={dragOverConnectionId === conn.connectionId}
+                        onOpen={handleOpenBlock}
+                        onNavigateChannel={handleNavigateChannel}
+                        channelPrefetchHandlers={
+                          linkedPrefetchKey
+                            ? createRoutePrefetchHandlers(linkedPrefetchKey)
+                            : undefined
+                        }
+                        onTogglePin={
+                          isOwnChannel ? handleCardTogglePin : undefined
+                        }
+                        onDisconnect={
+                          isOwnChannel ? handleCardDisconnect : undefined
+                        }
+                        onConnectionsChanged={loadChannel}
+                        onDragStart={handleCardDragStart}
+                        onDragOver={handleCardDragOver}
+                        onDragLeave={handleCardDragLeave}
+                        onDrop={handleCardDrop}
+                      />
+                    );
+                  })}
                 </div>
 
                 {hasMoreConnections && (
@@ -1449,7 +1512,13 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
 
             {/* VIEW 2: TABLE */}
             {viewMode === "table" && (
-              <div className="space-y-6">
+              <div
+                className={cn(
+                  "space-y-6 transition-opacity",
+                  isRefreshing && "opacity-65"
+                )}
+                aria-busy={isRefreshing || undefined}
+              >
                 <ChannelTableView
                   connections={visibleConnections}
                   readOnly={!isOwnChannel}

@@ -10,6 +10,7 @@ import {
   ExternalLink,
   RefreshCw,
 } from "lucide-react";
+import { ArenaChannelTile } from "@/components/ArenaChannelTile";
 import { ArenaFilterRail } from "@/components/ArenaFilterRail";
 import { ArenaIcon } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
@@ -20,7 +21,6 @@ import {
 import { formatRelativeTime } from "@/components/settings/settings-types";
 import { buildUrlWithParams } from "@/lib/pagination";
 import { safeReadJson } from "@/lib/route-cache";
-import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   ArenaFollowingResponse,
   ArenaGroupSummary,
@@ -35,24 +35,6 @@ import { subscribeVaultMutation } from "@/lib/vault-events";
 type FollowingFilter = "all" | "User" | "Channel" | "Group";
 
 const PAGE_SIZE = 24;
-
-const VISIBILITY_TEXT: Record<ChannelVisibility, string> = {
-  open: "text-arena-open-fg",
-  closed: "text-arena-closed-fg",
-  private: "text-arena-private-fg",
-};
-
-const VISIBILITY_META: Record<ChannelVisibility, string> = {
-  open: "text-arena-open-fg/80",
-  closed: "text-arena-fg-muted",
-  private: "text-arena-private-fg/80",
-};
-
-const VISIBILITY_BORDER: Record<ChannelVisibility, string> = {
-  open: "border-arena-open-border",
-  closed: "border-arena-closed-border",
-  private: "border-arena-private-border",
-};
 
 function appendUniqueByKey<T>(
   prev: T[],
@@ -423,7 +405,7 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
         <div className="mb-5">
           <Link
             href={`/${encodeURIComponent(username)}`}
-            className="inline-flex items-center gap-1.5 text-xs text-arena-fg-muted hover:text-arena-fg hover:underline"
+            className="inline-flex items-center gap-1.5 text-[13px] text-arena-fg-muted hover:text-arena-fg hover:underline"
           >
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Back to @{username}</span>
@@ -433,11 +415,11 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
         <header className="pb-4">
           <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
             <div className="min-w-0 space-y-1">
-              <p className="arena-mono-axis text-xs text-arena-fg-muted">
+              <p className="arena-mono-axis text-sm text-arena-fg-muted">
                 @{targetArenaUsername || username}
                 {syncedAt ? ` · Synced ${formatRelativeTime(syncedAt)}` : ""}
               </p>
-              <h1 className="text-2xl font-medium tracking-tight text-arena-fg md:text-3xl">
+              <h1 className="text-2xl font-medium tracking-tight text-arena-fg md:text-4xl">
                 {relation === "followers" ? "Followers" : "Following"}
               </h1>
             </div>
@@ -445,16 +427,16 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
             <div className="flex shrink-0 flex-wrap items-center gap-2.5">
               <Link
                 href="/groups"
-                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:bg-arena-surface hover:text-arena-fg"
+                className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 text-[13px] font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:bg-arena-surface hover:text-arena-fg"
               >
-                <ArenaIcon name="Team" size={13} />
+                <ArenaIcon name="Team" size={14} />
                 <span>Are.na Groups</span>
               </Link>
               <button
                 type="button"
                 disabled={loading || syncingGraph}
                 onClick={() => void handleSyncOrRefresh()}
-                className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
+                className="inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 text-[13px] font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
               >
                 <RefreshCw
                   className={cn(
@@ -587,43 +569,17 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
                       key={ch.arenaChannelId}
                       className="group flex min-w-0 flex-col"
                     >
-                      <Link
+                      <ArenaChannelTile
                         href={
                           ch.localImport?.imported
                             ? `/${encodeURIComponent(ch.localImport.localOwnerUsername)}/${encodeURIComponent(ch.localImport.localChannelSlug)}`
                             : `/${encodeURIComponent(ch.ownerSlug || "are.na")}/${encodeURIComponent(ch.slug)}`
                         }
-                        className={cn(
-                          "flex aspect-square w-full flex-col items-center justify-center rounded-[var(--arena-radius-1)] border bg-arena-bg p-5 text-center transition-colors hover:bg-arena-surface/35",
-                          VISIBILITY_BORDER[ch.visibility]
-                        )}
-                      >
-                        <h3
-                          className={cn(
-                            "arena-wrap-anywhere line-clamp-3 text-[19px] font-normal leading-snug tracking-tight min-[521px]:text-[21px]",
-                            VISIBILITY_TEXT[ch.visibility]
-                          )}
-                        >
-                          {ch.title}
-                        </h3>
-                        <p
-                          className={cn(
-                            "mt-2 max-w-full truncate text-xs font-semibold",
-                            VISIBILITY_TEXT[ch.visibility]
-                          )}
-                        >
-                          by {ch.ownerName || ch.ownerSlug}
-                        </p>
-                        <p
-                          className={cn(
-                            "arena-mono-axis mt-0.5 text-xs",
-                            VISIBILITY_META[ch.visibility]
-                          )}
-                        >
-                          {ch.blockCount}{" "}
-                          {ch.blockCount === 1 ? "block" : "blocks"}
-                        </p>
-                      </Link>
+                        title={ch.title}
+                        ownerLabel={ch.ownerName || ch.ownerSlug}
+                        blockCount={ch.blockCount}
+                        visibility={ch.visibility}
+                      />
 
                       <div className="mt-2.5 flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 px-1 text-xs text-arena-fg-muted">
                         <button
@@ -702,7 +658,7 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
                             >
                               {u.name}
                             </Link>
-                            <span className="arena-mono-axis truncate text-[11px] text-arena-fg-muted">
+                            <span className="arena-mono-axis truncate text-xs text-arena-fg-muted">
                               @{u.slug}
                             </span>
                           </div>

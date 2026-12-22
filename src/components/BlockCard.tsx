@@ -2,35 +2,23 @@
 
 import React, { useRef, useState } from "react";
 import {
-  ArrowRight,
   ExternalLink,
   FileText,
   Globe,
   MoreHorizontal,
   Play,
 } from "lucide-react";
-import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
+import { ArenaChannelTile } from "@/components/ArenaChannelTile";
+import { ArenaIcon } from "@/components/ArenaIcon";
 import { BlockCardActionMenu } from "@/components/BlockCardActionMenu";
 import { BlockHoverOverlay } from "@/components/BlockHoverOverlay";
 import { ConnectPopover } from "@/components/ConnectPopover";
 import { MarkdownProse } from "@/components/MarkdownProse";
+import { ProgressiveBlockImage } from "@/components/ProgressiveBlockImage";
 import { formatRelativeTime } from "@/components/settings/settings-types";
 import { resolveBlockPresentation } from "@/lib/block-media";
-import type { ChannelVisibility } from "@/lib/tokens";
 import type { BlockSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
-
-const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
-  open: "Open",
-  closed: "Closed",
-  private: "Private",
-};
-
-const VISIBILITY_SURFACE: Record<ChannelVisibility, string> = {
-  open: "arena-channel-open border-arena-open-border",
-  closed: "arena-channel-closed border-arena-closed-border",
-  private: "arena-channel-private border-arena-private-border",
-};
 
 function formatFileSize(bytes: number | null): string {
   if (!bytes || bytes <= 0) return "";
@@ -56,6 +44,12 @@ export interface BlockCardProps {
   onDragOver?: (e: React.DragEvent, connectionId: string) => void;
   onDragLeave?: (connectionId: string) => void;
   onDrop?: (e: React.DragEvent, connectionId: string) => void;
+  channelPrefetchHandlers?: {
+    onPointerEnter?: () => void;
+    onPointerLeave?: () => void;
+    onFocus?: () => void;
+    onBlur?: () => void;
+  };
 }
 
 function BlockCardInner({
@@ -75,6 +69,7 @@ function BlockCardInner({
   onDragOver,
   onDragLeave,
   onDrop,
+  channelPrefetchHandlers,
 }: BlockCardProps) {
   const [connectOpen, setConnectOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -151,7 +146,6 @@ function BlockCardInner({
 
   const hasThumb = Boolean(previewImageUrl);
   const useBorderedFrame =
-    effectiveType === "Channel" ||
     effectiveType === "Text" ||
     ((effectiveType === "Attachment" ||
       effectiveType === "Link" ||
@@ -211,6 +205,10 @@ function BlockCardInner({
         role="button"
         tabIndex={0}
         onClick={handleCardActivate}
+        onPointerEnter={channelPrefetchHandlers?.onPointerEnter}
+        onPointerLeave={channelPrefetchHandlers?.onPointerLeave}
+        onFocus={channelPrefetchHandlers?.onFocus}
+        onBlur={channelPrefetchHandlers?.onBlur}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget) return;
           if (e.key === "Enter" || e.key === " ") {
@@ -220,10 +218,11 @@ function BlockCardInner({
         }}
         className={cn(
           "arena-block-cell relative overflow-hidden text-left",
-          useBorderedFrame ? "arena-block-frame" : "arena-block-stage",
-          effectiveType === "Channel" &&
-            block.linkedChannel &&
-            VISIBILITY_SURFACE[block.linkedChannel.visibility],
+          effectiveType === "Channel"
+            ? "cursor-pointer"
+            : useBorderedFrame
+              ? "arena-block-frame"
+              : "arena-block-stage",
           isDragTarget && "ring-2 ring-arena-focus"
         )}
       >
@@ -241,16 +240,13 @@ function BlockCardInner({
         {effectiveType === "Image" && (
           <div className="flex h-full w-full items-center justify-center bg-transparent">
             {hasThumb && previewImageUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
+              <ProgressiveBlockImage
                 src={previewImageUrl}
+                blurSrc={presentation.lowResPreviewUrl}
                 alt={block.altText || displayTitle}
                 width={intrinsicWidth}
                 height={intrinsicHeight}
-                loading={priority ? "eager" : "lazy"}
-                decoding="async"
-                fetchPriority={priority ? "high" : undefined}
-                referrerPolicy="no-referrer"
+                priority={priority}
                 onError={() => handleImageError(previewImageUrl)}
                 className="max-h-full max-w-full object-contain"
               />
@@ -265,17 +261,17 @@ function BlockCardInner({
 
         {/* TYPE 2: TEXT */}
         {effectiveType === "Text" && (
-          <div className="relative flex h-full w-full flex-col justify-between overflow-hidden bg-arena-bg p-5">
+          <div className="relative flex h-full w-full flex-col justify-between overflow-hidden bg-arena-bg p-6">
             <div className="overflow-hidden">
               <MarkdownProse
                 content={block.contentMd || block.descriptionMd || ""}
                 compact
-                className="line-clamp-[10]"
+                className="line-clamp-[9]"
               />
             </div>
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-arena-bg to-transparent"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-arena-bg to-transparent"
             />
           </div>
         )}
@@ -284,16 +280,13 @@ function BlockCardInner({
         {effectiveType === "Link" &&
           (hasThumb && previewImageUrl ? (
             <div className="relative flex h-full w-full items-center justify-center bg-transparent">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
+              <ProgressiveBlockImage
                 src={previewImageUrl}
+                blurSrc={presentation.lowResPreviewUrl}
                 alt={block.altText || displayTitle}
                 width={intrinsicWidth}
                 height={intrinsicHeight}
-                loading={priority ? "eager" : "lazy"}
-                decoding="async"
-                fetchPriority={priority ? "high" : undefined}
-                referrerPolicy="no-referrer"
+                priority={priority}
                 onError={() => handleImageError(previewImageUrl)}
                 className="max-h-full max-w-full object-contain"
               />
@@ -305,22 +298,22 @@ function BlockCardInner({
               </span>
             </div>
           ) : (
-            <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-5">
+            <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-6">
               <div className="flex items-center justify-between gap-2 text-arena-fg-muted">
                 <Globe className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <ExternalLink className="h-3 w-3 shrink-0 opacity-60" aria-hidden="true" />
+                <ExternalLink className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden="true" />
               </div>
               <div className="space-y-1.5 overflow-hidden">
                 {displayTitle && displayTitle !== host && (
-                  <p className="line-clamp-2 text-xs font-medium text-arena-fg">
+                  <p className="line-clamp-3 text-sm font-medium leading-snug text-arena-fg">
                     {displayTitle}
                   </p>
                 )}
-                <p className="line-clamp-4 text-xs leading-relaxed text-arena-fg-secondary">
+                <p className="line-clamp-4 text-[13px] leading-relaxed text-arena-fg-secondary">
                   {presentation.webSnippet || safeSourceUrl}
                 </p>
               </div>
-              <span className="arena-mono-axis truncate text-[11px] text-arena-fg-muted">
+              <span className="arena-mono-axis truncate text-xs text-arena-fg-muted">
                 {host || "Link"}
               </span>
             </div>
@@ -330,36 +323,33 @@ function BlockCardInner({
         {effectiveType === "Attachment" &&
           (hasThumb && previewImageUrl ? (
             <div className="relative flex h-full w-full items-center justify-center bg-transparent">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
+              <ProgressiveBlockImage
                 src={previewImageUrl}
+                blurSrc={presentation.lowResPreviewUrl}
                 alt={block.altText || displayTitle}
                 width={intrinsicWidth}
                 height={intrinsicHeight}
-                loading={priority ? "eager" : "lazy"}
-                decoding="async"
-                fetchPriority={priority ? "high" : undefined}
-                referrerPolicy="no-referrer"
+                priority={priority}
                 onError={() => handleImageError(previewImageUrl)}
                 className="max-h-full max-w-full object-contain"
               />
               <span
                 aria-hidden="true"
-                className="arena-mono-axis pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center rounded-[2px] bg-black/75 px-1.5 text-[10px] font-medium tracking-wide text-white uppercase"
+                className="arena-mono-axis pointer-events-none absolute right-1.5 bottom-1.5 inline-flex h-6 items-center rounded-[2px] bg-black/75 px-1.5 text-[11px] font-medium tracking-wide text-white uppercase"
               >
                 {attachmentChip}
               </span>
             </div>
           ) : (
-            <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-5">
+            <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-6">
               <div className="flex items-center justify-between text-xs text-arena-fg-muted">
                 <FileText className="h-4 w-4" aria-hidden="true" />
                 <span className="arena-mono-axis uppercase">
                   {attachmentChip}
                 </span>
               </div>
-              <div className="space-y-1">
-                <p className="line-clamp-3 text-sm font-medium text-arena-fg">
+              <div className="space-y-1.5">
+                <p className="line-clamp-3 text-sm font-medium leading-snug text-arena-fg">
                   {displayTitle}
                 </p>
                 {block.fileSizeBytes ? (
@@ -368,7 +358,7 @@ function BlockCardInner({
                   </p>
                 ) : null}
               </div>
-              <p className="arena-mono-axis truncate text-[11px] text-arena-fg-subtle">
+              <p className="arena-mono-axis truncate text-xs text-arena-fg-muted">
                 {block.mimeType || "Attachment"}
               </p>
             </div>
@@ -378,33 +368,30 @@ function BlockCardInner({
         {effectiveType === "Media" && (
           <div className="relative flex h-full w-full items-center justify-center bg-transparent">
             {hasThumb && previewImageUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
+              <ProgressiveBlockImage
                 src={previewImageUrl}
+                blurSrc={presentation.lowResPreviewUrl}
                 alt={block.altText || displayTitle}
                 width={intrinsicWidth}
                 height={intrinsicHeight}
-                loading={priority ? "eager" : "lazy"}
-                decoding="async"
-                fetchPriority={priority ? "high" : undefined}
-                referrerPolicy="no-referrer"
+                priority={priority}
                 onError={() => handleImageError(previewImageUrl)}
                 className="max-h-full max-w-full object-contain"
               />
             ) : (
-              <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-5">
+              <div className="flex h-full w-full flex-col justify-between bg-arena-bg p-6">
                 <Play className="h-4 w-4 text-arena-fg-muted" aria-hidden="true" />
-                <div className="space-y-1 overflow-hidden">
-                  <p className="line-clamp-3 text-xs font-medium text-arena-fg">
+                <div className="space-y-1.5 overflow-hidden">
+                  <p className="line-clamp-3 text-sm font-medium leading-snug text-arena-fg">
                     {displayTitle}
                   </p>
                   {presentation.webSnippet && (
-                    <p className="line-clamp-2 text-[11px] leading-relaxed text-arena-fg-secondary">
+                    <p className="line-clamp-4 text-[13px] leading-relaxed text-arena-fg-secondary">
                       {presentation.webSnippet}
                     </p>
                   )}
                 </div>
-                <span className="arena-mono-axis truncate text-[11px] text-arena-fg-muted">
+                <span className="arena-mono-axis truncate text-xs text-arena-fg-muted">
                   {host || "Media"}
                 </span>
               </div>
@@ -420,43 +407,14 @@ function BlockCardInner({
 
         {/* TYPE 6: NESTED CHANNEL */}
         {block.type === "Channel" && (
-          <div className="flex h-full w-full flex-col justify-between p-5">
-            <div className="flex items-center justify-between gap-2 text-xs opacity-80">
-              <span className="inline-flex items-center gap-1.5 capitalize">
-                <ArenaIcon
-                  name={
-                    block.linkedChannel
-                      ? VISIBILITY_ICON[block.linkedChannel.visibility]
-                      : "Closed"
-                  }
-                  size={13}
-                />
-                <span>{block.linkedChannel?.visibility ?? "channel"}</span>
-              </span>
-              {block.linkedChannel && (
-                <span className="arena-mono-axis">
-                  {block.linkedChannel.blockCount}{" "}
-                  {block.linkedChannel.blockCount === 1 ? "block" : "blocks"}
-                </span>
-              )}
-            </div>
-
-            <div className="space-y-1.5">
-              <p className="line-clamp-3 text-base font-medium leading-snug">
-                {block.linkedChannel?.title || displayTitle}
-              </p>
-              {block.linkedChannel && (
-                <span className="inline-flex items-center gap-1 text-xs underline underline-offset-2 opacity-85 group-hover:opacity-100">
-                  <span>Open channel</span>
-                  <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                </span>
-              )}
-            </div>
-
-            <p className="text-[11px] opacity-75">
-              @{block.linkedChannel?.ownerUsername || block.authorUsername}
-            </p>
-          </div>
+          <ArenaChannelTile
+            title={block.linkedChannel?.title || displayTitle}
+            ownerLabel={
+              block.linkedChannel?.ownerUsername || block.authorUsername
+            }
+            blockCount={block.linkedChannel?.blockCount}
+            visibility={block.linkedChannel?.visibility ?? "closed"}
+          />
         )}
 
         {/* Minimal Are.na Hover Overlay */}
@@ -523,12 +481,12 @@ function BlockCardInner({
       />
 
       {/* Below-tile Caption + Quiet Touch Overflow Trigger (@media hover: none) */}
-      <div className="mt-[10px] px-1 text-center">
+      <div className="mt-[10px] min-h-[36px] px-1 text-center">
         <div className="flex items-center justify-center gap-1">
           <button
             type="button"
             onClick={handleCardActivate}
-            className="min-w-0 flex-1 cursor-pointer truncate text-center text-xs text-arena-fg-muted transition-colors hover:text-arena-fg hover:underline"
+            className="min-w-0 flex-1 cursor-pointer truncate text-center text-[13px] font-normal text-arena-fg-secondary transition-colors group-hover:text-arena-fg hover:underline"
           >
             {displayTitle}
           </button>
@@ -546,7 +504,7 @@ function BlockCardInner({
               setConnectOpen(false);
               setMenuOpen((prev) => !prev);
             }}
-            className="hidden [@media(hover:none)]:inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[3px] text-arena-fg-muted transition-colors hover:bg-arena-surface hover:text-arena-fg"
+            className="hidden [@media(hover:none)]:inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] text-arena-fg-muted transition-colors hover:bg-arena-surface hover:text-arena-fg"
           >
             <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
@@ -554,7 +512,7 @@ function BlockCardInner({
         {block.syncState === "archived_local_only" && (
           <p
             title="Removed on Are.na; preserved permanently in loc.al"
-            className="mt-0.5 truncate text-center text-[11px] text-arena-fg-subtle"
+            className="mt-0.5 truncate text-center text-xs text-arena-fg-muted"
           >
             Archived locally
           </p>
@@ -562,7 +520,7 @@ function BlockCardInner({
         {block.syncState === "conflict" && (
           <p
             title="Edited both locally and on Are.na; review in /settings#autopilot"
-            className="mt-0.5 truncate text-center text-[11px] text-arena-private-fg"
+            className="mt-0.5 truncate text-center text-xs text-arena-private-fg"
           >
             Sync conflict
           </p>

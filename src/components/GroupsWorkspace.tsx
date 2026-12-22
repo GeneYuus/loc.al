@@ -191,8 +191,8 @@ export function GroupsWorkspace() {
       <main className="arena-page-shell">
         <header className="flex flex-col justify-between gap-4 border-b border-arena-border pb-6 md:flex-row md:items-end">
           <div className="min-w-0 space-y-1">
-            <div className="flex items-center gap-2 text-xs text-arena-fg-muted">
-              <ArenaIcon name="Team" size={13} />
+            <div className="flex items-center gap-2 text-[13px] text-arena-fg-muted">
+              <ArenaIcon name="Team" size={14} />
               <span>Are.na Groups</span>
               {arenaUsername && (
                 <>
@@ -203,7 +203,7 @@ export function GroupsWorkspace() {
                 </>
               )}
             </div>
-            <h1 className="text-2xl font-medium tracking-tight text-arena-fg md:text-3xl">
+            <h1 className="text-2xl font-medium tracking-tight text-arena-fg md:text-4xl">
               Groups
             </h1>
           </div>
@@ -224,12 +224,12 @@ export function GroupsWorkspace() {
                   onChange={(e) => setSlugLookup(e.target.value)}
                   placeholder="Open group slug or URL..."
                   aria-label="Open Are.na group by slug or URL"
-                  className="w-48 rounded-[3px] border border-arena-border bg-arena-surface py-1.5 pr-2.5 pl-8 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:bg-arena-bg focus:outline-none sm:w-56"
+                  className="h-9 w-48 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface pr-2.5 pl-8 text-[13px] text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:bg-arena-bg focus:outline-none sm:w-56"
                 />
               </div>
               <button
                 type="submit"
-                className="cursor-pointer whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface"
+                className="inline-flex h-9 cursor-pointer items-center whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 text-[13px] font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface"
               >
                 Open
               </button>
@@ -240,7 +240,7 @@ export function GroupsWorkspace() {
                 type="button"
                 disabled={loading}
                 onClick={() => setReloadTick((t) => t + 1)}
-                className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
+                className="inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 text-[13px] font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
               >
                 <RefreshCw
                   className={cn(
