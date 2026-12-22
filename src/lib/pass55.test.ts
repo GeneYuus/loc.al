@@ -136,7 +136,8 @@ describe("Pass 55 — Stable Segmented Explore Scrolling, Gesture Lightbox Zoom 
       css.indexOf("}", css.indexOf(".arena-page-shell {")) + 1
     );
     assert.doesNotMatch(shellBlock, /max-width:\s*1440px/);
-    assert.match(topBar, /w-\[max\(28px,calc\(var\(--arena-page-px\)-16px\)\)\]/);
+    assert.match(topBar, /px-\[var\(--arena-page-px\)\]/);
+    assert.match(topBar, /items-center gap-5/);
     assert.match(home, /className="text-arena-fg-muted transition-colors hover:text-arena-fg"/);
     assert.match(rail, /space-y-0\.5 border-l border-arena-border pl-2\.5/);
   });

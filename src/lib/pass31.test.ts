@@ -29,19 +29,16 @@ function listTsFilesRecursive(dir: string): string[] {
 }
 
 describe("Pass 31 — Unified Are.na-Grade Settings Hub", () => {
-  it("defines all 7 canonical anchored sections and Are.na settings primitives", () => {
+  it("defines the 4 canonical anchored sections (consolidated in Pass 64) and Are.na settings primitives", () => {
     const expectedIds = [
-      "general",
+      "account",
       "appearance",
-      "arena-connection",
-      "autopilot",
-      "auto-prune",
-      "discovery-cache",
-      "system",
+      "sync",
+      "archive",
     ] as const;
 
     assert.deepEqual([...SETTINGS_SECTION_IDS], [...expectedIds]);
-    assert.equal(SETTINGS_NAV_GROUPS.length, 4);
+    assert.equal(SETTINGS_NAV_GROUPS.length, 1);
     for (const id of expectedIds) {
       assert.equal(isSettingsSectionId(id), true);
     }

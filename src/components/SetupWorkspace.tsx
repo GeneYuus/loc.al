@@ -7,13 +7,15 @@ import {
   AlertTriangle,
   ArrowRight,
   Check,
+  ChevronRight,
   ExternalLink,
+  Eye,
+  EyeOff,
   KeyRound,
   Lock,
   LogOut,
   ShieldCheck,
   SlidersHorizontal,
-  UserPlus,
 } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
 import { applyThemePreference } from "@/hooks/use-theme";
@@ -27,12 +29,11 @@ import type {
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-type SetupStep = 1 | 2 | 3;
+type SetupStep = "arena" | "preferences";
 
 function parseStepParam(raw: string | null): SetupStep {
-  if (raw === "2") return 2;
-  if (raw === "3") return 3;
-  return 1;
+  if (raw === "3" || raw === "preferences") return "preferences";
+  return "arena";
 }
 
 export function SetupWorkspace() {
@@ -55,20 +56,11 @@ export function SetupWorkspace() {
     parseStepParam(searchParams.get("step"))
   );
 
-  // Step 1: Account creation state
-  const [username, setUsername] = useState("");
-  const [fullName, setFullName] = useState("");
-  const [password, setPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
-  const [registerBusy, setRegisterBusy] = useState(false);
-  const [registerError, setRegisterError] = useState<string | null>(null);
-  const [claimedLegacyMessage, setClaimedLegacyMessage] = useState<
-    string | null
-  >(null);
-
-  // Step 2: Are.na connection state
+  // Step 1: Are.na connection / token sign-in state
   const [patInput, setPatInput] = useState("");
+  const [showPat, setShowPat] = useState(false);
   const [patBusy, setPatBusy] = useState(false);
+  const [readOnlyPrompt, setReadOnlyPrompt] = useState<string | null>(null);
   const [oauthBusy, setOauthBusy] = useState(false);
   const [disconnectBusy, setDisconnectBusy] = useState(false);
   const [arenaError, setArenaError] = useState<string | null>(() =>
@@ -81,8 +73,9 @@ export function SetupWorkspace() {
       : null
   );
   const oauthPopupRef = useRef<Window | null>(null);
+  const oauthPollRef = useRef<number | null>(null);
 
-  // Step 3: Preferences state (derived from loaded preferences + local user draft overrides)
+  // Step 2: Preferences state (derived from loaded preferences + local user draft overrides)
   const [prefDraft, setPrefDraft] = useState<{
     theme?: UserThemePreference;
     defaultChannelView?: DefaultChannelViewPreference;
@@ -120,23 +113,47 @@ export function SetupWorkspace() {
   const [prefError, setPrefError] = useState<string | null>(null);
   const [prefSaved, setPrefSaved] = useState(false);
 
+  const stopOAuthPolling = () => {
+    if (oauthPollRef.current !== null) {
+      window.clearInterval(oauthPollRef.current);
+      oauthPollRef.current = null;
+    }
+  };
+
   // Listen for Are.na OAuth popup postMessage strictly on same origin
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) {
         return;
       }
+      if (oauthPopupRef.current && event.source !== oauthPopupRef.current) {
+        return;
+      }
       const data = event.data as
-        | { type?: string; connection?: ArenaConnectionSummary; error?: string }
+        | {
+            type?: string;
+            connection?: ArenaConnectionSummary;
+            signedIn?: boolean;
+            error?: string;
+          }
         | undefined;
       if (!data || typeof data !== "object") return;
 
       if (data.type === "ARENA_OAUTH_SUCCESS") {
+        stopOAuthPolling();
+        oauthPopupRef.current = null;
         setOauthBusy(false);
         setArenaError(null);
-        setArenaSuccess("Are.na account connected via OAuth 2.0.");
+        setArenaSuccess(
+          data.signedIn
+            ? "Signed in and connected to Are.na via OAuth 2.0."
+            : "Are.na account connected via OAuth 2.0."
+        );
         if (data.connection) {
-          applyAuthSnapshot({ arenaConnection: data.connection });
+          applyAuthSnapshot({
+            ...(data.signedIn ? { authenticated: true } : {}),
+            arenaConnection: data.connection,
+          });
           if (data.connection.scope === "read") {
             setArenaWarning(
               "Connected with read-only scope. Reconnect with write scope to push blocks to Are.na."
@@ -147,68 +164,19 @@ export function SetupWorkspace() {
         }
         void refreshAuth();
       } else if (data.type === "ARENA_OAUTH_ERROR") {
+        stopOAuthPolling();
+        oauthPopupRef.current = null;
         setOauthBusy(false);
         setArenaError(data.error || "Are.na authorization failed.");
       }
     };
 
     window.addEventListener("message", handleMessage);
-    return () => window.removeEventListener("message", handleMessage);
+    return () => {
+      window.removeEventListener("message", handleMessage);
+      stopOAuthPolling();
+    };
   }, [applyAuthSnapshot, refreshAuth]);
-
-  const handleRegisterSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setRegisterError(null);
-
-    if (password !== confirmPassword) {
-      setRegisterError("Passwords do not match.");
-      return;
-    }
-
-    setRegisterBusy(true);
-    try {
-      const res = await fetch("/api/auth/register", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          username: username.trim().toLowerCase(),
-          fullName: fullName.trim() || undefined,
-          password,
-        }),
-      });
-
-      const data = (await res.json()) as Partial<AuthMeResponse> & {
-        error?: string;
-        claimedLegacyOwner?: boolean;
-      };
-
-      if (!res.ok) {
-        setRegisterError(data.error || "Could not create account.");
-        return;
-      }
-
-      applyAuthSnapshot({
-        authenticated: true,
-        user: data.user ?? null,
-        preferences: data.preferences,
-        arenaConnection: data.arenaConnection ?? null,
-        capabilities: data.capabilities,
-      });
-
-      if (data.claimedLegacyOwner) {
-        setClaimedLegacyMessage(
-          "Admin account created and existing local channels and blocks have been linked to your profile."
-        );
-      }
-      setPassword("");
-      setConfirmPassword("");
-      setStep(2);
-    } catch {
-      setRegisterError("Network error creating account.");
-    } finally {
-      setRegisterBusy(false);
-    }
-  };
 
   const handleStartOAuthPopup = async () => {
     setArenaError(null);
@@ -218,6 +186,7 @@ export function SetupWorkspace() {
     try {
       const res = await fetch("/api/auth/arena/start?mode=popup", {
         cache: "no-store",
+        credentials: "include",
       });
       const data = (await res.json()) as { url?: string; error?: string };
       if (!res.ok || !data.url) {
@@ -243,11 +212,10 @@ export function SetupWorkspace() {
       }
 
       oauthPopupRef.current = popup;
-
-      // Fallback polling if popup closes without postMessage
-      const pollTimer = window.setInterval(() => {
+      stopOAuthPolling();
+      oauthPollRef.current = window.setInterval(() => {
         if (!oauthPopupRef.current || oauthPopupRef.current.closed) {
-          window.clearInterval(pollTimer);
+          stopOAuthPolling();
           oauthPopupRef.current = null;
           setOauthBusy(false);
           void refreshAuth();
@@ -259,32 +227,67 @@ export function SetupWorkspace() {
     }
   };
 
-  const handlePatSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitArenaToken = async (allowReadOnly: boolean) => {
+    const trimmed = patInput.trim();
+    if (!trimmed) return;
+
     setArenaError(null);
     setArenaWarning(null);
     setArenaSuccess(null);
+    if (!allowReadOnly) {
+      setReadOnlyPrompt(null);
+    }
     setPatBusy(true);
 
     try {
-      const res = await fetch("/api/auth/arena/pat", {
+      // Unauthenticated users bootstrap/sign in directly via token-login;
+      // authenticated users update their connected credential via /pat.
+      const endpoint = authenticated
+        ? "/api/auth/arena/pat"
+        : "/api/auth/arena/token-login";
+
+      const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: patInput.trim() }),
+        body: JSON.stringify(
+          authenticated
+            ? { token: trimmed }
+            : { token: trimmed, allowReadOnly }
+        ),
       });
 
-      const data = (await res.json()) as {
+      const data = (await res.json()) as Partial<AuthMeResponse> & {
         arenaConnection?: ArenaConnectionSummary;
         warning?: string | null;
         error?: string;
+        code?: string;
       };
 
       if (!res.ok || !data.arenaConnection) {
+        if (data.code === "READ_ONLY_TOKEN") {
+          setReadOnlyPrompt(
+            data.error ||
+              "This token only has read access. Create a Read & Write Personal Access Token on Are.na for full two-way sync."
+          );
+          return;
+        }
         setArenaError(data.error || "Could not verify Personal Access Token.");
         return;
       }
 
-      applyAuthSnapshot({ arenaConnection: data.arenaConnection });
+      setReadOnlyPrompt(null);
+      if (authenticated) {
+        applyAuthSnapshot({ arenaConnection: data.arenaConnection });
+      } else {
+        applyAuthSnapshot({
+          authenticated: true,
+          user: data.user ?? null,
+          preferences: data.preferences,
+          arenaConnection: data.arenaConnection,
+          capabilities: data.capabilities,
+        });
+      }
+
       setPatInput("");
       setArenaWarning(data.warning ?? null);
       setArenaSuccess(
@@ -319,6 +322,11 @@ export function SetupWorkspace() {
     } finally {
       setPatBusy(false);
     }
+  };
+
+  const handlePatSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitArenaToken(false);
   };
 
   const handleDisconnectArena = async () => {
@@ -407,22 +415,23 @@ export function SetupWorkspace() {
   };
 
   const stepTabs: Array<{ id: SetupStep; code: string; label: string }> = [
-    { id: 1, code: "01", label: "Account" },
-    { id: 2, code: "02", label: "Are.na" },
-    { id: 3, code: "03", label: "Preferences" },
+    { id: "arena", code: "01", label: "Are.na" },
+    { id: "preferences", code: "02", label: "Preferences" },
   ];
+
+  const callbackUriHint =
+    capabilities.oauthRedirectUri || "http://localhost:3080/api/auth/arena/callback";
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">
-
       <main className="mx-auto max-w-2xl px-6 pt-12 pb-[max(5.5rem,calc(4.25rem+env(safe-area-inset-bottom)))] min-[521px]:pb-12">
         <div className="flex flex-wrap items-baseline justify-between gap-4 border-b border-arena-border pb-6">
           <div>
             <p className="arena-mono-axis text-[11px] uppercase tracking-wider text-arena-fg-subtle">
-              Optional Setup
+              Setup
             </p>
             <h1 className="mt-1 text-2xl font-medium tracking-tight text-arena-fg">
-              Account, Are.na &amp; Workspace
+              Connect Are.na &amp; Workspace
             </h1>
           </div>
           <Link
@@ -436,24 +445,23 @@ export function SetupWorkspace() {
         {dbUnavailable && (
           <div
             role="alert"
-            className="mt-6 rounded-[3px] border border-arena-private-border bg-arena-private-bg px-4 py-3 text-xs text-arena-private-fg"
+            className="mt-6 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-4 py-3 text-xs text-arena-private-fg"
           >
-            PostgreSQL 17 is currently offline. Account creation, Are.na
-            credential storage, and saved preferences require a running database
-            connection.
+            PostgreSQL 17 is currently offline. Are.na credential storage and
+            saved preferences require a running database connection.
           </div>
         )}
 
         {/* Step Navigation Bar */}
         <nav
           aria-label="Setup steps"
-          className="mt-8 grid grid-cols-3 border border-arena-border bg-arena-surface"
+          className="mt-8 grid grid-cols-2 border border-arena-border bg-arena-surface"
         >
           {stepTabs.map((tab, idx) => {
             const active = step === tab.id;
             const completed =
-              (tab.id === 1 && authenticated) ||
-              (tab.id === 2 && Boolean(arenaConnection?.connected));
+              tab.id === "arena" &&
+              Boolean(authenticated && arenaConnection?.connected);
             return (
               <button
                 key={tab.id}
@@ -484,300 +492,47 @@ export function SetupWorkspace() {
           })}
         </nav>
 
-        {/* STEP 1: LOCAL ACCOUNT */}
-        {step === 1 && (
-          <section className="mt-8 rounded-[3px] border border-arena-border bg-arena-bg p-6 sm:p-8">
-            <div className="flex items-start gap-3">
-              <UserPlus
-                className="mt-0.5 h-4 w-4 shrink-0 text-arena-fg-muted"
-                aria-hidden="true"
-              />
-              <div>
-                <h2 className="text-base font-medium text-arena-fg">
-                  loc.al Account
-                </h2>
-                <p className="mt-0.5 text-xs text-arena-fg-muted">
-                  Optional · private channels &amp; sync
-                </p>
+        {/* STEP 1: CONNECT ARE.NA (DIRECT TOKEN OR OAUTH SIGN-IN) */}
+        {step === "arena" && (
+          <section className="mt-8 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg p-6 sm:p-8">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <KeyRound
+                  className="mt-0.5 h-4 w-4 shrink-0 text-arena-fg-muted"
+                  aria-hidden="true"
+                />
+                <div>
+                  <h2 className="text-base font-medium text-arena-fg">
+                    Connect Are.na
+                  </h2>
+                  <p className="mt-0.5 text-xs text-arena-fg-muted">
+                    Syncs your @username, avatar, bio, and channels automatically ·
+                    AES-256-GCM encrypted
+                  </p>
+                </div>
               </div>
+
+              {authenticated && user && (
+                <button
+                  type="button"
+                  onClick={() => void signOut()}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
+                >
+                  <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Sign out</span>
+                </button>
+              )}
             </div>
 
             {authLoading ? (
               <p className="mt-6 text-xs text-arena-fg-muted">
                 Checking session...
               </p>
-            ) : authenticated && user ? (
-              <div className="mt-6 space-y-5">
-                <div className="rounded-[3px] border border-arena-border bg-arena-surface p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-medium text-arena-fg">
-                        {user.fullName || `@${user.username}`}
-                      </p>
-                      <p className="arena-mono-axis mt-0.5 text-xs text-arena-fg-muted">
-                        @{user.username} · {user.role ?? "member"}
-                      </p>
-                    </div>
-                    <span className="arena-mono-axis rounded-[3px] border border-arena-open-border bg-arena-open-bg px-2 py-0.5 text-[11px] text-arena-open-fg">
-                      Signed in
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <button
-                    type="button"
-                    onClick={() => void signOut()}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-border bg-arena-bg px-3.5 py-2 text-xs font-medium text-arena-fg-secondary hover:border-arena-border-strong hover:text-arena-fg"
-                  >
-                    <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Sign out</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setStep(2)}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg hover:opacity-90"
-                  >
-                    <span>Continue to Are.na</span>
-                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-            ) : !capabilities.registrationOpen ? (
-              <div className="mt-6 space-y-4">
-                <div className="rounded-[3px] border border-arena-border bg-arena-surface p-4 text-xs text-arena-fg-secondary">
-                  Public registration is disabled on this loc.al instance
-                  (<code className="arena-mono-axis">ALLOW_PUBLIC_REGISTRATION=false</code>).
-                  Sign in with an existing account or continue browsing public
-                  channels as a guest.
-                </div>
-                <div className="flex flex-wrap items-center gap-3">
-                  <Link
-                    href="/login"
-                    className="inline-flex items-center rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
-                  >
-                    Sign in
-                  </Link>
-                  <button
-                    type="button"
-                    onClick={() => setStep(3)}
-                    className="cursor-pointer rounded-[3px] border border-arena-border px-4 py-2 text-xs font-medium text-arena-fg-secondary hover:border-arena-border-strong hover:text-arena-fg"
-                  >
-                    Skip to Preferences
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <form onSubmit={handleRegisterSubmit} className="mt-6 space-y-4">
-                {!capabilities.hasRegisteredUsers && (
-                  <div className="rounded-[3px] border border-arena-border bg-arena-surface px-4 py-3 text-xs text-arena-fg-secondary">
-                    <span className="font-medium text-arena-fg">
-                      First account bootstrap:
-                    </span>{" "}
-                    This account will receive{" "}
-                    <span className="arena-mono-axis">admin</span> privileges
-                    and automatically adopt any existing local channels and
-                    blocks.
-                  </div>
-                )}
-
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div>
-                    <label
-                      htmlFor="setup-username"
-                      className="block text-xs font-medium text-arena-fg"
-                    >
-                      Username
-                    </label>
-                    <input
-                      id="setup-username"
-                      type="text"
-                      required
-                      autoComplete="username"
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      placeholder="your-handle"
-                      className="mt-1.5 w-full rounded-[3px] border border-arena-border bg-arena-surface px-3 py-2 text-sm text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:bg-arena-bg focus:outline-none"
-                    />
-                    <p className="mt-1 text-[11px] text-arena-fg-subtle">
-                      Lowercase letters, numbers, hyphens, or underscores.
-                    </p>
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="setup-fullname"
-                      className="block text-xs font-medium text-arena-fg"
-                    >
-                      Display Name{" "}
-                      <span className="font-normal text-arena-fg-subtle">
-                        (optional)
-                      </span>
-                    </label>
-                    <input
-                      id="setup-fullname"
-                      type="text"
-                      autoComplete="name"
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="Your Name"
-                      className="mt-1.5 w-full rounded-[3px] border border-arena-border bg-arena-surface px-3 py-2 text-sm text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:bg-arena-bg focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div>
-                    <label
-                      htmlFor="setup-password"
-                      className="block text-xs font-medium text-arena-fg"
-                    >
-                      Password
-                    </label>
-                    <input
-                      id="setup-password"
-                      type="password"
-                      required
-                      minLength={8}
-                      autoComplete="new-password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="At least 8 characters"
-                      className="mt-1.5 w-full rounded-[3px] border border-arena-border bg-arena-surface px-3 py-2 text-sm text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:bg-arena-bg focus:outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="setup-confirm-password"
-                      className="block text-xs font-medium text-arena-fg"
-                    >
-                      Confirm Password
-                    </label>
-                    <input
-                      id="setup-confirm-password"
-                      type="password"
-                      required
-                      minLength={8}
-                      autoComplete="new-password"
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="Repeat password"
-                      className="mt-1.5 w-full rounded-[3px] border border-arena-border bg-arena-surface px-3 py-2 text-sm text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:bg-arena-bg focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                {registerError && (
-                  <p
-                    role="alert"
-                    className="rounded-[3px] border border-arena-private-border bg-arena-private-bg px-3.5 py-2.5 text-xs text-arena-private-fg"
-                  >
-                    {registerError}
-                  </p>
-                )}
-
-                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-arena-border pt-5">
-                  <div className="flex items-center gap-4 text-xs">
-                    <Link
-                      href="/login"
-                      className="font-medium text-arena-fg hover:underline"
-                    >
-                      Already have an account? Sign in
-                    </Link>
-                  </div>
-
-                  <div className="flex items-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setStep(2)}
-                      className="cursor-pointer rounded-[3px] border border-arena-border px-3.5 py-2 text-xs font-medium text-arena-fg-muted hover:border-arena-border-strong hover:text-arena-fg"
-                    >
-                      Skip
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={registerBusy || dbUnavailable}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <span>
-                        {registerBusy ? "Creating..." : "Create account"}
-                      </span>
-                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                  </div>
-                </div>
-              </form>
-            )}
-          </section>
-        )}
-
-        {/* STEP 2: CONNECT ARE.NA */}
-        {step === 2 && (
-          <section className="mt-8 rounded-[3px] border border-arena-border bg-arena-bg p-6 sm:p-8">
-            <div className="flex items-start gap-3">
-              <KeyRound
-                className="mt-0.5 h-4 w-4 shrink-0 text-arena-fg-muted"
-                aria-hidden="true"
-              />
-              <div>
-                <h2 className="text-base font-medium text-arena-fg">
-                  Connect Are.na
-                </h2>
-                <p className="mt-0.5 text-xs text-arena-fg-muted">
-                  Optional · AES-256-GCM encrypted
-                </p>
-              </div>
-            </div>
-
-            {claimedLegacyMessage && (
-              <p className="mt-4 rounded-[3px] border border-arena-open-border bg-arena-open-bg px-3.5 py-2.5 text-xs text-arena-open-fg">
-                {claimedLegacyMessage}
-              </p>
-            )}
-
-            {!authenticated ? (
-              <div className="mt-6 space-y-4">
-                <div className="rounded-[3px] border border-arena-border bg-arena-surface p-4 text-xs leading-relaxed text-arena-fg-secondary">
-                  Sign in or create a local account first to store personal
-                  Are.na credentials. You can still browse public Are.na
-                  channels in the{" "}
-                  <Link href="/bridge" className="text-arena-fg underline">
-                    Bridge
-                  </Link>{" "}
-                  as a guest.
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setStep(1)}
-                      className="cursor-pointer rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
-                    >
-                      Back to Account
-                    </button>
-                    <Link
-                      href="/login"
-                      className="rounded-[3px] border border-arena-border px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
-                    >
-                      Sign in
-                    </Link>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setStep(3)}
-                    className="cursor-pointer rounded-[3px] border border-arena-border px-3.5 py-2 text-xs font-medium text-arena-fg-muted hover:border-arena-border-strong hover:text-arena-fg"
-                  >
-                    Skip
-                  </button>
-                </div>
-              </div>
             ) : (
               <div className="mt-6 space-y-6">
                 {/* Connected Account Summary */}
                 {arenaConnection?.connected && (
-                  <div className="rounded-[3px] border border-arena-open-border bg-arena-open-bg/60 p-4">
+                  <div className="rounded-[var(--arena-radius-1)] border border-arena-open-border bg-arena-open-bg/60 p-4">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="flex items-start gap-2.5">
                         <ShieldCheck
@@ -787,7 +542,9 @@ export function SetupWorkspace() {
                         <div>
                           <p className="text-sm font-medium text-arena-fg">
                             Connected to Are.na as @
-                            {arenaConnection.arenaUsername || "account"}
+                            {arenaConnection.arenaUsername ||
+                              user?.username ||
+                              "account"}
                           </p>
                           <p className="arena-mono-axis mt-1 text-[11px] text-arena-fg-secondary">
                             Method:{" "}
@@ -802,7 +559,7 @@ export function SetupWorkspace() {
                       <div className="flex flex-wrap items-center gap-2">
                         <Link
                           href="/settings#autopilot"
-                          className="rounded-[3px] border border-arena-fg bg-arena-fg px-3 py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90"
+                          className="rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3 py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90"
                         >
                           Sync Settings
                         </Link>
@@ -810,7 +567,7 @@ export function SetupWorkspace() {
                           type="button"
                           disabled={disconnectBusy}
                           onClick={() => void handleDisconnectArena()}
-                          className="cursor-pointer rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg-secondary hover:border-arena-private-border hover:text-arena-private-fg disabled:opacity-50"
+                          className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg-secondary hover:border-arena-private-border hover:text-arena-private-fg disabled:opacity-50"
                         >
                           {disconnectBusy ? "Disconnecting..." : "Disconnect"}
                         </button>
@@ -826,7 +583,7 @@ export function SetupWorkspace() {
                         <span>
                           Read-only scope detected. Mirroring and private
                           channel reading work, but pushing blocks back to
-                          Are.na requires a write-scoped token.
+                          Are.na requires a Read &amp; Write token.
                         </span>
                       </div>
                     )}
@@ -834,68 +591,60 @@ export function SetupWorkspace() {
                 )}
 
                 {arenaSuccess && (
-                  <p className="rounded-[3px] border border-arena-open-border bg-arena-open-bg px-3.5 py-2.5 text-xs text-arena-open-fg">
+                  <p className="rounded-[var(--arena-radius-1)] border border-arena-open-border bg-arena-open-bg px-3.5 py-2.5 text-xs text-arena-open-fg">
                     {arenaSuccess}
                   </p>
                 )}
 
                 {arenaWarning && (
-                  <p className="rounded-[3px] border border-arena-border-strong bg-arena-surface px-3.5 py-2.5 text-xs text-arena-fg-secondary">
+                  <p className="rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-surface px-3.5 py-2.5 text-xs text-arena-fg-secondary">
                     {arenaWarning}
                   </p>
+                )}
+
+                {readOnlyPrompt && (
+                  <div
+                    role="alert"
+                    className="space-y-3 rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-surface p-3.5 text-xs text-arena-fg-secondary"
+                  >
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle
+                        className="mt-0.5 h-3.5 w-3.5 shrink-0 text-arena-private-fg"
+                        aria-hidden="true"
+                      />
+                      <p className="leading-relaxed">{readOnlyPrompt}</p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={patBusy || dbUnavailable}
+                      onClick={() => void submitArenaToken(true)}
+                      className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-fg disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Continue read-only anyway
+                    </button>
+                  </div>
                 )}
 
                 {arenaError && (
                   <p
                     role="alert"
-                    className="rounded-[3px] border border-arena-private-border bg-arena-private-bg px-3.5 py-2.5 text-xs text-arena-private-fg"
+                    className="rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-3.5 py-2.5 text-xs text-arena-private-fg"
                   >
                     {arenaError}
                   </p>
                 )}
 
-                {/* Option A: OAuth 2.0 PKCE */}
-                <div className="rounded-[3px] border border-arena-border p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <p className="text-xs font-medium text-arena-fg">
-                        Option A · Connect with Are.na OAuth 2.0 (PKCE)
-                      </p>
-                      <p className="mt-1 text-xs text-arena-fg-muted">
-                        {capabilities.arenaOAuthConfigured
-                          ? "Opens an Are.na authorization popup with write scope."
-                          : "Available when ARENA_OAUTH_CLIENT_ID is set on the server. Use a Personal Access Token below anytime."}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={
-                        !capabilities.arenaOAuthConfigured || oauthBusy
-                      }
-                      onClick={() => void handleStartOAuthPopup()}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-3.5 py-2 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:border-arena-border disabled:bg-arena-surface disabled:text-arena-fg-subtle"
-                    >
-                      <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>
-                        {oauthBusy
-                          ? "Waiting for Are.na..."
-                          : "Connect with Are.na"}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Option B: Personal Access Token */}
+                {/* Primary: Personal Access Token (Read & Write) */}
                 <form
                   onSubmit={handlePatSubmit}
-                  className="rounded-[3px] border border-arena-border p-4"
+                  className="rounded-[var(--arena-radius-1)] border border-arena-border p-4"
                 >
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
                     <label
                       htmlFor="setup-arena-pat"
                       className="text-xs font-medium text-arena-fg"
                     >
-                      Option B · Personal Access Token (PAT)
+                      Personal Access Token (Read &amp; Write)
                     </label>
                     <a
                       href="https://www.are.na/settings/personal-access-tokens"
@@ -903,64 +652,156 @@ export function SetupWorkspace() {
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 text-[11px] font-medium text-arena-fg-muted hover:text-arena-fg hover:underline"
                     >
-                      <span>Create token on Are.na</span>
+                      <span>Create Read &amp; Write token on Are.na</span>
                       <ExternalLink className="h-3 w-3" aria-hidden="true" />
                     </a>
                   </div>
                   <p className="mt-1 text-xs text-arena-fg-muted">
-                    Works immediately on LAN and Tailscale without registering
-                    an OAuth app. Select <span className="text-arena-fg">write</span>{" "}
-                    permission on Are.na if you want to push blocks back.
+                    Works immediately on localhost, LAN, and Tailscale with zero
+                    OAuth app setup. Select{" "}
+                    <span className="text-arena-fg">Read &amp; Write</span> on
+                    Are.na so loc.al can sync both ways.
                   </p>
                   <div className="mt-3 flex flex-col gap-2.5 sm:flex-row">
-                    <input
-                      id="setup-arena-pat"
-                      type="password"
-                      autoComplete="off"
-                      value={patInput}
-                      onChange={(e) => setPatInput(e.target.value)}
-                      placeholder="Paste Are.na personal access token..."
-                      className="min-w-0 flex-1 rounded-[3px] border border-arena-border bg-arena-surface px-3 py-2 text-sm text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:bg-arena-bg focus:outline-none"
-                    />
+                    <div className="relative min-w-0 flex-1">
+                      <input
+                        id="setup-arena-pat"
+                        type={showPat ? "text" : "password"}
+                        autoComplete="off"
+                        spellCheck={false}
+                        value={patInput}
+                        onChange={(e) => {
+                          setPatInput(e.target.value);
+                          if (readOnlyPrompt) setReadOnlyPrompt(null);
+                        }}
+                        placeholder="Paste Are.na personal access token..."
+                        className="w-full rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface py-2 pl-3 pr-9 text-sm text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:bg-arena-bg focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPat((prev) => !prev)}
+                        aria-label={showPat ? "Hide access token" : "Show access token"}
+                        className="absolute inset-y-0 right-0 flex cursor-pointer items-center px-2.5 text-arena-fg-muted transition-colors hover:text-arena-fg"
+                      >
+                        {showPat ? (
+                          <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
                     <button
                       type="submit"
-                      disabled={patBusy || !patInput.trim()}
-                      className="shrink-0 cursor-pointer rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                      disabled={patBusy || dbUnavailable || !patInput.trim()}
+                      className="shrink-0 cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      {patBusy ? "Connecting & Syncing..." : "Connect & Sync"}
+                      {patBusy
+                        ? "Connecting & Syncing..."
+                        : authenticated
+                          ? "Connect & Sync"
+                          : "Continue with token"}
                     </button>
                   </div>
                 </form>
 
-                <div className="flex items-center justify-between border-t border-arena-border pt-5">
-                  <button
-                    type="button"
-                    onClick={() => setStep(1)}
-                    className="cursor-pointer text-xs text-arena-fg-muted hover:text-arena-fg hover:underline"
+                {/* Optional: Are.na OAuth 2.0 (PKCE) */}
+                {capabilities.arenaOAuthConfigured ? (
+                  <div className="rounded-[var(--arena-radius-1)] border border-arena-border p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p className="text-xs font-medium text-arena-fg">
+                          Sign in with Are.na (OAuth 2.0 PKCE)
+                        </p>
+                        <p className="mt-1 text-xs text-arena-fg-muted">
+                          Opens an Are.na authorization popup with write scope.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={oauthBusy || dbUnavailable}
+                        onClick={() => void handleStartOAuthPopup()}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-surface px-3.5 py-2 text-xs font-medium text-arena-fg transition-colors hover:border-arena-fg hover:bg-arena-bg disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>
+                          {oauthBusy
+                            ? "Waiting for Are.na..."
+                            : "Sign in with Are.na"}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <details className="group rounded-[var(--arena-radius-1)] border border-arena-border p-4 text-xs">
+                    <summary className="flex cursor-pointer list-none items-center gap-1.5 font-medium text-arena-fg-secondary transition-colors hover:text-arena-fg">
+                      <ChevronRight
+                        className="h-3.5 w-3.5 shrink-0 text-arena-fg-subtle"
+                        aria-hidden="true"
+                      />
+                      <span>Optional: Self-host with Are.na OAuth 2.0?</span>
+                    </summary>
+                    <div className="mt-3 space-y-2 text-[11px] leading-relaxed text-arena-fg-secondary">
+                      <p>
+                        Register an Are.na OAuth app with callback URL{" "}
+                        <code className="arena-mono-axis text-arena-fg">
+                          {callbackUriHint}
+                        </code>{" "}
+                        and set{" "}
+                        <code className="arena-mono-axis text-arena-fg">
+                          APP_URL
+                        </code>
+                        ,{" "}
+                        <code className="arena-mono-axis text-arena-fg">
+                          ARENA_OAUTH_CLIENT_ID
+                        </code>
+                        , and{" "}
+                        <code className="arena-mono-axis text-arena-fg">
+                          ARENA_OAUTH_CLIENT_SECRET
+                        </code>{" "}
+                        on the server.
+                      </p>
+                    </div>
+                  </details>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-arena-border pt-5">
+                  <Link
+                    href="/login"
+                    className="text-xs text-arena-fg-muted hover:text-arena-fg hover:underline"
                   >
-                    Back
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setStep(3)}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg hover:opacity-90"
-                  >
-                    <span>
-                      {arenaConnection?.connected
-                        ? "Continue to Preferences"
-                        : "Skip to Preferences"}
-                    </span>
-                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
+                    Back to Sign in
+                  </Link>
+                  <div className="flex items-center gap-2.5">
+                    {authenticated && (
+                      <Link
+                        href="/"
+                        className="rounded-[var(--arena-radius-1)] border border-arena-border px-3.5 py-2 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
+                      >
+                        Open Feed
+                      </Link>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setStep("preferences")}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90"
+                    >
+                      <span>
+                        {arenaConnection?.connected
+                          ? "Continue to Preferences"
+                          : "Skip to Preferences"}
+                      </span>
+                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
           </section>
         )}
 
-        {/* STEP 3: WORKSPACE PREFERENCES */}
-        {step === 3 && (
-          <section className="mt-8 rounded-[3px] border border-arena-border bg-arena-bg p-6 sm:p-8">
+        {/* STEP 2: WORKSPACE PREFERENCES */}
+        {step === "preferences" && (
+          <section className="mt-8 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg p-6 sm:p-8">
             <div className="flex items-start gap-3">
               <SlidersHorizontal
                 className="mt-0.5 h-4 w-4 shrink-0 text-arena-fg-muted"
@@ -991,7 +832,7 @@ export function SetupWorkspace() {
                           applyThemePreference(opt);
                         }}
                         className={cn(
-                          "cursor-pointer rounded-[3px] border px-3 py-2 text-xs font-medium capitalize transition-colors",
+                          "cursor-pointer rounded-[var(--arena-radius-1)] border px-3 py-2 text-xs font-medium capitalize transition-colors",
                           themePref === opt
                             ? "border-arena-fg bg-arena-fg text-arena-bg"
                             : "border-arena-border bg-arena-surface text-arena-fg-secondary hover:border-arena-border-strong hover:text-arena-fg"
@@ -1019,7 +860,7 @@ export function SetupWorkspace() {
                         type="button"
                         onClick={() => setViewPref(opt)}
                         className={cn(
-                          "cursor-pointer rounded-[3px] border px-3 py-2 text-xs font-medium capitalize transition-colors",
+                          "cursor-pointer rounded-[var(--arena-radius-1)] border px-3 py-2 text-xs font-medium capitalize transition-colors",
                           viewPref === opt
                             ? "border-arena-fg bg-arena-fg text-arena-bg"
                             : "border-arena-border bg-arena-surface text-arena-fg-secondary hover:border-arena-border-strong hover:text-arena-fg"
@@ -1048,7 +889,7 @@ export function SetupWorkspace() {
                         type="button"
                         onClick={() => setDensityPref(opt)}
                         className={cn(
-                          "cursor-pointer rounded-[3px] border px-2.5 py-2 text-xs font-medium capitalize transition-colors",
+                          "cursor-pointer rounded-[var(--arena-radius-1)] border px-2.5 py-2 text-xs font-medium capitalize transition-colors",
                           densityPref === opt
                             ? "border-arena-fg bg-arena-fg text-arena-bg"
                             : "border-arena-border bg-arena-surface text-arena-fg-secondary hover:border-arena-border-strong hover:text-arena-fg"
@@ -1062,7 +903,7 @@ export function SetupWorkspace() {
               </div>
 
               {/* Auto-Prune Thresholds */}
-              <div className="rounded-[3px] border border-arena-border bg-arena-surface/60 p-4">
+              <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface/60 p-4">
                 <label className="flex cursor-pointer items-start justify-between gap-4">
                   <div>
                     <span className="block text-xs font-medium text-arena-fg">
@@ -1098,7 +939,7 @@ export function SetupWorkspace() {
                       onChange={(e) =>
                         setOnlineCap(Number.parseInt(e.target.value, 10) || 200)
                       }
-                      className="arena-mono-axis mt-1 w-full rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg focus:border-arena-focus focus:outline-none"
+                      className="arena-mono-axis mt-1 w-full rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg focus:border-arena-focus focus:outline-none"
                     />
                   </div>
                   <div>
@@ -1117,7 +958,7 @@ export function SetupWorkspace() {
                       onChange={(e) =>
                         setHighWater(Number.parseInt(e.target.value, 10) || 185)
                       }
-                      className="arena-mono-axis mt-1 w-full rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg focus:border-arena-focus focus:outline-none"
+                      className="arena-mono-axis mt-1 w-full rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg focus:border-arena-focus focus:outline-none"
                     />
                   </div>
                   <div>
@@ -1136,7 +977,7 @@ export function SetupWorkspace() {
                       onChange={(e) =>
                         setLowWater(Number.parseInt(e.target.value, 10) || 160)
                       }
-                      className="arena-mono-axis mt-1 w-full rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg focus:border-arena-focus focus:outline-none"
+                      className="arena-mono-axis mt-1 w-full rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg focus:border-arena-focus focus:outline-none"
                     />
                   </div>
                 </div>
@@ -1144,23 +985,23 @@ export function SetupWorkspace() {
 
               {!authenticated && (
                 <p className="text-xs text-arena-fg-muted">
-                  Theme is saved in this browser right away. Sign in to sync
-                  default channel view, grid density, and auto-prune settings
-                  across devices.
+                  Theme is saved in this browser right away. Sign in with Are.na
+                  to sync default channel view, grid density, and auto-prune
+                  settings across devices.
                 </p>
               )}
 
               {prefError && (
                 <p
                   role="alert"
-                  className="rounded-[3px] border border-arena-private-border bg-arena-private-bg px-3.5 py-2.5 text-xs text-arena-private-fg"
+                  className="rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-3.5 py-2.5 text-xs text-arena-private-fg"
                 >
                   {prefError}
                 </p>
               )}
 
               {prefSaved && (
-                <p className="rounded-[3px] border border-arena-open-border bg-arena-open-bg px-3.5 py-2.5 text-xs text-arena-open-fg">
+                <p className="rounded-[var(--arena-radius-1)] border border-arena-open-border bg-arena-open-bg px-3.5 py-2.5 text-xs text-arena-open-fg">
                   Preferences saved.
                 </p>
               )}
@@ -1168,7 +1009,7 @@ export function SetupWorkspace() {
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-arena-border pt-5">
                 <button
                   type="button"
-                  onClick={() => setStep(2)}
+                  onClick={() => setStep("arena")}
                   className="cursor-pointer text-xs text-arena-fg-muted hover:text-arena-fg hover:underline"
                 >
                   Back
@@ -1176,14 +1017,14 @@ export function SetupWorkspace() {
                 <div className="flex items-center gap-2.5">
                   <Link
                     href="/"
-                    className="rounded-[3px] border border-arena-border px-3.5 py-2 text-xs font-medium text-arena-fg-muted hover:border-arena-border-strong hover:text-arena-fg"
+                    className="rounded-[var(--arena-radius-1)] border border-arena-border px-3.5 py-2 text-xs font-medium text-arena-fg-muted hover:border-arena-border-strong hover:text-arena-fg"
                   >
                     Skip to Feed
                   </Link>
                   <button
                     type="submit"
                     disabled={prefBusy}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:opacity-50"
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:opacity-50"
                   >
                     <span>
                       {prefBusy

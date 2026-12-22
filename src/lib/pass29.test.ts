@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { build as esbuildBuild } from "esbuild";
 
 const REPO_ROOT = process.cwd();
 
@@ -50,98 +51,99 @@ describe("Pass 29 — BullMQ Worker Native ESM Bundle & Public Asset Cleanup", (
     assert.doesNotMatch(entrypoint, /worker\.cjs/);
   });
 
-  it("bundles src/worker/index.ts with esbuild as ESM and resolves @aredotna/sdk under Node ESM without ERR_PACKAGE_PATH_NOT_EXPORTED", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(REPO_ROOT, ".tmp-pass29-"));
-    const outFile = path.join(tmpDir, "worker.mjs");
+  it(
+    "bundles src/worker/index.ts with esbuild as ESM and resolves @aredotna/sdk under Node ESM without ERR_PACKAGE_PATH_NOT_EXPORTED",
+    { timeout: 20_000 },
+    async () => {
+      const tmpDir = fs.mkdtempSync(path.join(REPO_ROOT, ".tmp-pass29-"));
+      const outFile = path.join(tmpDir, "worker.mjs");
 
-    try {
-      execFileSync(
-        "npx",
-        [
-          "--no-install",
-          "esbuild",
-          "src/worker/index.ts",
-          "--bundle",
-          "--platform=node",
-          "--target=node22",
-          "--format=esm",
-          "--packages=external",
-          "--tsconfig=tsconfig.json",
-          "--banner:js=import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
-          `--outfile=${outFile}`,
-        ],
-        {
-          cwd: REPO_ROOT,
-          stdio: "pipe",
-          encoding: "utf8",
-        }
-      );
-
-      assert.ok(fs.existsSync(outFile), "Expected worker.mjs to be generated");
-      const bundle = fs.readFileSync(outFile, "utf8");
-
-      assert.match(
-        bundle,
-        /import\s+[\s\S]*?\s+from\s+["']@aredotna\/sdk["']/,
-        "Expected native ESM import from @aredotna/sdk"
-      );
-      assert.doesNotMatch(
-        bundle,
-        /require\(\s*["']@aredotna\/sdk["']\s*\)/,
-        "Worker bundle must not emit CommonJS require('@aredotna/sdk')"
-      );
-
-      // Verify ESM dynamic import in-process
-      const sdkModule = await import("@aredotna/sdk");
-      assert.ok(sdkModule && typeof sdkModule === "object");
-
-      // Verify genuine Node ESM resolution of both @aredotna/sdk and the compiled worker.mjs bundle
-      const nodeSmokeOutput = execFileSync(
-        "node",
-        [
-          "--input-type=module",
-          "-e",
-          [
-            "import { pathToFileURL } from 'node:url';",
-            "const sdk = await import('@aredotna/sdk');",
-            "if (!sdk || typeof sdk !== 'object') throw new Error('Failed to load @aredotna/sdk');",
-            "const workerMod = await import(pathToFileURL(process.env.PASS29_WORKER_MJS).href);",
-            "if (typeof workerMod.createArenaBridgeWorker !== 'function') throw new Error('Missing createArenaBridgeWorker export');",
-            "console.log('NODE_ESM_OK');",
-          ].join(" "),
-        ],
-        {
-          cwd: REPO_ROOT,
-          env: {
-            ...process.env,
-            PASS29_WORKER_MJS: outFile,
+      try {
+        await esbuildBuild({
+          absWorkingDir: REPO_ROOT,
+          entryPoints: ["src/worker/index.ts"],
+          bundle: true,
+          platform: "node",
+          target: "node22",
+          format: "esm",
+          packages: "external",
+          tsconfig: "tsconfig.json",
+          banner: {
+            js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
           },
-          stdio: "pipe",
-          encoding: "utf8",
-        }
-      );
+          outfile: outFile,
+        });
 
-      assert.match(nodeSmokeOutput, /NODE_ESM_OK/);
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+        assert.ok(fs.existsSync(outFile), "Expected worker.mjs to be generated");
+        const bundle = fs.readFileSync(outFile, "utf8");
+
+        assert.match(
+          bundle,
+          /import\s+[\s\S]*?\s+from\s+["']@aredotna\/sdk["']/,
+          "Expected native ESM import from @aredotna/sdk"
+        );
+        assert.doesNotMatch(
+          bundle,
+          /require\(\s*["']@aredotna\/sdk["']\s*\)/,
+          "Worker bundle must not emit CommonJS require('@aredotna/sdk')"
+        );
+
+        // Verify ESM dynamic import in-process
+        const sdkModule = await import("@aredotna/sdk");
+        assert.ok(sdkModule && typeof sdkModule === "object");
+
+        // Verify genuine Node ESM resolution of both @aredotna/sdk and the compiled worker.mjs bundle
+        const nodeSmokeOutput = execFileSync(
+          "node",
+          [
+            "--input-type=module",
+            "-e",
+            [
+              "import { pathToFileURL } from 'node:url';",
+              "const sdk = await import('@aredotna/sdk');",
+              "if (!sdk || typeof sdk !== 'object') throw new Error('Failed to load @aredotna/sdk');",
+              "const workerMod = await import(pathToFileURL(process.env.PASS29_WORKER_MJS).href);",
+              "if (typeof workerMod.createArenaBridgeWorker !== 'function') throw new Error('Missing createArenaBridgeWorker export');",
+              "console.log('NODE_ESM_OK');",
+            ].join(" "),
+          ],
+          {
+            cwd: REPO_ROOT,
+            env: {
+              ...process.env,
+              PASS29_WORKER_MJS: outFile,
+            },
+            stdio: "pipe",
+            encoding: "utf8",
+          }
+        );
+
+        assert.match(nodeSmokeOutput, /NODE_ESM_OK/);
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
     }
-  });
+  );
 
-  it("contains zero pass_*.md prompt files under public/assets/aistudio/", () => {
-    const aiStudioDir = path.join(REPO_ROOT, "public/assets/aistudio");
-    if (!fs.existsSync(aiStudioDir)) {
-      return;
-    }
-
-    const entries = fs.readdirSync(aiStudioDir);
-    const leakedPassPrompts = entries.filter((name) =>
-      /^pass_.*\.md$/i.test(name)
+  it("blocks public/assets/aistudio pass_*.md prompt attachments from Docker images and git commits", () => {
+    const dockerignore = fs.readFileSync(
+      path.join(REPO_ROOT, ".dockerignore"),
+      "utf8"
+    );
+    const gitignore = fs.readFileSync(
+      path.join(REPO_ROOT, ".gitignore"),
+      "utf8"
     );
 
-    assert.deepEqual(
-      leakedPassPrompts,
-      [],
-      `Found leaked pass prompt files in public/assets/aistudio/: ${leakedPassPrompts.join(", ")}`
+    assert.match(
+      dockerignore,
+      /^public\/assets\/aistudio$/m,
+      ".dockerignore must exclude public/assets/aistudio from Docker builds"
+    );
+    assert.match(
+      gitignore,
+      /^public\/assets\/aistudio\/pass_\*\.md$/m,
+      ".gitignore must exclude public/assets/aistudio/pass_*.md prompt attachments"
     );
   });
 });

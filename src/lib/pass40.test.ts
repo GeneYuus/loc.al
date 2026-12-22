@@ -31,22 +31,19 @@ function listTsFilesRecursive(dir: string): string[] {
 }
 
 describe("Pass 40 — Section-Switched Settings Hub & Global Zero-Pagination Lockdown", () => {
-  it("maps crisp 16px Lucide icons to all 7 Settings sections and exports settingsPanelVariants", () => {
+  it("maps crisp 16px Lucide icons to all 4 consolidated Settings sections and exports settingsPanelVariants", () => {
     const expectedIcons: Record<SettingsSectionId, SettingsNavIconName> = {
-      general: "User",
+      account: "User",
       appearance: "Palette",
-      "arena-connection": "Link2",
-      autopilot: "RefreshCw",
-      "auto-prune": "HardDrive",
-      "discovery-cache": "Compass",
-      system: "SlidersHorizontal",
+      sync: "RefreshCw",
+      archive: "HardDrive",
     };
 
-    assert.equal(SETTINGS_NAV_GROUPS.length, 4);
-    assert.equal(SETTINGS_SECTION_IDS.length, 7);
+    assert.equal(SETTINGS_NAV_GROUPS.length, 1);
+    assert.equal(SETTINGS_SECTION_IDS.length, 4);
 
     const flatItems = SETTINGS_NAV_GROUPS.flatMap((g) => g.items);
-    assert.equal(flatItems.length, 7);
+    assert.equal(flatItems.length, 4);
 
     for (const item of flatItems) {
       assert.equal(
@@ -103,11 +100,8 @@ describe("Pass 40 — Section-Switched Settings Hub & Global Zero-Pagination Loc
     for (const iconName of [
       "User",
       "Palette",
-      "Link2",
       "RefreshCw",
       "HardDrive",
-      "Compass",
-      "SlidersHorizontal",
       "ChevronRight",
       "ChevronLeft",
     ]) {

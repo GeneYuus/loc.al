@@ -111,6 +111,7 @@ const STARTUP_DDL_STATEMENTS: readonly string[] = [
     username text NOT NULL UNIQUE,
     full_name text,
     avatar_path text,
+    bio text,
     is_local_owner boolean NOT NULL DEFAULT false,
     arena_user_id bigint UNIQUE,
     password_hash text,
@@ -122,6 +123,7 @@ const STARTUP_DDL_STATEMENTS: readonly string[] = [
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash text;`,
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS role user_role NOT NULL DEFAULT 'member';`,
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at timestamptz;`,
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS bio text;`,
 
   `CREATE TABLE IF NOT EXISTS user_sessions (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

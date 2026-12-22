@@ -7,3 +7,7 @@ coverage/
 .env*
 !.env.example
 .loc-al-demo/
+.tmp-*/
+gif-key/
+tsconfig.tsbuildinfo
+public/assets/aistudio/pass_*.md

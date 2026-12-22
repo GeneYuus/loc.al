@@ -32,6 +32,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const USERNAME_RE = /^[a-zA-Z0-9._-]{1,120}$/;
+const inflightSocialHydration = new Map<string, Promise<void>>();
 
 function isArenaUserItem(item: unknown): item is ArenaUser {
   return Boolean(
@@ -113,13 +114,58 @@ export async function GET(request: NextRequest) {
 
       // Local-first social graph when browsing own connected account
       if (!forceLive) {
-        const localGraph = await listLocalArenaSocialGraph({
+        let localGraph = await listLocalArenaSocialGraph({
           userId: viewerUserId,
           relation,
           filterType: relation === "followers" ? "User" : filterType,
           page,
           per,
         });
+
+        // Auto-hydrate empty snapshot once when connected to Are.na
+        if (!localGraph.hasSnapshot && client.isAuthenticated) {
+          let syncTargetRef = targetRef;
+          let syncTargetUsername = targetUsername;
+          if (!syncTargetRef) {
+            try {
+              const me = await client.me.get();
+              syncTargetRef = me.slug || me.id;
+              syncTargetUsername = me.slug || null;
+              targetRef = syncTargetRef;
+              targetUsername = syncTargetUsername;
+            } catch {
+              // Fall through cleanly
+            }
+          }
+
+          if (syncTargetRef) {
+            const lockKey = viewerUserId ?? "demo";
+            let hydrationPromise = inflightSocialHydration.get(lockKey);
+            if (!hydrationPromise) {
+              hydrationPromise = syncArenaSocialGraph({
+                userId: viewerUserId,
+                client,
+                targetRef: syncTargetRef,
+                targetArenaUsername: syncTargetUsername,
+              })
+                .then(() => undefined)
+                .catch(() => undefined)
+                .finally(() => {
+                  inflightSocialHydration.delete(lockKey);
+                });
+              inflightSocialHydration.set(lockKey, hydrationPromise);
+            }
+            await hydrationPromise;
+
+            localGraph = await listLocalArenaSocialGraph({
+              userId: viewerUserId,
+              relation,
+              filterType: relation === "followers" ? "User" : filterType,
+              page,
+              per,
+            });
+          }
+        }
 
         if (localGraph.hasSnapshot) {
           await annotateRemoteLocalImports({

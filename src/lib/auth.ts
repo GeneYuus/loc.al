@@ -112,6 +112,7 @@ export function serializeUserSummary(user: User): UserSummary {
     username: user.username,
     fullName: user.fullName ?? null,
     avatarPath: user.avatarPath ?? null,
+    bio: user.bio ?? null,
     isLocalOwner: user.isLocalOwner,
     role: user.role,
     lastLoginAt: user.lastLoginAt ? user.lastLoginAt.toISOString() : null,

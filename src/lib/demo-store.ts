@@ -2,7 +2,10 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { slugifyTitle } from "@/lib/db-bootstrap";
-import { sanitizeExactArenaUsername } from "@/lib/arena-identity";
+import {
+  sanitizeExactArenaUsername,
+  validateHttpsAvatarUrl,
+} from "@/lib/arena-identity";
 import {
   isLikelySyncStampedTimestamp,
   parseArenaTimestamp,
@@ -84,6 +87,7 @@ interface DemoUserRecord {
   username: string;
   fullName: string | null;
   avatarPath: string | null;
+  bio?: string | null;
   isLocalOwner: boolean;
   role: "admin" | "member";
   arenaUserId?: number | null;
@@ -1526,6 +1530,7 @@ function toUserSummary(user: DemoUserRecord): UserSummary {
     username: user.username,
     fullName: user.fullName,
     avatarPath: user.avatarPath,
+    bio: user.bio ?? null,
     isLocalOwner: user.isLocalOwner,
     role: user.role,
     lastLoginAt: null,
@@ -1664,6 +1669,8 @@ function toChannelSummary(
 export async function syncDemoUserWithArenaIdentity(input: {
   arenaUsername?: string | null;
   arenaFullName?: string | null;
+  arenaAvatarUrl?: string | null;
+  arenaBio?: string | null;
 }): Promise<void> {
   const store = await ensureDemoStoreLoaded();
   let changed = false;
@@ -1678,6 +1685,19 @@ export async function syncDemoUserWithArenaIdentity(input: {
       : null;
   if (trimmedName && trimmedName !== store.user.fullName) {
     store.user.fullName = trimmedName;
+    changed = true;
+  }
+  const validAvatarUrl = validateHttpsAvatarUrl(input.arenaAvatarUrl);
+  if (validAvatarUrl && validAvatarUrl !== store.user.avatarPath) {
+    store.user.avatarPath = validAvatarUrl;
+    changed = true;
+  }
+  const trimmedBio =
+    typeof input.arenaBio === "string" && input.arenaBio.trim()
+      ? input.arenaBio.trim().slice(0, 2000)
+      : null;
+  if (trimmedBio && trimmedBio !== store.user.bio) {
+    store.user.bio = trimmedBio;
     changed = true;
   }
   if (changed) {
@@ -2859,9 +2879,28 @@ export async function getDemoProfile(
     ? allCollectedBlocks.slice(start, start + blocksPer)
     : allCollectedBlocks;
 
+  let ownerSocialCounts: { following: number; followers: number } | null = null;
+  if (targetUser.isLocalOwner) {
+    const social = await listDemoSocialConnections({
+      relation: "following",
+      page: 1,
+      per: 1,
+    });
+    if (social.hasSnapshot) {
+      ownerSocialCounts = social.counts;
+    }
+  }
+
   return {
     user: {
       ...toUserSummary(targetUser),
+      ...(targetUser.bio ? { bio: targetUser.bio } : {}),
+      ...(ownerSocialCounts
+        ? {
+            followingCount: ownerSocialCounts.following,
+            followerCount: ownerSocialCounts.followers,
+          }
+        : {}),
       createdAt: targetUser.createdAt,
     },
     channels,

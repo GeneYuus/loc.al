@@ -60,21 +60,21 @@ describe("Pass 57 — Fluid Scalable Are.na Margins & 100% Areal Variable Font P
   it("replaces static desktop margin jumps with fluid clamp() curves across all 3 density tiers and removes .arena-settings-shell inward centering", () => {
     const css = readSrc("src/app/globals.css");
 
-    // Comfortable (default :root) fluid clamp() curves (Pass 61 unified Are.na outer margin)
+    // Comfortable (default :root) fluid clamp() curves (Pass 62 fluid per-density margins)
     const rootBlock = extractCssBlock(css, ':root,\n[data-theme="light"] {');
-    assert.match(rootBlock, /--arena-page-px:\s*clamp\(20px,\s*2\.2vw,\s*32px\);/);
+    assert.match(rootBlock, /--arena-page-px:\s*clamp\(20px,\s*3vw,\s*48px\);/);
     assert.match(rootBlock, /--arena-page-pt:\s*clamp\(24px,\s*2\.6vw,\s*36px\);/);
     assert.match(rootBlock, /--arena-section-gap:\s*clamp\(24px,\s*2\.8vw,\s*38px\);/);
 
-    // Compact fluid clamp() curves — outer page margin stays identical to comfortable
+    // Compact fluid clamp() curves (Pass 62)
     const compactBlock = extractCssBlock(css, '[data-density="compact"] {');
-    assert.doesNotMatch(compactBlock, /--arena-page-px:/);
+    assert.match(compactBlock, /--arena-page-px:\s*clamp\(16px,\s*2\.2vw,\s*32px\);/);
     assert.match(compactBlock, /--arena-page-pt:\s*clamp\(18px,\s*2vw,\s*24px\);/);
     assert.match(compactBlock, /--arena-section-gap:\s*clamp\(18px,\s*2vw,\s*24px\);/);
 
-    // Spacious fluid clamp() curves — outer page margin stays identical to comfortable
+    // Spacious fluid clamp() curves (Pass 62)
     const spaciousBlock = extractCssBlock(css, '[data-density="spacious"] {');
-    assert.doesNotMatch(spaciousBlock, /--arena-page-px:/);
+    assert.match(spaciousBlock, /--arena-page-px:\s*clamp\(24px,\s*4\.2vw,\s*68px\);/);
     assert.match(spaciousBlock, /--arena-page-pt:\s*clamp\(28px,\s*3\.2vw,\s*44px\);/);
     assert.match(spaciousBlock, /--arena-section-gap:\s*clamp\(28px,\s*3\.5vw,\s*44px\);/);
 
@@ -98,9 +98,9 @@ describe("Pass 57 — Fluid Scalable Are.na Margins & 100% Areal Variable Font P
     const notifications = readSrc("src/components/NotificationsWorkspace.tsx");
     const offline = readSrc("src/components/OfflineVaultWorkspace.tsx");
 
-    // TopBar horizontal edge alignment
-    assert.match(topBar, /pl-4 pr-\[var\(--arena-page-px\)\]/);
-    assert.match(topBar, /min-w-\[28px\] w-\[max\(28px,calc\(var\(--arena-page-px\)-16px\)\)\]/);
+    // TopBar horizontal edge alignment (Pass 62 symmetric outer gutters + gap-5 logo breathing)
+    assert.match(topBar, /px-\[var\(--arena-page-px\)\]/);
+    assert.match(topBar, /items-center gap-5/);
 
     // Unified 48px desktop shell bottom rhythm
     assert.doesNotMatch(settings, /min-\[521px\]:pb-16/);

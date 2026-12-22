@@ -6,7 +6,7 @@
     "dev": "node scripts/run-next-dev.mjs",
     "build": "node scripts/run-next-build.mjs",
     "start": "next start",
-    "lint": "eslint .",
+    "lint": "node scripts/run-eslint.mjs",
     "clean": "next clean"
   },
   "dependencies": {

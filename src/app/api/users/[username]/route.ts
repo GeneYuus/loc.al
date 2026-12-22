@@ -16,6 +16,14 @@ import {
   inspectArenaTarget,
   inspectRemoteUserBlocks,
 } from "@/lib/arena-bridge";
+import { syncLocalUserWithArenaIdentity } from "@/lib/arena-identity";
+import { buildArenaUserUrl } from "@/lib/arena-mirror";
+import { extractArenaAvatarUrl, extractArenaBio } from "@/lib/arena-oauth";
+import {
+  listLocalArenaSocialGraph,
+  syncArenaSocialGraph,
+} from "@/lib/arena-social-sync";
+import { createArenaV3ClientForUser } from "@/lib/arena-v3-client";
 import {
   computeBlockOwnershipAndCapabilities,
   getOptionalSession,
@@ -38,8 +46,15 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const REMOTE_PROFILE_TIMEOUT_MS = 14_000;
+const OWNER_ARENA_ENRICH_TIMEOUT_MS = 3_500;
+const OWNER_SOCIAL_STALE_MS = 10 * 60 * 1000;
 const DEFAULT_PROFILE_BLOCKS_PER = 48;
 const MAX_PROFILE_BLOCKS_PER = 200;
+
+const ownerSocialHydrationInFlight = new Map<
+  string,
+  Promise<{ followingCount: number; followersCount: number } | null>
+>();
 
 function parseSort(raw: string | null): ProfileApiSortMode {
   if (
@@ -856,11 +871,184 @@ export async function GET(
     let mergedArenaRemote = false;
     let channelsHasMore = false;
     let remoteBlocksHasMore = false;
-    let remoteBio: string | null = null;
+    let ownerAvatarPath: string | null = user.avatarPath;
+    let remoteBio: string | null = user.bio ?? null;
     let remoteAvatarUrl: string | null = null;
     let remoteArenaUrl: string | null = null;
     let remoteFollowerCount: number | undefined;
     let remoteFollowingCount: number | undefined;
+
+    if (user.isLocalOwner) {
+      const [localSocial, ownerCredRows] = await Promise.all([
+        listLocalArenaSocialGraph({
+          userId: user.id,
+          relation: "following",
+          page: 1,
+          per: 1,
+        }).catch(() => null),
+        db
+          .select({
+            arenaUsername: arenaCredentials.arenaUsername,
+            arenaUserId: arenaCredentials.arenaUserId,
+          })
+          .from(arenaCredentials)
+          .where(eq(arenaCredentials.userId, user.id))
+          .limit(1),
+      ]);
+
+      if (localSocial?.hasSnapshot) {
+        remoteFollowingCount = localSocial.counts.following;
+        remoteFollowerCount = localSocial.counts.followers;
+      }
+
+      const ownerCred = ownerCredRows[0] ?? null;
+      if (ownerCred) {
+        if (ownerCred.arenaUsername) {
+          remoteArenaUrl = buildArenaUserUrl(ownerCred.arenaUsername);
+        }
+
+        const syncedAtMs = localSocial?.syncedAt
+          ? Date.parse(localSocial.syncedAt)
+          : Number.NaN;
+        const snapshotStale =
+          !localSocial?.hasSnapshot ||
+          !Number.isFinite(syncedAtMs) ||
+          Date.now() - syncedAtMs > OWNER_SOCIAL_STALE_MS;
+        const needsOwnerRefresh =
+          !localSocial?.hasSnapshot || !ownerAvatarPath || snapshotStale;
+
+        if (needsOwnerRefresh) {
+          let ownerTimer: ReturnType<typeof setTimeout> | null = null;
+          try {
+            const client = await createArenaV3ClientForUser(user.id, {
+              mode: "interactive",
+            });
+
+            if (client.isAuthenticated) {
+              const liveUser = await Promise.race([
+                (ownerCred.arenaUsername
+                  ? client.users.get(ownerCred.arenaUsername)
+                  : client.me.get()
+                ).catch(() => client.me.get()),
+                new Promise<null>((resolve) => {
+                  ownerTimer = setTimeout(
+                    () => resolve(null),
+                    OWNER_ARENA_ENRICH_TIMEOUT_MS
+                  );
+                }),
+              ]);
+
+              if (liveUser) {
+                const liveCounts = (
+                  liveUser as unknown as {
+                    counts?: { following?: number; followers?: number };
+                  }
+                ).counts;
+                if (typeof liveCounts?.following === "number") {
+                  remoteFollowingCount = liveCounts.following;
+                }
+                if (typeof liveCounts?.followers === "number") {
+                  remoteFollowerCount = liveCounts.followers;
+                }
+
+                const liveBio = extractArenaBio(
+                  (liveUser as unknown as { bio?: unknown }).bio
+                );
+                if (liveBio) {
+                  remoteBio = liveBio;
+                }
+
+                const liveAvatarUrl = extractArenaAvatarUrl(
+                  (liveUser as unknown as { avatar?: unknown }).avatar
+                );
+                if (liveAvatarUrl) {
+                  remoteAvatarUrl = liveAvatarUrl;
+                }
+
+                const liveSlug =
+                  (liveUser as unknown as { slug?: string }).slug ||
+                  ownerCred.arenaUsername ||
+                  user.username;
+                const liveName =
+                  (liveUser as unknown as { name?: string }).name ??
+                  user.fullName;
+                const liveId =
+                  (liveUser as unknown as { id?: number }).id ??
+                  ownerCred.arenaUserId ??
+                  user.arenaUserId;
+
+                if (
+                  (liveAvatarUrl && (!ownerAvatarPath || ownerAvatarPath.startsWith("http"))) ||
+                  (liveBio && liveBio !== user.bio)
+                ) {
+                  const mirrored = await syncLocalUserWithArenaIdentity({
+                    userId: user.id,
+                    arenaUserId: liveId,
+                    arenaUsername: liveSlug,
+                    arenaFullName: liveName,
+                    arenaAvatarUrl: liveAvatarUrl,
+                    arenaBio: liveBio,
+                  }).catch(() => null);
+                  if (mirrored) {
+                    ownerAvatarPath = mirrored.avatarPath;
+                    if (mirrored.bio) {
+                      remoteBio = mirrored.bio;
+                    }
+                  }
+                }
+
+                if (!localSocial?.hasSnapshot) {
+                  let syncPromise = ownerSocialHydrationInFlight.get(user.id);
+                  if (!syncPromise) {
+                    syncPromise = syncArenaSocialGraph({
+                      userId: user.id,
+                      client,
+                      targetRef: liveSlug,
+                      targetArenaUsername: liveSlug,
+                      maxPagesPerRelation: 6,
+                    })
+                      .then((res) => ({
+                        followingCount: res.followingCount,
+                        followersCount: res.followersCount,
+                      }))
+                      .catch(() => null)
+                      .finally(() => {
+                        ownerSocialHydrationInFlight.delete(user.id);
+                      });
+                    ownerSocialHydrationInFlight.set(user.id, syncPromise);
+                  }
+
+                  let socialTimer: ReturnType<typeof setTimeout> | null = null;
+                  const hydratedCounts = await Promise.race([
+                    syncPromise,
+                    new Promise<null>((resolve) => {
+                      socialTimer = setTimeout(
+                        () => resolve(null),
+                        OWNER_ARENA_ENRICH_TIMEOUT_MS
+                      );
+                    }),
+                  ]);
+                  if (socialTimer) clearTimeout(socialTimer);
+
+                  if (hydratedCounts) {
+                    if (remoteFollowingCount === undefined) {
+                      remoteFollowingCount = hydratedCounts.followingCount;
+                    }
+                    if (remoteFollowerCount === undefined) {
+                      remoteFollowerCount = hydratedCounts.followersCount;
+                    }
+                  }
+                }
+              }
+            }
+          } catch {
+            // Keep local owner profile intact if Are.na is unreachable
+          } finally {
+            if (ownerTimer) clearTimeout(ownerTimer);
+          }
+        }
+      }
+    }
 
     // For non-owner synthetic/external profiles, enrich with live public Are.na channels & blocks
     // so users can browse the full Are.na profile in-app without leaving for /bridge.
@@ -1019,7 +1207,7 @@ export async function GET(
         id: user.id,
         username: user.username,
         fullName: user.fullName,
-        avatarPath: user.avatarPath,
+        avatarPath: ownerAvatarPath,
         ...(remoteAvatarUrl ? { avatarUrl: remoteAvatarUrl } : {}),
         ...(remoteBio ? { bio: remoteBio } : {}),
         ...(remoteArenaUrl ? { arenaUrl: remoteArenaUrl } : {}),

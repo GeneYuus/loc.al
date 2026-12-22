@@ -21,7 +21,7 @@ const ARENA_OAUTH_TOKEN_URL = `${ARENA_API_V3_BASE}/oauth/token`;
 export interface PendingArenaOAuthState {
   nonceHash: string;
   codeVerifier: string;
-  userId: string;
+  userId: string | null;
   mode: "popup" | "redirect";
   expiresAt: number;
 }
@@ -30,8 +30,68 @@ export interface ArenaTokenVerificationResult {
   arenaUserId: number;
   arenaUsername: string;
   arenaFullName: string | null;
+  arenaAvatarUrl: string | null;
+  arenaBio: string | null;
   arenaTier: ArenaUserTier;
   scope: ArenaTokenScope;
+}
+
+function parseHttpsUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Defensively extracts an HTTPS avatar URL from Are.na `/v3/me` or user payloads
+ * (handles both direct HTTPS strings and `{ display, thumb, original }` objects).
+ */
+export function extractArenaAvatarUrl(raw: unknown): string | null {
+  const direct = parseHttpsUrl(raw);
+  if (direct) return direct;
+  if (raw && typeof raw === "object") {
+    const rec = raw as Record<string, unknown>;
+    for (const key of ["display", "thumb", "original", "url", "src"]) {
+      const candidate = rec[key];
+      const parsed = parseHttpsUrl(candidate);
+      if (parsed) return parsed;
+      if (candidate && typeof candidate === "object") {
+        const nested = parseHttpsUrl(
+          (candidate as Record<string, unknown>).url ??
+            (candidate as Record<string, unknown>).src
+        );
+        if (nested) return nested;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Defensively extracts a plain-text bio from Are.na `/v3/me` or user payloads
+ * (handles both plain strings and `{ plain?, markdown? }` objects).
+ */
+export function extractArenaBio(raw: unknown): string | null {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    return trimmed ? trimmed : null;
+  }
+  if (raw && typeof raw === "object") {
+    const rec = raw as Record<string, unknown>;
+    if (typeof rec.plain === "string" && rec.plain.trim()) {
+      return rec.plain.trim();
+    }
+    if (typeof rec.markdown === "string" && rec.markdown.trim()) {
+      return rec.markdown.trim();
+    }
+  }
+  return null;
 }
 
 declare global {
@@ -86,7 +146,8 @@ export function getOAuthBaseUrl(fallbackUrl?: string): string {
       // fall through
     }
   }
-  return "http://localhost:3000";
+  const port = process.env.PORT?.trim() || "3000";
+  return `http://localhost:${port}`;
 }
 
 export function getArenaOAuthRedirectUri(fallbackUrl?: string): string {
@@ -97,7 +158,7 @@ export function getArenaOAuthRedirectUri(fallbackUrl?: string): string {
  * Creates a single-use, browser-bound PKCE OAuth state entry and Are.na authorize URL.
  */
 export function createArenaOAuthStart(params: {
-  userId: string;
+  userId: string | null;
   mode: "popup" | "redirect";
   redirectUri: string;
   clientId?: string;
@@ -321,6 +382,8 @@ export async function verifyArenaTokenLive(
     slug?: string;
     name?: string;
     tier?: string;
+    avatar?: unknown;
+    bio?: unknown;
   } | null;
 
   if (!payload || typeof payload.id !== "number" || !payload.slug) {
@@ -366,6 +429,8 @@ export async function verifyArenaTokenLive(
     arenaUserId: payload.id,
     arenaUsername: payload.slug,
     arenaFullName: typeof payload.name === "string" ? payload.name : null,
+    arenaAvatarUrl: extractArenaAvatarUrl(payload.avatar),
+    arenaBio: extractArenaBio(payload.bio),
     arenaTier: normalizeArenaTier(payload.tier),
     scope,
   };
@@ -387,16 +452,32 @@ function escapeJsonForScript(value: unknown): string {
  */
 export function renderArenaOAuthCallbackHtml(
   result:
-    | { ok: true; connection: ArenaConnectionSummary; mode: "popup" | "redirect" }
+    | {
+        ok: true;
+        connection: ArenaConnectionSummary;
+        mode: "popup" | "redirect";
+        signedIn?: boolean;
+      }
     | { ok: false; error: string; mode: "popup" | "redirect" }
 ): string {
   const messagePayload = result.ok
-    ? { type: "ARENA_OAUTH_SUCCESS", connection: result.connection }
+    ? {
+        type: "ARENA_OAUTH_SUCCESS",
+        connection: result.connection,
+        ...(result.signedIn ? { signedIn: true } : {}),
+      }
     : { type: "ARENA_OAUTH_ERROR", error: result.error };
 
   const fallbackHref = result.ok
-    ? "/setup?step=2&arena=connected"
+    ? result.signedIn
+      ? "/"
+      : "/setup?step=2&arena=connected"
     : `/setup?step=2&arena_error=${encodeURIComponent(result.error)}`;
+
+  const returnLabel =
+    result.ok && result.signedIn
+      ? "Open loc.al"
+      : "Return to loc.al Setup";
 
   const titleText = result.ok
     ? "Are.na Connected"
@@ -454,7 +535,7 @@ export function renderArenaOAuthCallbackHtml(
   <div class="card">
     <h1>${titleText}</h1>
     <p>${safeBody}</p>
-    <a href="${fallbackHref}">Return to loc.al Setup</a>
+    <a href="${fallbackHref}">${returnLabel}</a>
   </div>
   <script>
     (function() {

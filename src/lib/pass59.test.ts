@@ -111,14 +111,15 @@ describe("Pass 59: Lean Are.na profile menu & chrome de-cluttering", () => {
       /href="\/settings#appearance"[\s\S]*?Appearance &amp; Settings →/
     );
 
-    // Profile Info column renders Following count as plain text (not a duplicate link), while View rail keeps Following
+    // Profile Info column renders Following & Followers counts as interactive links (Pass 62), while View rail keeps Following & Followers
     const infoStart = profile.indexOf("{/* Info Column */}");
     const viewStart = profile.indexOf("{/* View Column */}");
     assert.notEqual(infoStart, -1);
     assert.notEqual(viewStart, -1);
     const infoCol = profile.slice(infoStart, viewStart);
-    assert.doesNotMatch(infoCol, /<Link/);
     assert.match(infoCol, /<dt[^>]*>Following<\/dt>/);
+    assert.match(infoCol, /<dt[^>]*>Followers<\/dt>/);
+    assert.match(infoCol, /\/following\?tab=followers/);
 
     const orderStart = profile.indexOf("{/* Order Column */}");
     assert.notEqual(orderStart, -1);

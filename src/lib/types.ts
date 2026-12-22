@@ -47,6 +47,7 @@ export interface UserSummary {
   username: string;
   fullName: string | null;
   avatarPath: string | null;
+  bio?: string | null;
   isLocalOwner: boolean;
   role?: UserRole;
   lastLoginAt?: string | null;
@@ -102,6 +103,7 @@ export interface AuthMeResponse {
     registrationOpen: boolean;
     arenaOAuthConfigured: boolean;
     serverArenaTokenConfigured: boolean;
+    oauthRedirectUri?: string;
   };
 }
 

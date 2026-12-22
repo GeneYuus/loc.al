@@ -38,8 +38,8 @@ describe("Pass 37 — Unified Are.na Margins, 3-Tier Visual Spacing, 4-Slot Mobi
   it("defines density tokens, safe mobile top breathing room, .arena-page-shell, and all semantic modal/hover/gray CSS tokens in globals.css", () => {
     const css = readSrc("src/app/globals.css");
 
-    // 3-tier spacing & density tokens + mobile safe-area top breathing room (Pass 61 unified outer margins)
-    assert.match(css, /--arena-page-px:\s*clamp\(20px,\s*2\.2vw,\s*32px\)/);
+    // 3-tier spacing & density tokens + mobile safe-area top breathing room (Pass 62 fluid per-density margins)
+    assert.match(css, /--arena-page-px:\s*clamp\(20px,\s*3vw,\s*48px\)/);
     assert.match(css, /--arena-page-pt:\s*clamp\(24px,\s*2\.6vw,\s*36px\)/);
     assert.match(css, /--arena-section-gap:\s*clamp\(24px,\s*2\.8vw,\s*38px\)/);
     assert.match(css, /--arena-grid-gap-x:\s*28px/);

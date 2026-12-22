@@ -1,17 +1,12 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { applyHeapCap } from './task-lock.mjs';
 
-const env = { ...process.env };
-env.NEXT_TELEMETRY_DISABLED = env.NEXT_TELEMETRY_DISABLED || '1';
-
-// Cap dev server V8 heap so idle preview runtime stays lean (~450-650 MB instead of 1.6 GB+),
-// leaving ample RAM headroom for builds and interactive requests in 4 GB containers.
-if (!env.NODE_OPTIONS || !env.NODE_OPTIONS.includes('--max-old-space-size')) {
-  env.NODE_OPTIONS = [env.NODE_OPTIONS, '--max-old-space-size=768']
-    .filter(Boolean)
-    .join(' ');
-}
+// Override container-default --max-old-space-size=3072 + --enable-source-maps so idle
+// preview dev server stays lean while giving cold-start route compilation enough headroom,
+// leaving ample RAM for tests, linting, and builds in 4 GB / 0-swap containers.
+const env = applyHeapCap(process.env, '768');
 
 const localNextBin = path.join(process.cwd(), 'node_modules', 'next', 'dist', 'bin', 'next');
 const args = process.argv.slice(2);

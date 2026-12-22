@@ -4,6 +4,8 @@ import { arenaCredentials } from "@/db/schema";
 import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
 import { syncLocalUserWithArenaIdentity } from "@/lib/arena-identity";
 import { verifyArenaTokenLive } from "@/lib/arena-oauth";
+import { syncArenaSocialGraph } from "@/lib/arena-social-sync";
+import { createArenaV3ClientForUser } from "@/lib/arena-v3-client";
 import { getOptionalSession, isAllowedCookieOrigin } from "@/lib/auth";
 import { encryptSecret } from "@/lib/crypto";
 import { saveDemoArenaPat } from "@/lib/demo-arena-cred";
@@ -42,7 +44,25 @@ export async function POST(request: NextRequest) {
         await syncDemoUserWithArenaIdentity({
           arenaUsername: saved.arenaConnection.arenaUsername,
           arenaFullName: saved.arenaFullName ?? null,
+          arenaAvatarUrl: saved.arenaAvatarUrl ?? null,
+          arenaBio: saved.arenaBio ?? null,
         });
+        const demoTargetRef =
+          saved.arenaConnection.arenaUsername ?? saved.arenaConnection.arenaUserId;
+        if (demoTargetRef) {
+          void createArenaV3ClientForUser(null, { mode: "interactive" })
+            .then((client) =>
+              client.isAuthenticated
+                ? syncArenaSocialGraph({
+                    userId: null,
+                    client,
+                    targetRef: demoTargetRef,
+                    targetArenaUsername: saved.arenaConnection.arenaUsername,
+                  })
+                : undefined
+            )
+            .catch(() => {});
+        }
         return NextResponse.json({
           arenaConnection: saved.arenaConnection,
           warning: saved.warning,
@@ -131,7 +151,22 @@ export async function POST(request: NextRequest) {
       arenaUserId: verified.arenaUserId,
       arenaUsername: verified.arenaUsername,
       arenaFullName: verified.arenaFullName,
+      arenaAvatarUrl: verified.arenaAvatarUrl,
+      arenaBio: verified.arenaBio,
     });
+
+    void createArenaV3ClientForUser(session.user.id, { mode: "interactive" })
+      .then((client) =>
+        client.isAuthenticated
+          ? syncArenaSocialGraph({
+              userId: session.user.id,
+              client,
+              targetRef: verified.arenaUsername,
+              targetArenaUsername: verified.arenaUsername,
+            })
+          : undefined
+      )
+      .catch(() => {});
 
     if (verified.scope === "write") {
       await upgradeOwnedPullMirrorChannelsToBidirectional(session.user.id);

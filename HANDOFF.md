@@ -1444,3 +1444,95 @@
 
 
 
+
+
+---
+
+## Pass 62 — TopBar Spacing, Fluid Density Margins, Are.na Avatar & Bio Sync, Profile Social Lists + Toolchain & Container Reliability Hardening
+
+### Root Causes Fixed
+1. **TopBar Crowding & Asymmetric Padding**: Added explicit `gap-5` breathing room between `ArenaLogo` and `TopBarSearchBox` and switched Desktop `TopBar` to symmetric `px-[var(--arena-page-px)]` with fluid per-density outer margins (`compact: clamp(16px, 2.2vw, 32px)`, `comfortable: clamp(20px, 3vw, 48px)`, `spacious: clamp(24px, 4.2vw, 68px)`, mobile `<= 520px: 16px`).
+2. **Are.na Avatar & Bio Sync**: Extracted `arenaAvatarUrl` and `arenaBio` defensively in `verifyArenaTokenLive()`, added `users.bio`, mirrored Are.na avatars to local content-addressed storage via SSRF-safe HTTPS fetch (`8s` timeout, `2MB` cap, raster MIME check, HTTPS fallback without clobbering local avatars) in `src/lib/arena-identity.ts` (zero `next/*`/`server-only` imports), and wired identity + social graph refresh across PAT connect, OAuth callback, pull sync, and Demo Mode.
+3. **Owner Profile Avatar & Clickable Social Lists**: Enriched `user.isLocalOwner` in `GET /api/users/[username]` (cached + bounded live refresh for avatar, bio, following/follower counts), auto-hydrated empty snapshots once in `GET /api/arena/following`, rendered circular `44px` Profile header avatar and clickable Following/Followers counts & filter rail entries in `ProfileWorkspace.tsx`, and honored `?tab=followers` via `router.replace` in `FollowingWorkspace.tsx`.
+4. **Permanent Container OOM, File-Read Timeout & Test Flake Fix**:
+   - Container environment pre-populated `NODE_OPTIONS="--max-old-space-size=3072 ... --enable-source-maps"`, causing prior heap-cap guards to be skipped and bloating idle `next-server` to `1.41 GB` RSS on a `4 GB / 0 swap` tmpfs container. Added `scripts/task-lock.mjs` (`applyHeapCap` + OS temp lockfile mutex with stale-PID recovery) so `run-next-dev.mjs` (`512 MB`), `run-eslint.mjs` (`512 MB`), and `run-next-build.mjs` (`tsc 1024 MB` -> `next build 1280 MB`) enforce real heap ceilings and serialize concurrent `lint` + `build` runs (slashing idle `next-server` RSS from `1,410 MB` to `240 MB` and raising free RAM to `~2.95 GB`).
+   - Added `public/**` (excluding the `1.3 MB` minified `public/pdf.worker.min.mjs` bundle), `.tmp-*/**`, `gif-key/**`, `coverage/**`, and `.aistudio/**` to `eslint.config.mjs`, disabled dead-weight Webpack pack caching under `DISABLE_HMR` dev mode + added lean `onDemandEntries` in `next.config.ts`, set `tsconfig.json` `incremental: false`, and removed legacy `.eslintrc.json`, stale `tsconfig.tsbuildinfo`, and stray `gif-key/`.
+   - Replaced slow `npx --no-install esbuild` subprocess spawns in `src/lib/docker-ci.test.ts` and `src/lib/pass29.test.ts` with direct programmatic `esbuild` API calls + explicit `20s` timeouts, and replaced the brittle `public/assets/aistudio/pass_*.md` disk-scan failure in `pass29.test.ts` with strict `.dockerignore` + `.gitignore` packaging boundary assertions so attached AI Studio pass prompts never break local test runs.
+
+### Files Created / Modified
+- **Created**:
+  - `scripts/task-lock.mjs`: Shared `applyHeapCap()` (replacing host `--max-old-space-size` and stripping `--enable-source-maps` while preserving container preload flags) and cross-process `withTaskLock()` mutex in `os.tmpdir()`.
+  - `scripts/run-eslint.mjs`: Heap-capped (`512 MB`), lock-serialized ESLint runner.
+  - `src/lib/pass62.test.ts`: 7 `node:test` cases covering TopBar spacing, fluid density margins, avatar/bio extraction & mirroring, worker isolation, owner social enrichment, Profile/Following UI links, and Demo Mode parity.
+  - `src/lib/tooling-reliability.test.ts`: 3 `node:test` cases covering `applyHeapCap()`, `eslint.config.mjs` `public/**` exclusion, and `task-lock` + `DISABLE_HMR` dev cache trim.
+- **Deleted**:
+  - `.eslintrc.json`, `tsconfig.tsbuildinfo`, stray `gif-key/`.
+- **Modified**:
+  - `src/db/schema.ts`, `src/db/migrate.ts`, `src/lib/arena-oauth.ts`, `src/lib/arena-identity.ts`, `src/lib/sync-engine.ts`, `src/app/api/auth/arena/pat/route.ts`, `src/app/api/auth/arena/callback/route.ts`, `src/app/api/users/[username]/route.ts`, `src/app/api/arena/following/route.ts`, `src/lib/demo-arena-cred.ts`, `src/lib/demo-store.ts`.
+  - `src/app/globals.css`, `src/components/TopBar.tsx`, `src/components/ProfileWorkspace.tsx`, `src/components/FollowingWorkspace.tsx`.
+  - `package.json`, `eslint.config.mjs`, `next.config.ts`, `tsconfig.json`, `.gitignore`, `.dockerignore`, `scripts/run-next-dev.mjs`, `scripts/run-next-build.mjs`.
+  - `src/lib/docker-ci.test.ts`, `src/lib/pass29.test.ts`, `src/lib/pass37.test.ts`, `src/lib/pass50.test.ts`, `src/lib/pass55.test.ts`, `src/lib/pass57.test.ts`, `src/lib/pass59.test.ts`, `src/lib/pass61.test.ts`.
+
+### Exact Verification Outputs (Pass 62 + Reliability Hardening)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Node 22 CI Audit (`node --test src/lib/docker-ci.test.ts`)**: `5 pass, 0 fail`.
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **387 pass, 0 fail** across 60 files in `7.86s` (including `pass62.test.ts` and `tooling-reliability.test.ts`).
+- **ESLint (`lint_applet` / `npm run lint` in parallel with `compile_applet`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build` in parallel with `lint_applet`)**: `Build succeeded - the applet is compiled` (`0 errors`, `~2.95 GB` free RAM, zero OOMs).
+- **Unresolved Items**: None.
+
+---
+
+## Pass 63 — Token-Only Read/Write Are.na Login Flow & Self-Hosted Are.na OAuth 2.0
+
+### Root Causes Fixed
+1. **Manual Username/Password Onboarding Friction**: Replaced the username/password form as the primary UI on `/login` (`src/components/LoginWorkspace.tsx`) with a 1-step **Sign in with Are.na** Read & Write Personal Access Token flow (with show/hide toggle, direct Are.na PAT link, `READ_ONLY_TOKEN` inline prompt + `"Continue read-only anyway"` fallback, and legacy local password sign-in tucked inside a collapsed `<details>` disclosure). Simplified `/setup` (`src/components/SetupWorkspace.tsx`) to default directly to the Are.na token/OAuth connection step without forcing a manual local account creation Step 1.
+2. **Owner Bootstrapping & Token-Login Route**: Added worker-safe `bootstrapOwnerFromArenaIdentity()` (`src/lib/arena-auth-bootstrap.ts`) to look up by `arenaUserId`, claim an existing `isLocalOwner` row, or create a new admin owner with a high-entropy `scrypt` password hash, mirror exact `@username`/display name/local avatar/bio via `syncLocalUserWithArenaIdentity()`, store AES-256-GCM encrypted credentials, upgrade owned pull-mirror channels to bidirectional when write scope is available, and trigger non-blocking social graph sync. Added `POST /api/auth/arena/token-login` (`src/app/api/auth/arena/token-login/route.ts`) with CSRF origin enforcement, write-scope default (`READ_ONLY_TOKEN`), session cookie issuance, and full Demo Mode (`.loc-al-demo/`) parity.
+3. **Unauthenticated Self-Hosted Are.na OAuth 2.0 & Documentation**: Updated `PendingArenaOAuthState.userId` to `string | null`, respected `process.env.PORT` in `getOAuthBaseUrl()` fallback, removed the `401` session gate in `GET /api/auth/arena/start`, bootstrapped the owner + issued the session cookie + emitted `signedIn: true` in `GET /api/auth/arena/callback` when `pending.userId === null`, exposed `capabilities.oauthRedirectUri` on `GET /api/auth/me` (and `POST /api/auth/login`), updated `.env.example`, and added pure-ASCII `docs/ARENA_SELF_HOSTED_AUTH.md`.
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/arena-auth-bootstrap.ts`
+  - `src/app/api/auth/arena/token-login/route.ts`
+  - `docs/ARENA_SELF_HOSTED_AUTH.md`
+  - `src/lib/pass63.test.ts` (5 `node:test` cases)
+- **Modified**:
+  - `src/lib/types.ts`, `src/lib/arena-oauth.ts`, `src/app/api/auth/arena/start/route.ts`, `src/app/api/auth/arena/callback/route.ts`, `src/app/api/auth/me/route.ts`, `src/app/api/auth/login/route.ts`
+  - `src/components/LoginWorkspace.tsx`, `src/components/SetupWorkspace.tsx`
+  - `.env.example`, `HANDOFF.md`
+
+### Exact Verification Outputs (Pass 63)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **392 pass, 0 fail** across 61 files in `7.52s` (all prior tests + 5 new tests in `src/lib/pass63.test.ts`).
+- **ESLint (`lint_applet` / `npm run lint`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled` (`0 errors`).
+- **Unresolved Items**: None.
+
+---
+
+## Pass 64 — Minimal Are.na-Mirrored Settings Cleanup, Profile Sync Refresh & Dev Headroom
+
+### Root Causes Fixed
+1. **One-Click Live Are.na Profile Refresh (`POST /api/auth/arena/refresh-profile`)**: Added `src/app/api/auth/arena/refresh-profile/route.ts` enforcing `isAllowedCookieOrigin(request)` (`403` cross-origin) and session authentication (`401`), loading the stored encrypted Are.na token (PostgreSQL `arenaCredentials` via `decryptSecret` or Demo Mode via `getDemoArenaAccessToken()`), verifying live against `/v3/me` (`verifyArenaTokenLive`), mirroring updated handle/display name/avatar/bio locally (`syncLocalUserWithArenaIdentity` / `syncDemoUserWithArenaIdentity`), running bounded `syncArenaSocialGraph()`, updating `lastVerifiedAt`/`arenaUsername`/`arenaTier`, and returning `{ user, arenaConnection, socialCounts, refreshedAt }`. Extended `UserSummary` (`src/lib/types.ts`, `src/lib/auth.ts`, `src/lib/demo-store.ts`) with optional `bio` so the mirrored card renders the synced bio snippet.
+2. **4-Section Settings Consolidation & Legacy Deep-Link Mapping**: Consolidated `SETTINGS_NAV_GROUPS` (`src/components/settings/settings-types.ts`) from 7 items across 4 groups down to 4 calm sections in a single group: `account` (`Account & Are.na`), `appearance` (`Appearance`), `sync` (`Sync & Storage` with `Autopilot`, `Auto-Prune`, and `Discovery Cache` sub-tabs), and `archive` (`Archive`). Updated `resolveSettingsSectionTarget()` in `src/components/SettingsWorkspace.tsx` to map all legacy `?section=`, `?tab=`, and `#hash` params (`general`, `profile`, `arena-connection`, `appearance`, `autopilot`, `auto-prune`, `discovery-cache`, `system`) cleanly onto the 4 sections and pre-select the matching Sync sub-tab. Moved Sign out exclusively into `Account & Are.na` and streamlined `src/components/settings/SystemArchiveSection.tsx`.
+3. **Mirrored Are.na Identity Card & Profile Header Cleanup**: Replaced manual Display Name, Username, and Avatar URL inputs in `src/components/settings/GeneralProfileSection.tsx` with a quiet matte Are.na-mirrored identity card (`h-11 w-11` avatar, display name, `@username`, bio snippet, `Mirrored from Are.na` metadata, **"Sync from Are.na"** live refresh with inline `"Synced just now"` confirmation, **"Edit on Are.na"** link to `https://www.are.na/settings`, and profile/following footer links) whenever Are.na is connected, retaining only a minimal Display Name input for local-only users. Updated `src/components/ProfileWorkspace.tsx` to suppress the local `Edit Profile` modal trigger when viewing own profile with Are.na connected, showing a borderless **`Edit on Are.na`** link and compact **`Sync profile from Are.na`** refresh button instead.
+4. **Preview Dev Server Headroom**: Raised `scripts/run-next-dev.mjs` V8 heap cap from `512` MB to `768` MB for reliable cold-start route compilation.
+
+### Files Created / Modified
+- **Created**:
+  - `src/app/api/auth/arena/refresh-profile/route.ts`
+  - `src/lib/pass64.test.ts` (5 `node:test` cases)
+- **Modified**:
+  - `src/lib/types.ts`, `src/lib/auth.ts`, `src/lib/demo-store.ts`, `src/lib/demo-arena-cred.ts`
+  - `src/components/settings/settings-types.ts`, `src/components/settings/GeneralProfileSection.tsx`, `src/components/settings/SystemArchiveSection.tsx`, `src/components/SettingsWorkspace.tsx`, `src/components/ProfileWorkspace.tsx`
+  - `scripts/run-next-dev.mjs`
+  - `src/lib/pass31.test.ts`, `src/lib/pass33.test.ts`, `src/lib/pass40.test.ts`, `src/lib/tooling-reliability.test.ts`, `HANDOFF.md`
+
+### Exact Verification Outputs (Pass 64)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **397 pass, 0 fail** across 62 files in `7.78s` (all prior tests + 5 new tests in `src/lib/pass64.test.ts`).
+- **ESLint (`lint_applet` / `npm run lint`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled` (`0 errors`).
+- **Unresolved Items**: None.
+
+

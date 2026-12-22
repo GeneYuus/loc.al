@@ -19,7 +19,14 @@ const nextConfig: NextConfig = {
   },
   // Keep full standalone output for Docker production builds; skip NFT standalone tracing
   // during memory-constrained preview builds to avoid tmpfs & RAM OOM spikes.
-  ...(isDockerBuild ? { output: 'standalone' as const } : {}),
+  ...(isDockerBuild
+    ? { output: 'standalone' as const }
+    : {
+        onDemandEntries: {
+          maxInactiveAge: 15_000,
+          pagesBufferLength: 2,
+        },
+      }),
   productionBrowserSourceMaps: false,
   experimental: {
     optimizePackageImports: ['@aredotna/icons', 'lucide-react', 'motion'],
@@ -88,6 +95,8 @@ const nextConfig: NextConfig = {
       config.watchOptions = {
         ignored: /.*/,
       };
+      // With HMR disabled in memory-constrained containers, Webpack's pack cache wastes hundreds of MB of RAM & tmpfs.
+      config.cache = false;
     }
     // Avoid retaining webpack pack caches in RAM during preview builds on memory-constrained containers.
     if (!dev && !isDockerBuild) {

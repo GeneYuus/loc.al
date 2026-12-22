@@ -21,3 +21,5 @@ DEPLOY_JELLYSERVE.md
 tsconfig.tsbuildinfo
 bun.lock
 .github
+.tmp-*
+gif-key

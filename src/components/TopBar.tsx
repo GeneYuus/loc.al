@@ -767,7 +767,11 @@ function TopBarInner({
 
   const ownerUsername = authUser?.username ?? "local";
   const ownerDisplay = authUser?.fullName || `@${ownerUsername}`;
-  const avatarSrc = authUser?.avatarPath ? toMediaUrl(authUser.avatarPath) : null;
+  const avatarSrc = authUser?.avatarPath
+    ? authUser.avatarPath.startsWith("http")
+      ? authUser.avatarPath
+      : toMediaUrl(authUser.avatarPath)
+    : null;
   const initials = (authUser?.fullName || authUser?.username || "L")
     .trim()
     .slice(0, 2)
@@ -933,18 +937,16 @@ function TopBarInner({
     <>
       {/* Desktop Fixed 55px Seamless Matte Canvas Header (> 520px) — Pure Matte Tier 0, No Bottom Border */}
       <header className="fixed inset-x-0 top-0 z-[30] hidden h-[55px] bg-arena-bg min-[521px]:block">
-        <div className="flex h-full w-full items-center justify-between gap-4 pl-4 pr-[var(--arena-page-px)]">
-          {/* Left: Are.na Mark anchored near left edge; Search aligned flush to var(--arena-page-px) */}
-          <div className="flex min-w-0 flex-1 items-center">
-            <div className="flex min-w-[28px] w-[max(28px,calc(var(--arena-page-px)-16px))] shrink-0 items-center">
-              <Link
-                href="/"
-                aria-label="loc.al Home"
-                className="inline-flex shrink-0 items-center text-arena-fg transition-opacity hover:opacity-75"
-              >
-                <ArenaIcon name="ArenaLogo" size={16} label="loc.al" />
-              </Link>
-            </div>
+        <div className="flex h-full w-full items-center justify-between gap-4 px-[var(--arena-page-px)]">
+          {/* Left: Are.na Mark with explicit 20px (gap-5) breathing room before Search */}
+          <div className="flex min-w-0 flex-1 items-center gap-5">
+            <Link
+              href="/"
+              aria-label="loc.al Home"
+              className="inline-flex shrink-0 items-center text-arena-fg transition-opacity hover:opacity-75"
+            >
+              <ArenaIcon name="ArenaLogo" size={16} label="loc.al" />
+            </Link>
 
             <TopBarSearchBox
               pathname={pathname}

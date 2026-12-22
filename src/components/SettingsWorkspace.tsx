@@ -2,17 +2,15 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   ChevronLeft,
   ChevronRight,
-  Compass,
   HardDrive,
-  Link2,
+  LogOut,
   type LucideIcon,
   Palette,
   RefreshCw,
-  SlidersHorizontal,
   User,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
@@ -26,8 +24,10 @@ import { SystemArchiveSection } from "@/components/settings/SystemArchiveSection
 import {
   isSettingsSectionId,
   SETTINGS_NAV_GROUPS,
+  SETTINGS_SYNC_SUB_TABS,
   type SettingsNavIconName,
   type SettingsSectionId,
+  type SettingsSyncSubTabId,
 } from "@/components/settings/settings-types";
 import { settingsPanelVariants } from "@/lib/motion";
 import {
@@ -60,54 +60,89 @@ const SYNC_QUOTA_KEY = "/api/sync/quota";
 const SETTINGS_ICON_MAP: Record<SettingsNavIconName, LucideIcon> = {
   User,
   Palette,
-  Link2,
   RefreshCw,
   HardDrive,
-  Compass,
-  SlidersHorizontal,
 };
 
-function resolveSettingsSectionTarget(
-  params: { get: (name: string) => string | null },
-  rawHash: string
-): SettingsSectionId | null {
-  const cleanHash = rawHash.replace(/^#/, "");
-  const rawSection = params.get("section");
-  const rawTab = params.get("tab");
+export interface ResolvedSettingsTarget {
+  section: SettingsSectionId;
+  syncTab?: SettingsSyncSubTabId;
+}
 
-  if (isSettingsSectionId(rawSection)) {
-    return rawSection;
+function mapLegacySettingsToken(
+  raw: string | null | undefined
+): ResolvedSettingsTarget | null {
+  if (!raw) return null;
+  const value = raw.trim().toLowerCase();
+  if (!value) return null;
+
+  if (
+    value === "account" ||
+    value === "general" ||
+    value === "profile" ||
+    value === "arena-connection"
+  ) {
+    return { section: "account" };
   }
-  if (rawTab === "profile") {
-    return "general";
+  if (value === "appearance") {
+    return { section: "appearance" };
   }
-  if (rawTab === "appearance") {
-    return "appearance";
+  if (value === "sync") {
+    return { section: "sync" };
   }
-  if (isSettingsSectionId(cleanHash)) {
-    return cleanHash;
+  if (value === "autopilot") {
+    return { section: "sync", syncTab: "autopilot" };
+  }
+  if (value === "auto-prune") {
+    return { section: "sync", syncTab: "auto-prune" };
+  }
+  if (value === "discovery-cache") {
+    return { section: "sync", syncTab: "discovery-cache" };
+  }
+  if (value === "archive" || value === "system") {
+    return { section: "archive" };
+  }
+  if (isSettingsSectionId(value)) {
+    return { section: value };
   }
   return null;
 }
 
+export function resolveSettingsSectionTarget(
+  params: { get: (name: string) => string | null },
+  rawHash: string
+): ResolvedSettingsTarget | null {
+  const cleanHash = rawHash.replace(/^#/, "");
+  const rawSection = params.get("section");
+  const rawTab = params.get("tab");
+
+  return (
+    mapLegacySettingsToken(rawSection) ??
+    mapLegacySettingsToken(rawTab) ??
+    mapLegacySettingsToken(cleanHash)
+  );
+}
+
 export function SettingsWorkspace() {
+  const router = useRouter();
   const searchParams = useSearchParams();
-  const { authenticated } = useAuth();
+  const { authenticated, signOut } = useAuth();
+
+  const initialTarget = resolveSettingsSectionTarget(
+    searchParams,
+    typeof window !== "undefined" ? window.location.hash : ""
+  );
 
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
-    () =>
-      resolveSettingsSectionTarget(
-        searchParams,
-        typeof window !== "undefined" ? window.location.hash : ""
-      ) ?? "general"
+    () => initialTarget?.section ?? "account"
   );
-  const [mobileView, setMobileView] = useState<"list" | "detail">(() => {
-    const initialTarget = resolveSettingsSectionTarget(
-      searchParams,
-      typeof window !== "undefined" ? window.location.hash : ""
-    );
-    return initialTarget ? "detail" : "list";
-  });
+  const [activeSyncTab, setActiveSyncTab] = useState<SettingsSyncSubTabId>(
+    () => initialTarget?.syncTab ?? "autopilot"
+  );
+  const [mobileView, setMobileView] = useState<"list" | "detail">(() =>
+    initialTarget ? "detail" : "list"
+  );
+  const [signingOut, setSigningOut] = useState(false);
 
   // Sync section when Next.js searchParams change (e.g. ?section= or ?tab=)
   const searchKey = searchParams.toString();
@@ -116,7 +151,10 @@ export function SettingsWorkspace() {
     setLastSearchKey(searchKey);
     const nextTarget = resolveSettingsSectionTarget(searchParams, "");
     if (nextTarget) {
-      setActiveSection(nextTarget);
+      setActiveSection(nextTarget.section);
+      if (nextTarget.syncTab) {
+        setActiveSyncTab(nextTarget.syncTab);
+      }
       setMobileView("detail");
     }
   }
@@ -285,13 +323,19 @@ export function SettingsWorkspace() {
   }, [authenticated, hasActiveRun, fetchQuota]);
 
   useEffect(() => {
-    if (!authenticated || activeSection !== "auto-prune") return;
+    if (
+      !authenticated ||
+      activeSection !== "sync" ||
+      activeSyncTab !== "auto-prune"
+    ) {
+      return;
+    }
     const controller = new AbortController();
     void fetchQuota(false, controller.signal, { skipRemoteProbe: true });
     return () => {
       controller.abort();
     };
-  }, [authenticated, activeSection, fetchQuota]);
+  }, [authenticated, activeSection, activeSyncTab, fetchQuota]);
 
   useEffect(() => {
     if (!authenticated || !hasActiveRun) return;
@@ -351,7 +395,10 @@ export function SettingsWorkspace() {
       const params = new URLSearchParams(window.location.search);
       const target = resolveSettingsSectionTarget(params, window.location.hash);
       if (target) {
-        setActiveSection(target);
+        setActiveSection(target.section);
+        if (target.syncTab) {
+          setActiveSyncTab(target.syncTab);
+        }
         setMobileView("detail");
       }
     };
@@ -382,43 +429,138 @@ export function SettingsWorkspace() {
     }
   }, []);
 
+  const selectSyncSubTab = useCallback((subTab: SettingsSyncSubTabId) => {
+    setActiveSection("sync");
+    setActiveSyncTab(subTab);
+    setMobileView("detail");
+    if (typeof window !== "undefined") {
+      const targetUrl = `/settings#${subTab}`;
+      if (
+        window.location.pathname !== "/settings" ||
+        window.location.search !== "" ||
+        window.location.hash !== `#${subTab}`
+      ) {
+        window.history.replaceState(null, "", targetUrl);
+      }
+    }
+  }, []);
+
+  const handleSignOut = async () => {
+    setSigningOut(true);
+    try {
+      await signOut();
+      router.push("/");
+    } finally {
+      setSigningOut(false);
+    }
+  };
+
   const allNavItems = SETTINGS_NAV_GROUPS.flatMap((g) => g.items);
   const activeItem =
     allNavItems.find((item) => item.id === activeSection) ?? allNavItems[0];
 
   const renderActiveSection = () => {
     switch (activeSection) {
-      case "general":
-        return <GeneralProfileSection />;
+      case "account":
+        return (
+          <div className="space-y-8">
+            <GeneralProfileSection />
+
+            <div className="border-t border-arena-border pt-6">
+              <ArenaConnectionSection
+                status={effectiveStatus}
+                statusLoaded={effectiveStatusLoaded}
+                onRefreshStatus={fetchSyncStatus}
+              />
+            </div>
+
+            {authenticated && (
+              <div className="border-t border-arena-border pt-6">
+                <div className="arena-settings-card flex-col items-start sm:flex-row sm:items-center">
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-sm font-medium text-arena-fg">Session</p>
+                    <p className="text-xs text-arena-fg-muted">
+                      Sign out of this browser. Your local archive and channels remain preserved.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={signingOut}
+                    onClick={() => void handleSignOut()}
+                    className="arena-settings-btn border border-arena-private-border bg-arena-bg text-arena-private-fg hover:bg-arena-private-bg"
+                  >
+                    <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{signingOut ? "Signing out…" : "Sign out"}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        );
       case "appearance":
         return <AppearanceSplashSection />;
-      case "arena-connection":
+      case "sync":
         return (
-          <ArenaConnectionSection
-            status={effectiveStatus}
-            statusLoaded={effectiveStatusLoaded}
-            onRefreshStatus={fetchSyncStatus}
-          />
+          <div className="space-y-6">
+            <div className="space-y-3">
+              <h2 className="arena-settings-heading">Sync &amp; Storage</h2>
+              <div
+                role="tablist"
+                aria-label="Sync and storage sections"
+                className="inline-flex flex-wrap items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-1"
+              >
+                {SETTINGS_SYNC_SUB_TABS.map((tab) => {
+                  const selected = activeSyncTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      id={`sync-subtab-${tab.id}`}
+                      aria-selected={selected}
+                      aria-controls={`sync-subpanel-${tab.id}`}
+                      onClick={() => selectSyncSubTab(tab.id)}
+                      className={cn(
+                        "min-h-[30px] cursor-pointer rounded-[var(--arena-radius-1)] px-3 py-1 text-xs font-medium transition-colors",
+                        selected
+                          ? "bg-arena-bg text-arena-fg shadow-[inset_0_0_0_1px_var(--arena-border)]"
+                          : "text-arena-fg-muted hover:text-arena-fg"
+                      )}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div
+              id={`sync-subpanel-${activeSyncTab}`}
+              role="tabpanel"
+              aria-labelledby={`sync-subtab-${activeSyncTab}`}
+              className="min-w-0"
+            >
+              {activeSyncTab === "autopilot" && (
+                <AutopilotChannelsSection
+                  status={effectiveStatus}
+                  statusLoaded={effectiveStatusLoaded}
+                  onRefreshStatus={fetchSyncStatus}
+                />
+              )}
+              {activeSyncTab === "auto-prune" && (
+                <AutoPruneQuotaSection
+                  status={effectiveStatus}
+                  quota={effectiveQuota}
+                  onRefreshStatus={fetchSyncStatus}
+                />
+              )}
+              {activeSyncTab === "discovery-cache" && (
+                <DiscoveryCacheSettingsPanel embedded />
+              )}
+            </div>
+          </div>
         );
-      case "autopilot":
-        return (
-          <AutopilotChannelsSection
-            status={effectiveStatus}
-            statusLoaded={effectiveStatusLoaded}
-            onRefreshStatus={fetchSyncStatus}
-          />
-        );
-      case "auto-prune":
-        return (
-          <AutoPruneQuotaSection
-            status={effectiveStatus}
-            quota={effectiveQuota}
-            onRefreshStatus={fetchSyncStatus}
-          />
-        );
-      case "discovery-cache":
-        return <DiscoveryCacheSettingsPanel embedded />;
-      case "system":
+      case "archive":
         return <SystemArchiveSection />;
     }
   };

@@ -3,7 +3,10 @@ import { NextResponse, type NextRequest } from "next/server";
 import { db } from "@/db";
 import { arenaCredentials, userPreferences, users } from "@/db/schema";
 import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
-import { isArenaOAuthConfigured } from "@/lib/arena-oauth";
+import {
+  getArenaOAuthRedirectUri,
+  isArenaOAuthConfigured,
+} from "@/lib/arena-oauth";
 import {
   createSession,
   DEFAULT_USER_PREFERENCES,
@@ -177,6 +180,7 @@ export async function POST(request: NextRequest) {
         serverArenaTokenConfigured: Boolean(
           process.env.ARENA_ACCESS_TOKEN?.trim()
         ),
+        oauthRedirectUri: getArenaOAuthRedirectUri(request.url),
       },
     });
 

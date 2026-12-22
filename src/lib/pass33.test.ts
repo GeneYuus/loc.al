@@ -178,6 +178,6 @@ describe("Pass 33: Pure-CSS Passive Optical FX & Frontend Frame-Pacing", () => {
     assert.match(settings, /document\.hidden/);
     assert.match(settings, /visibilitychange/);
     assert.match(settings, /includeQuota:\s*false/);
-    assert.match(settings, /activeSection\s*!==\s*"auto-prune"/);
+    assert.match(settings, /activeSyncTab\s*!==\s*"auto-prune"/);
   });
 });

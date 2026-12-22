@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { build as esbuildBuild } from "esbuild";
 
 const REPO_ROOT = process.cwd();
 
@@ -62,105 +63,101 @@ describe("Docker, GitHub Actions CI & Node 22 Boot Audit", () => {
     );
   });
 
-  it("Issue 2: bundles worker.mjs (ESM) and migrate.cjs (CJS) with zero next/* or server-only imports and loads both cleanly in Node 22 without triggering main()", () => {
-    const tmpDir = fs.mkdtempSync(path.join(REPO_ROOT, ".tmp-docker-ci-"));
-    const workerOut = path.join(tmpDir, "worker.mjs");
-    const workerMeta = path.join(tmpDir, "worker-meta.json");
-    const migrateOut = path.join(tmpDir, "migrate.cjs");
-    const migrateMeta = path.join(tmpDir, "migrate-meta.json");
+  it(
+    "Issue 2: bundles worker.mjs (ESM) and migrate.cjs (CJS) with zero next/* or server-only imports and loads both cleanly in Node 22 without triggering main()",
+    { timeout: 20_000 },
+    async () => {
+      const tmpDir = fs.mkdtempSync(path.join(REPO_ROOT, ".tmp-docker-ci-"));
+      const workerOut = path.join(tmpDir, "worker.mjs");
+      const migrateOut = path.join(tmpDir, "migrate.cjs");
 
-    try {
-      execFileSync(
-        "npx",
-        [
-          "--no-install",
-          "esbuild",
-          "src/worker/index.ts",
-          "--bundle",
-          "--platform=node",
-          "--target=node22",
-          "--format=esm",
-          "--packages=external",
-          "--tsconfig=tsconfig.json",
-          "--banner:js=import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
-          `--metafile=${workerMeta}`,
-          `--outfile=${workerOut}`,
-        ],
-        { cwd: REPO_ROOT, stdio: "pipe", encoding: "utf8" }
-      );
+      try {
+        const workerResult = await esbuildBuild({
+          absWorkingDir: REPO_ROOT,
+          entryPoints: ["src/worker/index.ts"],
+          bundle: true,
+          platform: "node",
+          target: "node22",
+          format: "esm",
+          packages: "external",
+          tsconfig: "tsconfig.json",
+          banner: {
+            js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
+          },
+          metafile: true,
+          outfile: workerOut,
+        });
 
-      execFileSync(
-        "npx",
-        [
-          "--no-install",
-          "esbuild",
-          "src/db/migrate.ts",
-          "--bundle",
-          "--platform=node",
-          "--target=node22",
-          "--format=cjs",
-          "--packages=external",
-          "--tsconfig=tsconfig.json",
-          `--metafile=${migrateMeta}`,
-          `--outfile=${migrateOut}`,
-        ],
-        { cwd: REPO_ROOT, stdio: "pipe", encoding: "utf8" }
-      );
+        const migrateResult = await esbuildBuild({
+          absWorkingDir: REPO_ROOT,
+          entryPoints: ["src/db/migrate.ts"],
+          bundle: true,
+          platform: "node",
+          target: "node22",
+          format: "cjs",
+          packages: "external",
+          tsconfig: "tsconfig.json",
+          metafile: true,
+          outfile: migrateOut,
+        });
 
-      const inspectForbiddenExternals = (metaPath: string, label: string) => {
-        const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as {
-          outputs: Record<
-            string,
-            { imports: Array<{ path: string; external?: boolean }> }
-          >;
-        };
-        const externals = new Set<string>();
-        for (const out of Object.values(meta.outputs)) {
-          for (const imp of out.imports) {
-            if (imp.external) externals.add(imp.path);
+        const inspectForbiddenExternals = (
+          meta: {
+            outputs: Record<
+              string,
+              { imports: Array<{ path: string; external?: boolean }> }
+            >;
+          },
+          label: string
+        ) => {
+          const externals = new Set<string>();
+          for (const out of Object.values(meta.outputs)) {
+            for (const imp of out.imports) {
+              if (imp.external) externals.add(imp.path);
+            }
           }
-        }
-        const forbidden = [...externals].filter(
-          (spec) => spec === "next" || spec.startsWith("next/") || spec === "server-only"
+          const forbidden = [...externals].filter(
+            (spec) => spec === "next" || spec.startsWith("next/") || spec === "server-only"
+          );
+          assert.deepEqual(
+            forbidden,
+            [],
+            `${label} must have zero next/* or server-only externals, found: ${forbidden.join(", ")}`
+          );
+        };
+
+        inspectForbiddenExternals(workerResult.metafile, "worker.mjs");
+        inspectForbiddenExternals(migrateResult.metafile, "migrate.cjs");
+
+        // Load worker.mjs in native Node 22 ESM, passing path via argv[1] to prove -e eval guard works
+        const workerCheck = execFileSync(
+          "node",
+          [
+            "--input-type=module",
+            "-e",
+            "import { pathToFileURL } from 'node:url'; const w = await import(pathToFileURL(process.argv[1]).href); if (typeof w.createArenaBridgeWorker !== 'function') throw new Error('missing export'); console.log('WORKER_OK');",
+            workerOut,
+          ],
+          { cwd: REPO_ROOT, stdio: "pipe", encoding: "utf8" }
         );
-        assert.deepEqual(
-          forbidden,
-          [],
-          `${label} must have zero next/* or server-only externals, found: ${forbidden.join(", ")}`
+        assert.equal(workerCheck.trim(), "WORKER_OK");
+
+        // Load migrate.cjs in Node 22 CJS, passing path via argv[1] to prove -e eval guard works
+        const migrateCheck = execFileSync(
+          "node",
+          [
+            "-e",
+            "const m = require(process.argv[1]); if (typeof m.runStartupMigration !== 'function') throw new Error('missing export'); console.log('MIGRATE_OK');",
+            migrateOut,
+          ],
+          { cwd: REPO_ROOT, stdio: "pipe", encoding: "utf8" }
         );
-      };
-
-      inspectForbiddenExternals(workerMeta, "worker.mjs");
-      inspectForbiddenExternals(migrateMeta, "migrate.cjs");
-
-      // Load worker.mjs in native Node 22 ESM, passing path via argv[1] to prove -e eval guard works
-      const workerCheck = execFileSync(
-        "node",
-        [
-          "--input-type=module",
-          "-e",
-          "import { pathToFileURL } from 'node:url'; const w = await import(pathToFileURL(process.argv[1]).href); if (typeof w.createArenaBridgeWorker !== 'function') throw new Error('missing export'); console.log('WORKER_OK');",
-          workerOut,
-        ],
-        { cwd: REPO_ROOT, stdio: "pipe", encoding: "utf8" }
-      );
-      assert.equal(workerCheck.trim(), "WORKER_OK");
-
-      // Load migrate.cjs in Node 22 CJS, passing path via argv[1] to prove -e eval guard works
-      const migrateCheck = execFileSync(
-        "node",
-        [
-          "-e",
-          "const m = require(process.argv[1]); if (typeof m.runStartupMigration !== 'function') throw new Error('missing export'); console.log('MIGRATE_OK');",
-          migrateOut,
-        ],
-        { cwd: REPO_ROOT, stdio: "pipe", encoding: "utf8" }
-      );
-      assert.equal(migrateCheck.trim(), "MIGRATE_OK");
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+        assert.equal(migrateCheck.trim(), "MIGRATE_OK");
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
     }
-  });
+  );
 
   it("Issue 2: hardens Dockerfile Node 22 smoke test, migrate pool cleanup, and entrypoint early signal traps", () => {
     const dockerfile = readRepoFile("docker/Dockerfile");

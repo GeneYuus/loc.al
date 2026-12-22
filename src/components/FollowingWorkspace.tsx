@@ -87,9 +87,12 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
     loading: authLoading,
   } = useAuth();
 
-  const rawRelation = searchParams.get("relation");
+  const rawTab = searchParams.get("tab")?.trim().toLowerCase();
+  const rawRelation = searchParams.get("relation")?.trim().toLowerCase();
   const relation: ArenaSocialRelation =
-    rawRelation === "followers" ? "followers" : "following";
+    rawTab === "followers" || rawRelation === "followers"
+      ? "followers"
+      : "following";
 
   const rawType = searchParams.get("type");
   const filter: FollowingFilter =
@@ -107,7 +110,7 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
           ? "all"
           : overrides.type ?? (overrides.relation ? "all" : filter);
       return buildUrlWithParams(`/${encodeURIComponent(username)}/following`, {
-        relation: nextRelation !== "following" ? nextRelation : undefined,
+        tab: nextRelation === "followers" ? "followers" : undefined,
         type: nextType !== "all" ? nextType : undefined,
       });
     },
@@ -485,7 +488,7 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
               ariaLabel="Switch between following and followers"
               value={relation}
               onChange={(nextRelation) =>
-                router.push(buildFollowingHref({ relation: nextRelation }), {
+                router.replace(buildFollowingHref({ relation: nextRelation }), {
                   scroll: false,
                 })
               }
@@ -510,7 +513,7 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
                 ariaLabel="Filter following by type"
                 value={filter}
                 onChange={(nextType) =>
-                  router.push(buildFollowingHref({ type: nextType }), {
+                  router.replace(buildFollowingHref({ type: nextType }), {
                     scroll: false,
                   })
                 }

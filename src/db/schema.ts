@@ -134,6 +134,7 @@ export const users = pgTable(
     username: text("username").notNull().unique(),
     fullName: text("full_name"),
     avatarPath: text("avatar_path"),
+    bio: text("bio"),
     isLocalOwner: boolean("is_local_owner").notNull().default(false),
     arenaUserId: bigint("arena_user_id", { mode: "number" }).unique(),
     passwordHash: text("password_hash"),

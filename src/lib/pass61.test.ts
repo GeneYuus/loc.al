@@ -36,11 +36,11 @@ describe("Pass 61 — Unified Are.na Margins, Airy Settings, Smooth Crossfades, 
     const compactBlock = extractCssBlock(css, '[data-density="compact"] {');
     const spaciousBlock = extractCssBlock(css, '[data-density="spacious"] {');
 
-    assert.match(rootBlock, /--arena-page-px:\s*clamp\(20px,\s*2\.2vw,\s*32px\);/);
+    assert.match(rootBlock, /--arena-page-px:\s*clamp\(20px,\s*3vw,\s*48px\);/);
     assert.match(rootBlock, /--arena-grid-gap-x:\s*28px;/);
     assert.match(rootBlock, /--arena-grid-gap-y:\s*48px;/);
-    assert.doesNotMatch(compactBlock, /--arena-page-px:/);
-    assert.doesNotMatch(spaciousBlock, /--arena-page-px:/);
+    assert.match(compactBlock, /--arena-page-px:\s*clamp\(16px,\s*2\.2vw,\s*32px\);/);
+    assert.match(spaciousBlock, /--arena-page-px:\s*clamp\(24px,\s*4\.2vw,\s*68px\);/);
 
     assert.match(css, /grid-template-columns:\s*220px\s+minmax\(0,\s*1fr\);/);
     assert.match(css, /\.arena-settings-column\s*\{[\s\S]*?max-width:\s*860px;/);

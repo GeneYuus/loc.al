@@ -7,24 +7,12 @@ import {
   isArenaOAuthConfigured,
 } from "@/lib/arena-oauth";
 import { buildSessionCookieOptions, getOptionalSession } from "@/lib/auth";
+import { isDemoModeEnabled } from "@/lib/demo-mode";
 
 export const runtime = "nodejs";
 
 export async function GET(request: NextRequest) {
   try {
-    await ensureDbAndOwner();
-
-    const session = await getOptionalSession(request);
-    if (!session) {
-      return NextResponse.json(
-        {
-          error: "Sign in to connect an Are.na account.",
-          requiresAuth: true,
-        },
-        { status: 401 }
-      );
-    }
-
     if (!isArenaOAuthConfigured()) {
       return NextResponse.json(
         {
@@ -35,13 +23,20 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    let userId: string | null = null;
+    if (!isDemoModeEnabled()) {
+      await ensureDbAndOwner();
+      const session = await getOptionalSession(request);
+      userId = session?.user.id ?? null;
+    }
+
     const modeParam = request.nextUrl.searchParams.get("mode");
     const mode: "popup" | "redirect" =
       modeParam === "redirect" ? "redirect" : "popup";
     const redirectUri = getArenaOAuthRedirectUri(request.url);
 
     const { authorizeUrl, nonce } = createArenaOAuthStart({
-      userId: session.user.id,
+      userId,
       mode,
       redirectUri,
     });

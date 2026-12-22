@@ -3,7 +3,10 @@ import { NextResponse, type NextRequest } from "next/server";
 import { db } from "@/db";
 import { users } from "@/db/schema";
 import { ensureDbAndOwner, sanitizeServerError } from "@/lib/api-helpers";
-import { isArenaOAuthConfigured } from "@/lib/arena-oauth";
+import {
+  getArenaOAuthRedirectUri,
+  isArenaOAuthConfigured,
+} from "@/lib/arena-oauth";
 import {
   DEFAULT_USER_PREFERENCES,
   getOptionalSession,
@@ -21,14 +24,25 @@ export async function GET(request: NextRequest) {
   const serverArenaTokenConfigured = Boolean(
     process.env.ARENA_ACCESS_TOKEN?.trim()
   );
+  const oauthRedirectUri = getArenaOAuthRedirectUri(request.url);
 
   if (isDemoModeEnabled()) {
     const payload = await getDemoAuthMe();
-    return NextResponse.json(payload, {
-      headers: {
-        "Cache-Control": "no-store",
+    return NextResponse.json(
+      {
+        ...payload,
+        capabilities: {
+          ...payload.capabilities,
+          arenaOAuthConfigured,
+          oauthRedirectUri,
+        },
       },
-    });
+      {
+        headers: {
+          "Cache-Control": "no-store",
+        },
+      }
+    );
   }
 
   try {
@@ -57,6 +71,7 @@ export async function GET(request: NextRequest) {
         hasRegisteredUsers,
         arenaOAuthConfigured,
         serverArenaTokenConfigured,
+        oauthRedirectUri,
       },
     };
 
@@ -78,6 +93,7 @@ export async function GET(request: NextRequest) {
           hasRegisteredUsers: false,
           arenaOAuthConfigured,
           serverArenaTokenConfigured,
+          oauthRedirectUri,
         },
         dbUnavailable: sanitized.isDbUnavailable,
         error: sanitized.message,

@@ -41,6 +41,8 @@ import {
 } from "@/lib/arena-bridge-core";
 import { resolveArenaTokenForUser } from "@/lib/arena-credentials";
 import { syncLocalUserWithArenaIdentity } from "@/lib/arena-identity";
+import { extractArenaAvatarUrl, extractArenaBio } from "@/lib/arena-oauth";
+import { syncArenaSocialGraph } from "@/lib/arena-social-sync";
 import {
   parseArenaTimestamp,
   resolveCanonicalBlockTimestamps,
@@ -92,7 +94,9 @@ const MAX_IMAGE_MIRROR_BYTES = 50 * 1024 * 1024;
 const MAX_ATTACHMENT_MIRROR_BYTES = 50 * 1024 * 1024;
 const PULL_PAGE_PACING_MS = 180;
 const LEGACY_REPAIR_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const SOCIAL_GRAPH_SYNC_INTERVAL_MS = 10 * 60 * 1000;
 const lastRepairRunByUser = new Map<string, number>();
+const lastSocialSyncByUser = new Map<string, number>();
 
 export const READ_ONLY_PUSH_SKIP_NOTICE =
   "Your Are.na token has read-only scope. Pull archiving works normally, while push sync is skipped until you connect a write-scoped token in /setup.";
@@ -1578,23 +1582,45 @@ export async function runUserPullSync(params: {
 
     let arenaUsername = cred?.arenaUsername?.trim() || resolved.arenaUsername;
     let arenaFullName: string | null = null;
+    let arenaAvatarUrl: string | null = null;
+    let arenaBio: string | null = null;
     let myArenaUserId: number | null =
       cred?.arenaUserId ?? resolved.arenaUserId ?? null;
-    if (!arenaUsername || myArenaUserId === null) {
+
+    if (!params.clientOverride) {
+      try {
+        const me = await client.me.get();
+        arenaUsername = me.slug || arenaUsername;
+        arenaFullName = typeof me.name === "string" ? me.name : null;
+        arenaAvatarUrl = extractArenaAvatarUrl(
+          (me as unknown as { avatar?: unknown }).avatar
+        );
+        arenaBio = extractArenaBio((me as unknown as { bio?: unknown }).bio);
+        myArenaUserId = me.id ?? myArenaUserId;
+        if (cred) {
+          await db
+            .update(arenaCredentials)
+            .set({
+              arenaUsername: me.slug,
+              arenaUserId: me.id,
+              lastVerifiedAt: new Date(),
+            })
+            .where(eq(arenaCredentials.userId, params.userId));
+        }
+      } catch (meErr) {
+        if (!arenaUsername || myArenaUserId === null) {
+          throw meErr;
+        }
+      }
+    } else if (!arenaUsername || myArenaUserId === null) {
       const me = await client.me.get();
       arenaUsername = arenaUsername || me.slug;
       arenaFullName = typeof me.name === "string" ? me.name : null;
+      arenaAvatarUrl = extractArenaAvatarUrl(
+        (me as unknown as { avatar?: unknown }).avatar
+      );
+      arenaBio = extractArenaBio((me as unknown as { bio?: unknown }).bio);
       myArenaUserId = myArenaUserId ?? me.id;
-      if (cred) {
-        await db
-          .update(arenaCredentials)
-          .set({
-            arenaUsername: me.slug,
-            arenaUserId: me.id,
-            lastVerifiedAt: new Date(),
-          })
-          .where(eq(arenaCredentials.userId, params.userId));
-      }
     }
 
     if (arenaUsername && !params.clientOverride) {
@@ -1603,7 +1629,32 @@ export async function runUserPullSync(params: {
         arenaUserId: myArenaUserId,
         arenaUsername,
         arenaFullName,
+        arenaAvatarUrl,
+        arenaBio,
       });
+
+      const lastSocialMs = lastSocialSyncByUser.get(params.userId) ?? 0;
+      const nowMs = Date.now();
+      if (params.forceFull || nowMs - lastSocialMs >= SOCIAL_GRAPH_SYNC_INTERVAL_MS) {
+        lastSocialSyncByUser.set(params.userId, nowMs);
+        try {
+          await syncArenaSocialGraph({
+            userId: params.userId,
+            client,
+            targetRef: arenaUsername,
+            targetArenaUsername: arenaUsername,
+            maxPagesPerRelation: 6,
+          });
+        } catch {
+          // Non-fatal: social graph refresh must never block channel/block archiving
+        }
+      }
+    }
+
+    if (!arenaUsername) {
+      throw new Error(
+        "Could not resolve your Are.na username. Reconnect your Are.na token in /setup."
+      );
     }
 
     await params.onProgress?.({

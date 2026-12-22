@@ -21,6 +21,8 @@ interface StoredDemoArenaCredential {
   arenaUserId: number;
   arenaUsername: string;
   arenaFullName: string | null;
+  arenaAvatarUrl?: string | null;
+  arenaBio?: string | null;
   arenaTier: ArenaUserTier;
   connectedAt: string;
   lastVerifiedAt: string;
@@ -112,6 +114,85 @@ export function getDemoArenaConnectionSummary(): ArenaConnectionSummary | null {
   };
 }
 
+export interface DemoArenaAccessTokenRecord {
+  token: string;
+  scope: ArenaTokenScope;
+  arenaUserId: number;
+  arenaUsername: string;
+  arenaTier: ArenaUserTier;
+  connectedAt: string;
+  lastVerifiedAt: string;
+}
+
+/**
+ * Returns the decrypted Demo Mode Are.na Personal Access Token and metadata
+ * if a user token is currently connected, or `null` when disconnected.
+ */
+export function getDemoArenaAccessToken(): DemoArenaAccessTokenRecord | null {
+  const cred = readStoredCredential();
+  if (!cred?.accessTokenEnc) return null;
+  try {
+    const token = decryptSecret(cred.accessTokenEnc).trim();
+    if (!token) return null;
+    return {
+      token,
+      scope: cred.scope,
+      arenaUserId: cred.arenaUserId,
+      arenaUsername: cred.arenaUsername,
+      arenaTier: cred.arenaTier,
+      connectedAt: cred.connectedAt,
+      lastVerifiedAt: cred.lastVerifiedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function updateDemoArenaCredentialMetadata(patch: {
+  arenaUserId?: number;
+  arenaUsername?: string;
+  arenaFullName?: string | null;
+  arenaAvatarUrl?: string | null;
+  arenaBio?: string | null;
+  arenaTier?: ArenaUserTier;
+  scope?: ArenaTokenScope;
+  lastVerifiedAt?: string;
+}): Promise<ArenaConnectionSummary | null> {
+  const current = readStoredCredential();
+  if (!current) return null;
+
+  const updated: StoredDemoArenaCredential = {
+    ...current,
+    ...(patch.arenaUserId !== undefined ? { arenaUserId: patch.arenaUserId } : {}),
+    ...(patch.arenaUsername !== undefined
+      ? { arenaUsername: patch.arenaUsername }
+      : {}),
+    ...(patch.arenaFullName !== undefined
+      ? { arenaFullName: patch.arenaFullName }
+      : {}),
+    ...(patch.arenaAvatarUrl !== undefined
+      ? { arenaAvatarUrl: patch.arenaAvatarUrl }
+      : {}),
+    ...(patch.arenaBio !== undefined ? { arenaBio: patch.arenaBio } : {}),
+    ...(patch.arenaTier !== undefined ? { arenaTier: patch.arenaTier } : {}),
+    ...(patch.scope !== undefined ? { scope: patch.scope } : {}),
+    lastVerifiedAt: patch.lastVerifiedAt ?? new Date().toISOString(),
+  };
+
+  await persistEncryptedCredential(updated);
+
+  return {
+    connected: true,
+    authMethod: updated.authMethod,
+    scope: updated.scope,
+    arenaUserId: updated.arenaUserId,
+    arenaUsername: updated.arenaUsername,
+    arenaTier: updated.arenaTier,
+    connectedAt: updated.connectedAt,
+    lastVerifiedAt: updated.lastVerifiedAt,
+  };
+}
+
 export function getDemoArenaResolvedToken(
   userId?: string | null
 ): DemoResolvedArenaToken {
@@ -166,11 +247,23 @@ export function getDemoArenaResolvedToken(
 export async function saveDemoArenaPat(
   rawToken: string,
   options?: {
-    verifier?: typeof verifyArenaTokenLive;
+    verifier?: (
+      accessToken: string
+    ) => Promise<
+      Omit<
+        Awaited<ReturnType<typeof verifyArenaTokenLive>>,
+        "arenaAvatarUrl" | "arenaBio"
+      > & {
+        arenaAvatarUrl?: string | null;
+        arenaBio?: string | null;
+      }
+    >;
   }
 ): Promise<{
   arenaConnection: ArenaConnectionSummary;
   arenaFullName: string | null;
+  arenaAvatarUrl: string | null;
+  arenaBio: string | null;
   warning: string | null;
 }> {
   const trimmed = rawToken.trim();
@@ -189,6 +282,8 @@ export async function saveDemoArenaPat(
     arenaUserId: verified.arenaUserId,
     arenaUsername: verified.arenaUsername,
     arenaFullName: verified.arenaFullName,
+    arenaAvatarUrl: verified.arenaAvatarUrl ?? null,
+    arenaBio: verified.arenaBio ?? null,
     arenaTier: verified.arenaTier,
     connectedAt: nowIso,
     lastVerifiedAt: nowIso,
@@ -208,6 +303,8 @@ export async function saveDemoArenaPat(
       lastVerifiedAt: stored.lastVerifiedAt,
     },
     arenaFullName: stored.arenaFullName,
+    arenaAvatarUrl: stored.arenaAvatarUrl ?? null,
+    arenaBio: stored.arenaBio ?? null,
     warning:
       stored.scope === "read"
         ? "Read-only token verified. Pull sync and live Are.na browsing are enabled; pushing edits back to Are.na requires a write-scoped token."

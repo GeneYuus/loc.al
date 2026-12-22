@@ -1,20 +1,19 @@
 export type SettingsSectionId =
-  | "general"
+  | "account"
   | "appearance"
-  | "arena-connection"
+  | "sync"
+  | "archive";
+
+export type SettingsSyncSubTabId =
   | "autopilot"
   | "auto-prune"
-  | "discovery-cache"
-  | "system";
+  | "discovery-cache";
 
 export type SettingsNavIconName =
   | "User"
   | "Palette"
-  | "Link2"
   | "RefreshCw"
-  | "HardDrive"
-  | "Compass"
-  | "SlidersHorizontal";
+  | "HardDrive";
 
 export interface SettingsNavItem {
   id: SettingsSectionId;
@@ -30,73 +29,51 @@ export interface SettingsNavGroup {
 
 export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
   {
-    id: "account",
+    id: "main",
     items: [
       {
-        id: "general",
-        label: "General & Profile",
-        shortLabel: "General",
+        id: "account",
+        label: "Account & Are.na",
+        shortLabel: "Account",
         icon: "User",
       },
       {
         id: "appearance",
-        label: "Appearance & Splash",
+        label: "Appearance",
         shortLabel: "Appearance",
         icon: "Palette",
       },
-    ],
-  },
-  {
-    id: "arena-sync",
-    items: [
       {
-        id: "arena-connection",
-        label: "Are.na Account",
-        shortLabel: "Are.na",
-        icon: "Link2",
-      },
-      {
-        id: "autopilot",
-        label: "Autopilot & Channels",
-        shortLabel: "Autopilot",
+        id: "sync",
+        label: "Sync & Storage",
+        shortLabel: "Sync",
         icon: "RefreshCw",
       },
       {
-        id: "auto-prune",
-        label: "Quota & Auto-Prune",
-        shortLabel: "Auto-Prune",
+        id: "archive",
+        label: "Archive",
+        shortLabel: "Archive",
         icon: "HardDrive",
-      },
-    ],
-  },
-  {
-    id: "discovery",
-    items: [
-      {
-        id: "discovery-cache",
-        label: "Discovery Cache & RSS",
-        shortLabel: "Discovery",
-        icon: "Compass",
-      },
-    ],
-  },
-  {
-    id: "system",
-    items: [
-      {
-        id: "system",
-        label: "Archive & Session",
-        shortLabel: "System",
-        icon: "SlidersHorizontal",
       },
     ],
   },
 ] as const;
 
+export const SETTINGS_SYNC_SUB_TABS: readonly {
+  id: SettingsSyncSubTabId;
+  label: string;
+}[] = [
+  { id: "autopilot", label: "Autopilot" },
+  { id: "auto-prune", label: "Auto-Prune" },
+  { id: "discovery-cache", label: "Discovery Cache" },
+] as const;
+
 export const SETTINGS_SECTION_IDS: readonly SettingsSectionId[] =
   SETTINGS_NAV_GROUPS.flatMap((g) => g.items.map((item) => item.id));
 
-export function isSettingsSectionId(value: string | null | undefined): value is SettingsSectionId {
+export function isSettingsSectionId(
+  value: string | null | undefined
+): value is SettingsSectionId {
   if (!value) return false;
   return (SETTINGS_SECTION_IDS as readonly string[]).includes(value);
 }
@@ -137,7 +114,10 @@ export function formatUpcomingTime(
   return `in ${Math.round(diffHr / 24)}d`;
 }
 
-export function formatDuration(startedAt: string, finishedAt: string | null): string {
+export function formatDuration(
+  startedAt: string,
+  finishedAt: string | null
+): string {
   if (!finishedAt) return "Running";
   const deltaMs = Math.max(
     0,

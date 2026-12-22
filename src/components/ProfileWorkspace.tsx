@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, Check, Download, ExternalLink, Pencil, RefreshCw } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Check, Download, ExternalLink, Pencil, RefreshCw } from "lucide-react";
 import { useChromeChannelCreated } from "@/components/AppChrome";
 import { ArenaFilterRail } from "@/components/ArenaFilterRail";
 import { useAuth } from "@/components/AuthProvider";
@@ -37,11 +37,13 @@ import {
 import { computeIsViewingOwnProfile } from "@/lib/profile-access";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
+  ArenaConnectionSummary,
   BlockOrigin,
   BlockSummary,
   ChannelSummary,
   ProfileResponse,
   ProfileSortMode,
+  UserSummary,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { subscribeVaultMutation } from "@/lib/vault-events";
@@ -55,6 +57,52 @@ function formatJoinedDate(iso: string | null | undefined): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
   return d.toLocaleDateString(undefined, { month: "short", year: "numeric" });
+}
+
+function resolveProfileAvatarSrc(
+  avatarPath: string | null | undefined,
+  avatarUrl: string | null | undefined
+): string | null {
+  if (avatarPath) {
+    return avatarPath.startsWith("http") ? avatarPath : toMediaUrl(avatarPath);
+  }
+  if (avatarUrl && avatarUrl.startsWith("http")) {
+    return avatarUrl;
+  }
+  return null;
+}
+
+function ProfileHeaderAvatar({
+  src,
+  label,
+}: {
+  src: string;
+  label: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  const initials = (label.trim().slice(0, 2) || "L").toUpperCase();
+
+  if (failed) {
+    return (
+      <span
+        aria-hidden="true"
+        className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-arena-border bg-arena-surface text-xs font-medium text-arena-fg-secondary"
+      >
+        {initials}
+      </span>
+    );
+  }
+
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={src}
+      alt={label}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className="h-11 w-11 shrink-0 rounded-full border border-arena-border bg-arena-surface object-cover"
+    />
+  );
 }
 
 const VISIBILITY_TEXT: Record<ChannelVisibility, string> = {
@@ -204,8 +252,14 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const { openBlockModal } = useLightboxNav();
-  const { user: authUser, authenticated, promptSignIn, refreshAuth } =
-    useAuth();
+  const {
+    user: authUser,
+    authenticated,
+    arenaConnection,
+    applyAuthSnapshot,
+    promptSignIn,
+    refreshAuth,
+  } = useAuth();
 
   const rawTab = searchParams.get("tab");
   const activeTab: ProfileTab =
@@ -339,9 +393,49 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
     [authenticated, promptSignIn]
   );
 
+  const [syncingArenaProfile, setSyncingArenaProfile] = useState(false);
+  const [arenaRefreshError, setArenaRefreshError] = useState<string | null>(
+    null
+  );
+
   const handleOpenEditProfile = () => {
     setEditProfileOpen(true);
   };
+
+  const handleSyncArenaProfile = useCallback(async () => {
+    if (syncingArenaProfile) return;
+    setSyncingArenaProfile(true);
+    setArenaRefreshError(null);
+    try {
+      const res = await fetch("/api/auth/arena/refresh-profile", {
+        method: "POST",
+      });
+      const payload = await safeReadJson<{
+        user?: UserSummary;
+        arenaConnection?: ArenaConnectionSummary | null;
+        error?: string;
+      }>(res);
+      if (!res.ok || !payload?.user) {
+        setArenaRefreshError(
+          payload?.error ?? "Unable to sync profile from Are.na."
+        );
+        return;
+      }
+      applyAuthSnapshot({
+        user: payload.user,
+        ...(payload.arenaConnection !== undefined
+          ? { arenaConnection: payload.arenaConnection }
+          : {}),
+      });
+      invalidateRouteCache("/api/users");
+      invalidateRouteCache("/api/profile");
+      reload();
+    } catch {
+      setArenaRefreshError("Network error while syncing profile from Are.na.");
+    } finally {
+      setSyncingArenaProfile(false);
+    }
+  }, [applyAuthSnapshot, reload, syncingArenaProfile]);
 
   const handleProfileSaved = (fullName: string) => {
     setData((prev) =>
@@ -831,6 +925,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
       collectedBlocks.length < collectedCount);
 
   const isRemoteArenaProfile = data?.source === "arena_remote";
+  const isArenaConnected = Boolean(arenaConnection?.connected);
   const isViewingOwnProfile = computeIsViewingOwnProfile(
     authenticated,
     authUser,
@@ -939,16 +1034,68 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
             {/* Profile Header */}
             <section className="pb-6">
               <div className="flex flex-col justify-between gap-4 md:flex-row md:items-start">
-                <div className="min-w-0 space-y-1.5">
-                  <p className="arena-mono-axis truncate text-xs text-arena-fg-muted">
-                    @{data.user.username}
-                  </p>
-                  <h1 className="arena-wrap-anywhere text-balance text-2xl font-medium tracking-tight text-arena-fg md:text-4xl">
-                    {data.user.fullName || data.user.username}
-                  </h1>
+                <div className="flex min-w-0 items-center gap-3.5">
+                  {(() => {
+                    const avatarSrc = resolveProfileAvatarSrc(
+                      data.user.avatarPath,
+                      data.user.avatarUrl
+                    );
+                    if (!avatarSrc) return null;
+                    return (
+                      <ProfileHeaderAvatar
+                        key={avatarSrc}
+                        src={avatarSrc}
+                        label={data.user.fullName || data.user.username}
+                      />
+                    );
+                  })()}
+                  <div className="min-w-0 space-y-1.5">
+                    <p className="arena-mono-axis truncate text-xs text-arena-fg-muted">
+                      @{data.user.username}
+                    </p>
+                    <h1 className="arena-wrap-anywhere text-balance text-2xl font-medium tracking-tight text-arena-fg md:text-4xl">
+                      {data.user.fullName || data.user.username}
+                    </h1>
+                  </div>
                 </div>
 
-                {isViewingOwnProfile && (
+                {isViewingOwnProfile && isArenaConnected ? (
+                  <div className="flex flex-col items-start gap-1 self-start md:items-end md:self-auto">
+                    <div className="flex shrink-0 items-center gap-2">
+                      <a
+                        href="https://www.are.na/settings"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-[var(--arena-radius-1)] px-2 py-1.5 text-xs font-medium text-arena-fg-muted transition-colors hover:text-arena-fg hover:underline"
+                      >
+                        <span>Edit on Are.na</span>
+                        <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      </a>
+                      <button
+                        type="button"
+                        disabled={syncingArenaProfile}
+                        onClick={() => void handleSyncArenaProfile()}
+                        title="Sync profile from Are.na"
+                        aria-label="Sync profile from Are.na"
+                        className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] text-arena-fg-muted transition-colors hover:bg-arena-surface hover:text-arena-fg disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={cn(
+                            "h-3.5 w-3.5",
+                            syncingArenaProfile &&
+                              "animate-spin motion-reduce:animate-none"
+                          )}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </div>
+                    {arenaRefreshError && (
+                      <p role="alert" className="text-[11px] text-arena-private-fg">
+                        {arenaRefreshError}
+                      </p>
+                    )}
+                  </div>
+                ) : isViewingOwnProfile && !isArenaConnected ? (
                   <button
                     type="button"
                     onClick={handleOpenEditProfile}
@@ -959,7 +1106,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                     <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Edit Profile</span>
                   </button>
-                )}
+                ) : null}
               </div>
 
               {/* Are.na Side-by-Side Underlined Columns: Info, View, Order, Visibility, Origin */}
@@ -985,17 +1132,27 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                       <div className="flex items-baseline justify-between gap-3 leading-6">
                         <dt className="text-arena-fg-muted">Following</dt>
                         <dd className="arena-mono-axis text-arena-fg">
-                          {typeof data.user.followingCount === "number"
-                            ? data.user.followingCount
-                            : "—"}
+                          <Link
+                            href={`/${encodeURIComponent(data.user.username)}/following`}
+                            className="transition-colors hover:underline"
+                          >
+                            {typeof data.user.followingCount === "number"
+                              ? data.user.followingCount
+                              : "—"}
+                          </Link>
                         </dd>
                       </div>
                       <div className="flex items-baseline justify-between gap-3 leading-6">
                         <dt className="text-arena-fg-muted">Followers</dt>
                         <dd className="arena-mono-axis text-arena-fg">
-                          {typeof data.user.followerCount === "number"
-                            ? data.user.followerCount
-                            : "—"}
+                          <Link
+                            href={`/${encodeURIComponent(data.user.username)}/following?tab=followers`}
+                            className="transition-colors hover:underline"
+                          >
+                            {typeof data.user.followerCount === "number"
+                              ? data.user.followerCount
+                              : "—"}
+                          </Link>
                         </dd>
                       </div>
                     </dl>
@@ -1003,7 +1160,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                 </div>
 
                 {/* View Column */}
-                <ArenaFilterRail<ProfileTab | "following">
+                <ArenaFilterRail<ProfileTab | "following" | "followers">
                   label="View"
                   ariaLabel="Profile sections"
                   options={[
@@ -1034,14 +1191,21 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                           {
                             id: "following" as const,
                             label: "Following",
+                            count: data.user.followingCount,
                             href: `/${encodeURIComponent(data.user.username)}/following`,
+                          },
+                          {
+                            id: "followers" as const,
+                            label: "Followers",
+                            count: data.user.followerCount,
+                            href: `/${encodeURIComponent(data.user.username)}/following?tab=followers`,
                           },
                         ]
                       : []),
                   ]}
                   value={activeTab}
                   onChange={(nextTab) => {
-                    if (nextTab === "following") return;
+                    if (nextTab === "following" || nextTab === "followers") return;
                     updateUrlParams({
                       tab: nextTab === "channels" ? null : nextTab,
                     });
@@ -1391,7 +1555,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
         )}
       </main>
 
-      {isViewingOwnProfile && data && editProfileOpen && (
+      {isViewingOwnProfile && !isArenaConnected && data && editProfileOpen && (
         <ProfileEditModal
           username={data.user.username}
           initialDisplayName={data.user.fullName || data.user.username || ""}
