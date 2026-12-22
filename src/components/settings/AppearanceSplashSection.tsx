@@ -79,15 +79,14 @@ function ThemeSwatchPreview({
               <div className="flex items-center justify-between gap-1">
                 <span
                   style={{ backgroundColor: p.green3 }}
-                  className="inline-block h-1.5 w-1.5 rounded-full"
+                  className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
                 />
                 {isCurrent && (
                   <span
-                    style={{ color: p.blue2 }}
-                    className="arena-mono-axis text-[9px] font-medium"
-                  >
-                    NOW
-                  </span>
+                    style={{ backgroundColor: p.blue2 }}
+                    aria-label="Current solar phase"
+                    className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
+                  />
                 )}
               </div>
               <span className="truncate text-[10px] font-medium leading-none">
@@ -329,10 +328,10 @@ export function AppearanceSplashSection() {
       </div>
 
       {/* Default Channel View & Grid Density */}
-      <div className="grid gap-5 sm:grid-cols-2">
+      <div className="space-y-5">
         <div className="space-y-2">
           <span className="arena-settings-label">Default Channel View</span>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-2.5 sm:max-w-md">
             {(
               [
                 { id: "grid", label: "Grid", icon: LayoutGrid },
@@ -353,13 +352,13 @@ export function AppearanceSplashSection() {
                     })
                   }
                   className={cn(
-                    "inline-flex h-[40px] cursor-pointer items-center justify-center gap-2 rounded-[var(--arena-radius-1)] border px-3 text-xs font-medium transition-colors disabled:opacity-50",
+                    "inline-flex h-[40px] cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-[var(--arena-radius-1)] border px-3 text-xs font-medium transition-colors disabled:opacity-50",
                     active
                       ? "border-arena-fg bg-arena-fg text-arena-bg"
                       : "border-arena-border bg-arena-bg text-arena-fg-secondary hover:border-arena-border-strong hover:text-arena-fg"
                   )}
                 >
-                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>{opt.label}</span>
                 </button>
               );
@@ -369,7 +368,7 @@ export function AppearanceSplashSection() {
 
         <div className="space-y-2">
           <span className="arena-settings-label">Visual Spacing &amp; Density</span>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-3 gap-2.5 sm:max-w-lg">
             {(
               [
                 { id: "compact", label: "Compact" },
@@ -390,7 +389,7 @@ export function AppearanceSplashSection() {
                     })
                   }
                   className={cn(
-                    "inline-flex h-[40px] cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border px-2.5 text-xs font-medium transition-colors disabled:opacity-50",
+                    "inline-flex h-[40px] cursor-pointer items-center justify-center whitespace-nowrap rounded-[var(--arena-radius-1)] border px-3 text-xs font-medium transition-colors disabled:opacity-50",
                     active
                       ? "border-arena-fg bg-arena-fg text-arena-bg"
                       : "border-arena-border bg-arena-bg text-arena-fg-secondary hover:border-arena-border-strong hover:text-arena-fg"

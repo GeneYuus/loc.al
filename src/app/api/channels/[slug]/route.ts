@@ -11,6 +11,10 @@ import {
   slugifyTitle,
 } from "@/lib/api-helpers";
 import {
+  inspectArenaTarget,
+  remotePreviewToBlockSummary,
+} from "@/lib/arena-bridge";
+import {
   canMutateOwnedResource,
   canViewChannel,
   computeBlockOwnershipAndCapabilities,
@@ -107,6 +111,109 @@ async function findChannelBySlugOrId(slugOrId: string) {
   return row ?? null;
 }
 
+const REMOTE_CHANNEL_TIMEOUT_MS = 12_000;
+
+async function resolveRemoteArenaChannelFallback(params: {
+  slug: string;
+  ownerHint: string | null;
+  page: number;
+  per: number | null;
+  actorUserId: string | null;
+}): Promise<NextResponse | null> {
+  const cleanedSlug = params.slug.trim();
+  if (!cleanedSlug || isValidUuid(cleanedSlug)) {
+    return null;
+  }
+
+  const effectivePer = params.per ?? 48;
+  const cleanedOwner = params.ownerHint?.trim() || null;
+  const target = cleanedOwner ? `${cleanedOwner}/${cleanedSlug}` : cleanedSlug;
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const inspected = await Promise.race([
+      inspectArenaTarget(target, {
+        page: params.page,
+        per: effectivePer,
+        actorUserId: params.actorUserId,
+      }),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), REMOTE_CHANNEL_TIMEOUT_MS);
+      }),
+    ]);
+
+    if (!inspected || inspected.kind !== "channel" || !inspected.channel) {
+      return null;
+    }
+
+    const remoteCh = inspected.channel;
+    const nowIso = new Date().toISOString();
+    const channelId = `arena-ch-${remoteCh.arenaChannelId}`;
+
+    const connectionsList: ConnectionWithBlock[] = inspected.blocks.map(
+      (preview, idx) => {
+        const block = remotePreviewToBlockSummary(preview);
+        const connectedIso = preview.connectedAt || preview.updatedAt || nowIso;
+        return {
+          connectionId: `arena-conn-${remoteCh.arenaChannelId}-${preview.arenaBlockId}`,
+          channelId,
+          blockId: block.id,
+          position: preview.position ?? (params.page - 1) * effectivePer + idx + 1,
+          isPinned: preview.pinned,
+          syncState: "synced",
+          localVerifiedSha256: null,
+          onlinePrunedAt: null,
+          protectFromPrune: false,
+          localAddedAt: connectedIso,
+          connectedAt: connectedIso,
+          block,
+        };
+      }
+    );
+
+    const totalConnections = Math.max(
+      remoteCh.blockCount,
+      inspected.meta?.totalCount ?? 0,
+      connectionsList.length
+    );
+
+    const detail: ChannelDetail = {
+      id: channelId,
+      source: "arena_remote",
+      arenaUrl: remoteCh.arenaUrl,
+      hasMoreRemotePages: Boolean(inspected.meta?.hasMorePages),
+      ownerId: `arena-user-${remoteCh.ownerArenaUserId ?? remoteCh.ownerSlug}`,
+      ownerUsername: remoteCh.ownerSlug || cleanedOwner || "arena",
+      ownerFullName: remoteCh.ownerName || remoteCh.ownerSlug || "Are.na",
+      isOwnChannel: false,
+      slug: remoteCh.slug,
+      title: remoteCh.title,
+      descriptionMd: remoteCh.descriptionMd,
+      visibility: remoteCh.visibility,
+      arenaChannelId: remoteCh.arenaChannelId,
+      arenaSlug: remoteCh.slug,
+      bridgeSyncMode: "none",
+      protectFromPrune: false,
+      lastSyncedAt: null,
+      createdAt: remoteCh.createdAt || remoteCh.updatedAt || nowIso,
+      updatedAt: remoteCh.updatedAt || nowIso,
+      blockCount: totalConnections,
+      connections: connectionsList,
+    };
+
+    return NextResponse.json({
+      channel: detail,
+      totalConnections,
+      page: params.page,
+      per: effectivePer,
+    });
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function GET(
   request: NextRequest,
   context: { params: Promise<{ slug: string }> }
@@ -126,10 +233,22 @@ export async function GET(
       ? Math.min(200, Math.max(1, Number.parseInt(rawPer ?? "48", 10) || 48))
       : null;
 
+    const ownerHint = searchParams.get("owner");
+
     if (isDemoModeEnabled()) {
       await repairDemoBlocks().catch(() => undefined);
       const detail = await getDemoChannelDetail(slug, sort, dir);
       if (!detail) {
+        const remoteFallback = await resolveRemoteArenaChannelFallback({
+          slug,
+          ownerHint,
+          page,
+          per,
+          actorUserId: null,
+        });
+        if (remoteFallback) {
+          return remoteFallback;
+        }
         return NextResponse.json(
           { error: "Channel not found." },
           { status: 404 }
@@ -159,7 +278,24 @@ export async function GET(
     ]);
     const viewerId = session?.user.id ?? null;
 
-    if (!found || !canViewChannel(found.channel, viewerId)) {
+    if (!found) {
+      const remoteFallback = await resolveRemoteArenaChannelFallback({
+        slug,
+        ownerHint,
+        page,
+        per,
+        actorUserId: viewerId,
+      });
+      if (remoteFallback) {
+        return remoteFallback;
+      }
+      return NextResponse.json(
+        { error: "Channel not found." },
+        { status: 404 }
+      );
+    }
+
+    if (!canViewChannel(found.channel, viewerId)) {
       return NextResponse.json(
         { error: "Channel not found." },
         { status: 404 }

@@ -429,7 +429,7 @@ export function NotificationsWorkspace() {
                             <div className="min-w-0 flex-1 space-y-1.5">
                               <p className="arena-wrap-anywhere text-sm leading-snug text-arena-fg-secondary">
                                 <Link
-                                  href={`/bridge?q=${encodeURIComponent(`@${item.actor.slug}`)}`}
+                                  href={`/${encodeURIComponent(item.actor.slug)}`}
                                   className="font-medium text-arena-fg hover:underline"
                                 >
                                   {item.actor.name}
@@ -459,14 +459,12 @@ export function NotificationsWorkspace() {
                                 )}
                                 {item.targetSlug && (
                                   <Link
-                                    href={`/bridge?q=${encodeURIComponent(
-                                      item.targetOwnerSlug
-                                        ? `https://www.are.na/${item.targetOwnerSlug}/${item.targetSlug}`
-                                        : item.targetSlug
-                                    )}`}
+                                    href={`/${encodeURIComponent(
+                                      item.targetOwnerSlug || item.actor.slug || "are.na"
+                                    )}/${encodeURIComponent(item.targetSlug)}`}
                                     className="hover:text-arena-fg hover:underline"
                                   >
-                                    Inspect in Bridge
+                                    Open channel
                                   </Link>
                                 )}
                                 {item.arenaUrl && (

@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, Download, ExternalLink, Pencil, RefreshCw } from "lucide-react";
+import { ArrowRight, Check, Download, ExternalLink, Pencil, RefreshCw } from "lucide-react";
 import { useChromeChannelCreated } from "@/components/AppChrome";
 import { ArenaFilterRail } from "@/components/ArenaFilterRail";
 import { useAuth } from "@/components/AuthProvider";
@@ -241,11 +241,13 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
       sort,
       visibility,
       origin,
+      tab: activeTab,
+      channelsPage: "1",
       blocksPage: "1",
       blocksPer: String(DEFAULT_GRID_PAGE_SIZE),
     });
     return params.toString();
-  }, [sort, visibility, origin]);
+  }, [sort, visibility, origin, activeTab]);
 
   const normalizedHandle = username.trim().replace(/^@+/, "");
   const routeKey = profileRouteKey(normalizedHandle || username, queryString);
@@ -263,18 +265,22 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
   const [reloadTick, setReloadTick] = useState(0);
   const [dbUnavailable, setDbUnavailable] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [canInspectOnBridge, setCanInspectOnBridge] = useState(false);
   const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [mirroringChannelId, setMirroringChannelId] = useState<string | null>(null);
+  const [mirroredChannelIds, setMirroredChannelIds] = useState<Record<string, boolean>>({});
   const [mirrorActionNotice, setMirrorActionNotice] = useState<string | null>(null);
   const [mirrorActionError, setMirrorActionError] = useState<string | null>(null);
+  const [loadingMoreChannels, setLoadingMoreChannels] = useState(false);
   const [loadingMoreBlocks, setLoadingMoreBlocks] = useState(false);
   const [loadingMoreCollected, setLoadingMoreCollected] = useState(false);
+  const [channelsServerExhausted, setChannelsServerExhausted] = useState(false);
   const [blocksServerExhausted, setBlocksServerExhausted] = useState(false);
   const [collectedServerExhausted, setCollectedServerExhausted] = useState(false);
   const activeRequestKeyRef = useRef<string>(`${routeKey}|0`);
+  const loadedChannelsPageRef = useRef<number>(1);
   const loadedBlocksPageRef = useRef<number>(1);
   const loadedCollectedPageRef = useRef<number>(1);
+  const loadingMoreChannelsRef = useRef<boolean>(false);
   const loadingMoreBlocksRef = useRef<boolean>(false);
   const loadingMoreCollectedRef = useRef<boolean>(false);
 
@@ -316,6 +322,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
           );
           return;
         }
+        setMirroredChannelIds((prev) => ({ ...prev, [channel.id]: true }));
         setMirrorActionNotice(
           `Mirroring “${payload.channelTitle || channel.title}” into loc.al.`
         );
@@ -373,11 +380,11 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
       setLoadedKey(nextProfile ? `${routeKey}|${reloadTick}` : null);
       setError(null);
       setDbUnavailable(false);
-      setCanInspectOnBridge(false);
     }
     if (usernameChanged) {
       setMirrorActionNotice(null);
       setMirrorActionError(null);
+      setMirroredChannelIds({});
       setEditProfileOpen(false);
     }
   }
@@ -404,8 +411,10 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
     const controller = new AbortController();
     const currentKey = `${routeKey}|${reloadTick}`;
     activeRequestKeyRef.current = currentKey;
+    loadedChannelsPageRef.current = 1;
     loadedBlocksPageRef.current = 1;
     loadedCollectedPageRef.current = 1;
+    loadingMoreChannelsRef.current = false;
     loadingMoreBlocksRef.current = false;
     loadingMoreCollectedRef.current = false;
 
@@ -415,16 +424,21 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
       const collectedList = profile.collectedBlocks ?? [];
       const totalCollected =
         profile.counts.collectedBlocks ?? collectedList.length;
+      const isRemoteBlocks =
+        profile.source === "arena_remote" || Boolean(profile.mergedArenaRemote);
       setDbUnavailable(false);
       setError(null);
-      setCanInspectOnBridge(false);
       setData(profile);
       setLoadedKey(currentKey);
+      setLoadingMoreChannels(false);
       setLoadingMoreBlocks(false);
       setLoadingMoreCollected(false);
+      setChannelsServerExhausted(!profile.channelsHasMore);
       setBlocksServerExhausted(
-        profile.blocks.length >= profile.counts.blocks ||
-          profile.blocks.length < per
+        isRemoteBlocks
+          ? !profile.remoteBlocksHasMore
+          : profile.blocks.length >= profile.counts.blocks ||
+              profile.blocks.length < per
       );
       setCollectedServerExhausted(
         collectedList.length >= totalCollected || collectedList.length < per
@@ -436,7 +450,6 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
       if (!payload || !payload.user) {
         throw new RouteFetchError("Profile not found.", {
           status: 404,
-          canInspectOnBridge: true,
         });
       }
       return payload;
@@ -474,7 +487,6 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
         if (err instanceof RouteFetchError) {
           setDbUnavailable(err.dbUnavailable);
           setError(err.message);
-          setCanInspectOnBridge(Boolean(err.canInspectOnBridge));
         } else {
           setDbUnavailable(false);
           setError(
@@ -482,7 +494,6 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
               ? err.message
               : "Unable to load user profile."
           );
-          setCanInspectOnBridge(true);
         }
         setData(null);
         setLoadedKey(currentKey);
@@ -574,21 +585,92 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
     [collectedBatch.visibleCount, collectedBlocks]
   );
 
+  const handleLoadMoreChannels = () => {
+    if (channelsBatch.hasMore) {
+      channelsBatch.loadMore();
+      return;
+    }
+    if (loadingMoreChannelsRef.current || channelsServerExhausted || !data) {
+      return;
+    }
+    loadingMoreChannelsRef.current = true;
+    setLoadingMoreChannels(true);
+    const capturedKey = activeRequestKeyRef.current;
+    const nextPage = loadedChannelsPageRef.current + 1;
+    const params = new URLSearchParams({
+      sort,
+      visibility,
+      origin,
+      tab: "channels",
+      channelsPage: String(nextPage),
+      blocksPage: "1",
+      blocksPer: String(DEFAULT_GRID_PAGE_SIZE),
+    });
+    const nextUrl = profileRouteKey(
+      normalizedHandle || username,
+      params.toString()
+    );
+    void fetchJsonRoute<ProfileResponse>(nextUrl)
+      .then((nextPayload) => {
+        if (activeRequestKeyRef.current !== capturedKey) return;
+        const incoming = nextPayload?.channels ?? [];
+        loadedChannelsPageRef.current = nextPage;
+        const existingKeys = new Set(
+          data.channels.map((c) => (c.arenaSlug || c.slug).toLowerCase())
+        );
+        const uniqueAdded = incoming.filter(
+          (c) => !existingKeys.has((c.arenaSlug || c.slug).toLowerCase())
+        ).length;
+        if (!nextPayload?.channelsHasMore || uniqueAdded === 0) {
+          setChannelsServerExhausted(true);
+        }
+        if (uniqueAdded > 0) {
+          setData((prev) => {
+            if (!prev) return prev;
+            const seen = new Set(
+              prev.channels.map((c) => (c.arenaSlug || c.slug).toLowerCase())
+            );
+            const appended = incoming.filter(
+              (c) => !seen.has((c.arenaSlug || c.slug).toLowerCase())
+            );
+            return {
+              ...prev,
+              channels:
+                appended.length > 0 ? [...prev.channels, ...appended] : prev.channels,
+              channelsHasMore: Boolean(nextPayload?.channelsHasMore),
+              counts: {
+                ...prev.counts,
+                channels: Math.max(
+                  prev.counts.channels,
+                  nextPayload?.counts?.channels ?? prev.channels.length + appended.length
+                ),
+              },
+            };
+          });
+          channelsBatch.loadMore();
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (activeRequestKeyRef.current === capturedKey) {
+          loadingMoreChannelsRef.current = false;
+          setLoadingMoreChannels(false);
+        }
+      });
+  };
+
   const handleLoadMoreBlocks = () => {
     if (blocksBatch.hasMore) {
       blocksBatch.loadMore();
       return;
     }
-    if (
-      loadingMoreBlocksRef.current ||
-      blocksServerExhausted ||
-      !data ||
-      data.source === "arena_remote"
-    ) {
+    if (loadingMoreBlocksRef.current || blocksServerExhausted || !data) {
       return;
     }
+    const isRemoteBlocks =
+      data.source === "arena_remote" || Boolean(data.mergedArenaRemote);
     const total = data.counts.blocks;
-    if (data.blocks.length >= total) {
+    if (!isRemoteBlocks && data.blocks.length >= total) {
       setBlocksServerExhausted(true);
       return;
     }
@@ -600,6 +682,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
       sort,
       visibility,
       origin,
+      tab: "blocks",
       blocksPage: String(nextPage),
       blocksPer: String(DEFAULT_GRID_PAGE_SIZE),
     });
@@ -617,9 +700,11 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
         const uniqueAdded = incoming.filter((b) => !existingIds.has(b.id)).length;
         const nextTotal = nextPayload?.counts?.blocks ?? total;
         if (
-          incoming.length < per ||
-          uniqueAdded === 0 ||
-          data.blocks.length + uniqueAdded >= nextTotal
+          (isRemoteBlocks && !nextPayload?.remoteBlocksHasMore) ||
+          (!isRemoteBlocks &&
+            (incoming.length < per ||
+              data.blocks.length + uniqueAdded >= nextTotal)) ||
+          uniqueAdded === 0
         ) {
           setBlocksServerExhausted(true);
         }
@@ -631,9 +716,10 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
             return {
               ...prev,
               blocks: appended.length > 0 ? [...prev.blocks, ...appended] : prev.blocks,
+              remoteBlocksHasMore: Boolean(nextPayload?.remoteBlocksHasMore),
               counts: {
                 ...prev.counts,
-                blocks: nextTotal,
+                blocks: Math.max(nextTotal, prev.blocks.length + appended.length),
               },
             };
           });
@@ -728,11 +814,16 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
       });
   };
 
+  const hasMoreChannels =
+    channelsBatch.hasMore ||
+    (!channelsServerExhausted && Boolean(data?.channelsHasMore));
   const hasMoreBlocks =
     blocksBatch.hasMore ||
     (!blocksServerExhausted &&
       Boolean(data) &&
-      (data?.blocks.length ?? 0) < (data?.counts.blocks ?? 0));
+      (data?.source === "arena_remote" || Boolean(data?.mergedArenaRemote)
+        ? Boolean(data?.remoteBlocksHasMore)
+        : (data?.blocks.length ?? 0) < (data?.counts.blocks ?? 0)));
   const hasMoreCollected =
     collectedBatch.hasMore ||
     (!collectedServerExhausted &&
@@ -810,22 +901,14 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
               <button
                 type="button"
                 onClick={reload}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Retry</span>
               </button>
-              {canInspectOnBridge && normalizedHandle && (
-                <Link
-                  href={`/bridge?q=${encodeURIComponent(`@${normalizedHandle}`)}`}
-                  className="rounded-[3px] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
-                >
-                  Open in Bridge
-                </Link>
-              )}
               <Link
                 href="/"
-                className="rounded-[3px] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
+                className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
               >
                 Back to Feed
               </Link>
@@ -833,32 +916,23 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
           </section>
         ) : (
           <>
-            {/* Live Read-Only Remote Are.na Banner */}
+            {/* Subtle Live Are.na Profile Provenance Bar (No Bridge Detour) */}
             {isRemoteArenaProfile && (
-              <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-[3px] border border-arena-border bg-arena-surface px-4 py-2.5 text-xs">
+              <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-4 py-2.5 text-xs">
                 <span className="text-arena-fg-secondary">
-                  Viewing live Are.na profile · Not mirrored locally
+                  Live Are.na profile · Browse channels directly or mirror any channel locally
                 </span>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Link
-                    href={`/bridge?q=${encodeURIComponent(`@${data.user.username}`)}`}
-                    className="inline-flex items-center gap-1 rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1 font-medium text-arena-fg hover:border-arena-border-strong"
+                {data.user.arenaUrl && (
+                  <a
+                    href={data.user.arenaUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-arena-fg-muted transition-colors hover:text-arena-fg hover:underline"
                   >
-                    <span>Open in Bridge</span>
-                    <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                  </Link>
-                  {data.user.arenaUrl && (
-                    <a
-                      href={data.user.arenaUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1 text-arena-fg-muted hover:border-arena-border-strong hover:text-arena-fg"
-                    >
-                      <span>Are.na</span>
-                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                    </a>
-                  )}
-                </div>
+                    <span>View on Are.na</span>
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                )}
               </div>
             )}
 
@@ -938,14 +1012,17 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                       label: "Channels",
                       count: data.counts.channels,
                     },
+                    {
+                      id: "blocks" as const,
+                      label: "Blocks",
+                      count:
+                        data.counts.blocks > 0 || !isRemoteArenaProfile
+                          ? data.counts.blocks
+                          : undefined,
+                    },
                     ...(isRemoteArenaProfile
                       ? []
                       : [
-                          {
-                            id: "blocks" as const,
-                            label: "Blocks",
-                            count: data.counts.blocks,
-                          },
                           {
                             id: "collected" as const,
                             label: "Collected",
@@ -1030,12 +1107,12 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
             </section>
 
             {/* Body */}
-            {activeTab === "channels" || isRemoteArenaProfile ? (
+            {activeTab === "channels" ? (
               <section aria-label="Profile channels" className="pt-6">
                 {mirrorActionNotice && (
                   <p
                     role="status"
-                    className="mb-4 rounded-[3px] border border-arena-open-border bg-arena-open-bg px-3.5 py-2.5 text-xs text-arena-open-fg"
+                    className="mb-4 rounded-[var(--arena-radius-1)] border border-arena-open-border bg-arena-open-bg px-3.5 py-2.5 text-xs text-arena-open-fg"
                   >
                     {mirrorActionNotice}
                   </p>
@@ -1043,13 +1120,13 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                 {mirrorActionError && (
                   <p
                     role="alert"
-                    className="mb-4 rounded-[3px] border border-arena-private-border bg-arena-private-bg px-3.5 py-2.5 text-xs text-arena-private-fg"
+                    className="mb-4 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-3.5 py-2.5 text-xs text-arena-private-fg"
                   >
                     {mirrorActionError}
                   </p>
                 )}
                 {data.channels.length === 0 ? (
-                  <div className="rounded-[3px] border border-arena-border bg-arena-surface px-6 py-12 text-center">
+                  <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-6 py-12 text-center">
                     <p className="text-sm text-arena-fg-secondary">
                       {isRemoteArenaProfile
                         ? "No public channels on Are.na."
@@ -1059,12 +1136,10 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                 ) : (
                   <div className="flex flex-col gap-6">
                     {visibleChannels.map((channel, channelIdx) => {
+                      const isUnmirroredRemote = channel.id.startsWith("arena-ch-");
                       const mirroring = mirroringChannelId === channel.id;
-                      const channelHref = isRemoteArenaProfile
-                        ? `/bridge?q=${encodeURIComponent(
-                            `${channel.ownerUsername}/${channel.arenaSlug || channel.slug}`
-                          )}`
-                        : `/${encodeURIComponent(channel.ownerUsername)}/${encodeURIComponent(channel.slug)}`;
+                      const mirrored = Boolean(mirroredChannelIds[channel.id]);
+                      const channelHref = `/${encodeURIComponent(channel.ownerUsername)}/${encodeURIComponent(channel.arenaSlug || channel.slug)}`;
                       const previewBlocks = (channel.previewBlocks ?? []).slice(0, 3);
                       const relativeUpdated = formatRelativeTime(
                         channel.updatedAt || channel.createdAt
@@ -1080,11 +1155,9 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                         >
                           <Link
                             href={channelHref}
-                            {...(isRemoteArenaProfile
-                              ? {}
-                              : createRoutePrefetchHandlers(
-                                  channelRouteKey(channel.slug)
-                                ))}
+                            {...createRoutePrefetchHandlers(
+                              `${channelRouteKey(channel.arenaSlug || channel.slug)}?owner=${encodeURIComponent(channel.ownerUsername)}`
+                            )}
                             className="block p-5"
                           >
                             <div className="grid grid-cols-1 gap-5 min-[769px]:grid-cols-4 min-[769px]:items-center">
@@ -1188,24 +1261,37 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                             </div>
                           </Link>
 
-                          {isRemoteArenaProfile && (
+                          {isUnmirroredRemote && (
                             <div className="flex items-center justify-between gap-2 border-t border-arena-border/70 px-5 py-2.5 text-[11px]">
                               <span className="text-arena-fg-muted">
-                                Remote Are.na channel
+                                Live from Are.na
                               </span>
                               <button
                                 type="button"
-                                disabled={mirroring}
+                                disabled={mirroring || mirrored}
                                 onClick={() =>
                                   void handleMirrorRemoteChannel(channel)
                                 }
-                                className="inline-flex cursor-pointer items-center gap-1 rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1 font-medium text-arena-fg transition-colors hover:border-arena-border-strong disabled:opacity-50"
+                                className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1 font-medium text-arena-fg transition-colors hover:border-arena-border-strong disabled:cursor-default disabled:opacity-60"
                               >
-                                <Download
-                                  className="h-3 w-3"
-                                  aria-hidden="true"
-                                />
-                                <span>{mirroring ? "Mirroring…" : "Mirror"}</span>
+                                {mirrored ? (
+                                  <Check
+                                    className="h-3 w-3 text-arena-open-fg"
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <Download
+                                    className="h-3 w-3"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <span>
+                                  {mirrored
+                                    ? "Mirrored"
+                                    : mirroring
+                                      ? "Mirroring…"
+                                      : "Mirror"}
+                                </span>
                               </button>
                             </div>
                           )}
@@ -1214,11 +1300,11 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                     })}
                   </div>
                 )}
-                {channelsBatch.hasMore && (
+                {hasMoreChannels && !loadingMoreChannels && (
                   <InfiniteScrollSentinel
                     className="mt-6"
-                    onIntersect={channelsBatch.loadMore}
-                    triggerKey={channelsBatch.visibleCount}
+                    onIntersect={handleLoadMoreChannels}
+                    triggerKey={`${channelsBatch.visibleCount}:${data.channels.length}`}
                   />
                 )}
               </section>

@@ -11,7 +11,11 @@ import {
   users,
 } from "@/db/schema";
 import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
-import { inspectArenaTarget } from "@/lib/arena-bridge";
+import {
+  hydrateRemoteChannelPreviews,
+  inspectArenaTarget,
+  inspectRemoteUserBlocks,
+} from "@/lib/arena-bridge";
 import {
   computeBlockOwnershipAndCapabilities,
   getOptionalSession,
@@ -33,7 +37,7 @@ import type {
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const REMOTE_PROFILE_TIMEOUT_MS = 8_000;
+const REMOTE_PROFILE_TIMEOUT_MS = 14_000;
 const DEFAULT_PROFILE_BLOCKS_PER = 48;
 const MAX_PROFILE_BLOCKS_PER = 200;
 
@@ -111,8 +115,22 @@ async function resolveRemoteArenaUserFallback(params: {
   visibility: string | null;
   origin: string | null;
   actorUserId: string | null;
+  channelsPage: number;
+  blocksPage: number;
+  blocksPer: number;
+  tab: string | null;
 }): Promise<NextResponse> {
-  const { cleanedUsername, sort, visibility, origin, actorUserId } = params;
+  const {
+    cleanedUsername,
+    sort,
+    visibility,
+    origin,
+    actorUserId,
+    channelsPage,
+    blocksPage,
+    blocksPer,
+    tab,
+  } = params;
   if (!cleanedUsername || cleanedUsername === "arena-external") {
     return NextResponse.json(
       { error: "User not found.", canInspectOnBridge: false },
@@ -124,7 +142,7 @@ async function resolveRemoteArenaUserFallback(params: {
   try {
     const inspected = await Promise.race([
       inspectArenaTarget(`@${cleanedUsername}`, {
-        page: 1,
+        page: channelsPage,
         per: 36,
         actorUserId,
       }),
@@ -180,8 +198,42 @@ async function resolveRemoteArenaUserFallback(params: {
 
     const sortedChannels = sortChannels(mappedChannels, sort);
 
+    const [previewMap, remoteBlocksResult] = await Promise.all([
+      tab !== "blocks"
+        ? hydrateRemoteChannelPreviews(sortedChannels, {
+            actorUserId,
+            maxChannels: 12,
+            perChannel: 3,
+            concurrency: 4,
+          }).catch(() => new Map<string, BlockSummary[]>())
+        : Promise.resolve(new Map<string, BlockSummary[]>()),
+      tab === "blocks" && origin !== "local"
+        ? inspectRemoteUserBlocks(remoteUser.slug, {
+            page: blocksPage,
+            per: blocksPer,
+            actorUserId,
+          }).catch(() => ({
+            blocks: [] as BlockSummary[],
+            totalCount: 0,
+            hasMorePages: false,
+          }))
+        : Promise.resolve({
+            blocks: [] as BlockSummary[],
+            totalCount: 0,
+            hasMorePages: false,
+          }),
+    ]);
+
+    const channelsWithPreviews = sortedChannels.map((ch) => {
+      const previews = previewMap.get(ch.id);
+      return previews && previews.length > 0 ? { ...ch, previewBlocks: previews } : ch;
+    });
+
     const payload: ProfileResponse = {
       source: "arena_remote",
+      channelsPage,
+      channelsHasMore: Boolean(inspected.meta?.hasMorePages),
+      remoteBlocksHasMore: remoteBlocksResult.hasMorePages,
       user: {
         id: `arena-user-${remoteUser.arenaUserId}`,
         username: remoteUser.slug,
@@ -195,12 +247,14 @@ async function resolveRemoteArenaUserFallback(params: {
         isLocalOwner: false,
         createdAt: nowIso,
       },
-      channels: sortedChannels,
-      blocks: [],
+      channels: channelsWithPreviews,
+      blocks: remoteBlocksResult.blocks,
       collectedBlocks: [],
+      blocksPage,
+      blocksPer,
       counts: {
-        channels: sortedChannels.length,
-        blocks: 0,
+        channels: Math.max(remoteUser.channelCount, channelsWithPreviews.length),
+        blocks: Math.max(remoteBlocksResult.totalCount, remoteBlocksResult.blocks.length),
         collectedBlocks: 0,
       },
     };
@@ -256,6 +310,8 @@ export async function GET(
     const sort = parseSort(searchParams.get("sort"));
     const visibility = searchParams.get("visibility");
     const origin = searchParams.get("origin");
+    const tab = searchParams.get("tab");
+    const channelsPage = parsePositiveInt(searchParams.get("channelsPage"), 1);
     const blocksPage = parsePositiveInt(searchParams.get("blocksPage"), 1);
     const blocksPer = parsePositiveInt(
       searchParams.get("blocksPer"),
@@ -277,6 +333,10 @@ export async function GET(
           visibility,
           origin,
           actorUserId: null,
+          channelsPage,
+          blocksPage,
+          blocksPer,
+          tab,
         });
       }
       return NextResponse.json({
@@ -314,6 +374,10 @@ export async function GET(
         visibility,
         origin,
         actorUserId: viewerId,
+        channelsPage,
+        blocksPage,
+        blocksPer,
+        tab,
       });
     }
 
@@ -785,22 +849,191 @@ export async function GET(
       }
     );
 
+    let finalChannels = hydratedChannels;
+    let finalBlocks = hydratedBlocks;
+    let finalChannelCount = hydratedChannels.length;
+    let finalBlockCount = totalBlocks;
+    let mergedArenaRemote = false;
+    let channelsHasMore = false;
+    let remoteBlocksHasMore = false;
+    let remoteBio: string | null = null;
+    let remoteAvatarUrl: string | null = null;
+    let remoteArenaUrl: string | null = null;
+    let remoteFollowerCount: number | undefined;
+    let remoteFollowingCount: number | undefined;
+
+    // For non-owner synthetic/external profiles, enrich with live public Are.na channels & blocks
+    // so users can browse the full Are.na profile in-app without leaving for /bridge.
+    if (
+      !user.isLocalOwner &&
+      origin !== "local" &&
+      user.username &&
+      user.username !== "arena-external"
+    ) {
+      let mergeTimer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        const remoteInspected = await Promise.race([
+          inspectArenaTarget(`@${user.username}`, {
+            page: channelsPage,
+            per: 36,
+            actorUserId: viewerId,
+          }),
+          new Promise<null>((resolve) => {
+            mergeTimer = setTimeout(() => resolve(null), REMOTE_PROFILE_TIMEOUT_MS);
+          }),
+        ]);
+
+        if (remoteInspected && remoteInspected.kind === "user" && remoteInspected.user) {
+          mergedArenaRemote = true;
+          channelsHasMore = Boolean(remoteInspected.meta?.hasMorePages);
+          const remoteUser = remoteInspected.user;
+          remoteBio = remoteUser.bioPlain || remoteUser.bioMd || null;
+          remoteAvatarUrl = remoteUser.avatarUrl;
+          remoteArenaUrl = remoteUser.arenaUrl;
+          remoteFollowerCount = remoteUser.followerCount;
+          remoteFollowingCount = remoteUser.followingCount;
+
+          const existingArenaIds = new Set<number>(
+            hydratedChannels
+              .map((ch) => ch.arenaChannelId)
+              .filter((id): id is number => typeof id === "number")
+          );
+          const existingSlugs = new Set<string>(
+            hydratedChannels.map((ch) => ch.slug.toLowerCase())
+          );
+          const nowIso = new Date().toISOString();
+
+          const extraRemoteChannels: ChannelSummary[] = remoteInspected.channels
+            .filter(
+              (ch) =>
+                !existingArenaIds.has(ch.arenaChannelId) &&
+                !existingSlugs.has(ch.slug.toLowerCase())
+            )
+            .map((ch): ChannelSummary => ({
+              id: `arena-ch-${ch.arenaChannelId}`,
+              ownerId: `arena-user-${remoteUser.arenaUserId}`,
+              ownerUsername: ch.ownerSlug || remoteUser.slug,
+              ownerFullName: ch.ownerName || remoteUser.name,
+              isOwnChannel: false,
+              slug: ch.slug,
+              title: ch.title,
+              descriptionMd: ch.descriptionMd,
+              visibility: ch.visibility,
+              arenaChannelId: ch.arenaChannelId,
+              arenaSlug: ch.slug,
+              bridgeSyncMode: "none",
+              lastSyncedAt: null,
+              createdAt: ch.createdAt || ch.updatedAt || nowIso,
+              updatedAt: ch.updatedAt || nowIso,
+              blockCount: ch.blockCount,
+              previewBlocks: [],
+            }))
+            .filter((ch) => {
+              if (
+                (visibility === "open" ||
+                  visibility === "closed" ||
+                  visibility === "private") &&
+                ch.visibility !== visibility
+              ) {
+                return false;
+              }
+              return true;
+            });
+
+          const [remotePreviewMap, remoteBlocksResult] = await Promise.all([
+            tab !== "blocks" && extraRemoteChannels.length > 0
+              ? hydrateRemoteChannelPreviews(extraRemoteChannels, {
+                  actorUserId: viewerId,
+                  maxChannels: 12,
+                  perChannel: 3,
+                  concurrency: 4,
+                }).catch(() => new Map<string, BlockSummary[]>())
+              : Promise.resolve(new Map<string, BlockSummary[]>()),
+            tab === "blocks"
+              ? inspectRemoteUserBlocks(remoteUser.slug, {
+                  page: blocksPage,
+                  per: blocksPer,
+                  actorUserId: viewerId,
+                }).catch(() => ({
+                  blocks: [] as BlockSummary[],
+                  totalCount: 0,
+                  hasMorePages: false,
+                }))
+              : Promise.resolve({
+                  blocks: [] as BlockSummary[],
+                  totalCount: 0,
+                  hasMorePages: false,
+                }),
+          ]);
+
+          const hydratedExtraRemoteChannels = extraRemoteChannels.map((ch) => {
+            const previews = remotePreviewMap.get(ch.id);
+            return previews && previews.length > 0 ? { ...ch, previewBlocks: previews } : ch;
+          });
+
+          const baseChannels = channelsPage === 1 ? hydratedChannels : [];
+          finalChannels = sortChannels(
+            [...baseChannels, ...hydratedExtraRemoteChannels],
+            sort
+          );
+          finalChannelCount = Math.max(
+            remoteUser.channelCount,
+            hydratedChannels.length + hydratedExtraRemoteChannels.length
+          );
+
+          if (tab === "blocks") {
+            remoteBlocksHasMore = remoteBlocksResult.hasMorePages;
+            const localArenaBlockIds = new Set<number>(
+              hydratedBlocks
+                .map((b) => b.arenaBlockId)
+                .filter((id): id is number => typeof id === "number")
+            );
+            const dedupedRemoteBlocks = remoteBlocksResult.blocks.filter(
+              (b) => typeof b.arenaBlockId !== "number" || !localArenaBlockIds.has(b.arenaBlockId)
+            );
+            finalBlocks =
+              blocksPage === 1
+                ? [...hydratedBlocks, ...dedupedRemoteBlocks]
+                : dedupedRemoteBlocks;
+            finalBlockCount = Math.max(
+              totalBlocks,
+              remoteBlocksResult.totalCount,
+              hydratedBlocks.length + dedupedRemoteBlocks.length
+            );
+          }
+        }
+      } catch {
+        // Keep local profile intact if Are.na is offline or rate-limited
+      } finally {
+        if (mergeTimer) clearTimeout(mergeTimer);
+      }
+    }
+
     const payload: ProfileResponse = {
       source: "local",
+      ...(mergedArenaRemote ? { mergedArenaRemote: true } : {}),
+      channelsPage,
+      channelsHasMore,
+      remoteBlocksHasMore,
       user: {
         id: user.id,
         username: user.username,
         fullName: user.fullName,
         avatarPath: user.avatarPath,
+        ...(remoteAvatarUrl ? { avatarUrl: remoteAvatarUrl } : {}),
+        ...(remoteBio ? { bio: remoteBio } : {}),
+        ...(remoteArenaUrl ? { arenaUrl: remoteArenaUrl } : {}),
+        ...(remoteFollowerCount !== undefined ? { followerCount: remoteFollowerCount } : {}),
+        ...(remoteFollowingCount !== undefined ? { followingCount: remoteFollowingCount } : {}),
         isLocalOwner: user.isLocalOwner,
         createdAt: user.createdAt.toISOString(),
       },
-      channels: hydratedChannels,
-      blocks: hydratedBlocks,
+      channels: finalChannels,
+      blocks: finalBlocks,
       collectedBlocks: hydratedCollectedBlocks,
       counts: {
-        channels: hydratedChannels.length,
-        blocks: totalBlocks,
+        channels: finalChannelCount,
+        blocks: finalBlockCount,
         collectedBlocks: totalCollectedBlocks,
       },
       blocksPage,

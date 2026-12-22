@@ -60,26 +60,26 @@ describe("Pass 57 — Fluid Scalable Are.na Margins & 100% Areal Variable Font P
   it("replaces static desktop margin jumps with fluid clamp() curves across all 3 density tiers and removes .arena-settings-shell inward centering", () => {
     const css = readSrc("src/app/globals.css");
 
-    // Comfortable (default :root) fluid clamp() curves
+    // Comfortable (default :root) fluid clamp() curves (Pass 61 unified Are.na outer margin)
     const rootBlock = extractCssBlock(css, ':root,\n[data-theme="light"] {');
-    assert.match(rootBlock, /--arena-page-px:\s*clamp\(20px,\s*4vw,\s*65px\);/);
-    assert.match(rootBlock, /--arena-page-pt:\s*clamp\(24px,\s*3vw,\s*36px\);/);
-    assert.match(rootBlock, /--arena-section-gap:\s*clamp\(20px,\s*2\.8vw,\s*36px\);/);
+    assert.match(rootBlock, /--arena-page-px:\s*clamp\(20px,\s*2\.2vw,\s*32px\);/);
+    assert.match(rootBlock, /--arena-page-pt:\s*clamp\(24px,\s*2\.6vw,\s*36px\);/);
+    assert.match(rootBlock, /--arena-section-gap:\s*clamp\(24px,\s*2\.8vw,\s*38px\);/);
 
-    // Compact fluid clamp() curves
+    // Compact fluid clamp() curves — outer page margin stays identical to comfortable
     const compactBlock = extractCssBlock(css, '[data-density="compact"] {');
-    assert.match(compactBlock, /--arena-page-px:\s*clamp\(16px,\s*2\.8vw,\s*44px\);/);
-    assert.match(compactBlock, /--arena-page-pt:\s*clamp\(20px,\s*2vw,\s*24px\);/);
-    assert.match(compactBlock, /--arena-section-gap:\s*clamp\(16px,\s*2vw,\s*24px\);/);
+    assert.doesNotMatch(compactBlock, /--arena-page-px:/);
+    assert.match(compactBlock, /--arena-page-pt:\s*clamp\(18px,\s*2vw,\s*24px\);/);
+    assert.match(compactBlock, /--arena-section-gap:\s*clamp\(18px,\s*2vw,\s*24px\);/);
 
-    // Spacious fluid clamp() curves
+    // Spacious fluid clamp() curves — outer page margin stays identical to comfortable
     const spaciousBlock = extractCssBlock(css, '[data-density="spacious"] {');
-    assert.match(spaciousBlock, /--arena-page-px:\s*clamp\(28px,\s*5\.2vw,\s*85px\);/);
-    assert.match(spaciousBlock, /--arena-page-pt:\s*clamp\(32px,\s*3\.8vw,\s*48px\);/);
+    assert.doesNotMatch(spaciousBlock, /--arena-page-px:/);
+    assert.match(spaciousBlock, /--arena-page-pt:\s*clamp\(28px,\s*3\.2vw,\s*44px\);/);
     assert.match(spaciousBlock, /--arena-section-gap:\s*clamp\(28px,\s*3\.5vw,\s*44px\);/);
 
     // Mobile safe-area top & bottom clearances preserved
-    assert.match(css, /--arena-page-pt:\s*calc\(env\(safe-area-inset-top\)\s*\+\s*32px\);/);
+    assert.match(css, /--arena-page-pt:\s*calc\(env\(safe-area-inset-top\)\s*\+\s*28px\);/);
     assert.match(css, /padding-bottom:\s*max\(92px,\s*calc\(84px \+ env\(safe-area-inset-bottom\)\)\);/);
 
     // .arena-settings-shell aligns flush to --arena-page-px with zero max-width: 1440px / margin-inline: auto shift

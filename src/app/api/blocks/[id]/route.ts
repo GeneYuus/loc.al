@@ -17,7 +17,10 @@ import {
   isValidUuid,
   parseJsonBody,
 } from "@/lib/api-helpers";
-import { inspectArenaTarget } from "@/lib/arena-bridge";
+import {
+  hydrateAndPersistRemoteBlockConnections,
+  inspectArenaTarget,
+} from "@/lib/arena-bridge";
 import {
   extractFallbackMediaUrlsFromSnapshot,
   extractRemoteChannelsFromSnapshot,
@@ -211,6 +214,33 @@ async function loadBlockDetail(
     viewerId,
   });
 
+  const snapshotObj =
+    row.block.arenaSnapshotJson &&
+    typeof row.block.arenaSnapshotJson === "object"
+      ? (row.block.arenaSnapshotJson as Record<string, unknown>)
+      : null;
+  let remoteChannels = extractRemoteChannelsFromSnapshot(snapshotObj);
+  if (
+    remoteChannels.length === 0 &&
+    typeof row.block.arenaBlockId === "number"
+  ) {
+    const lastHydratedRaw =
+      typeof snapshotObj?.remoteConnectionsHydratedAt === "string"
+        ? Date.parse(snapshotObj.remoteConnectionsHydratedAt)
+        : Number.NaN;
+    const isFreshEmpty =
+      Number.isFinite(lastHydratedRaw) &&
+      Date.now() - lastHydratedRaw < 15 * 60 * 1000;
+    if (!isFreshEmpty) {
+      remoteChannels = await hydrateAndPersistRemoteBlockConnections({
+        arenaBlockId: row.block.arenaBlockId,
+        localBlockId: row.block.id,
+        existingSnapshot: snapshotObj,
+        actorUserId: viewerId,
+      });
+    }
+  }
+
   return {
     id: row.block.id,
     authorId: row.block.authorId,
@@ -237,7 +267,7 @@ async function loadBlockDetail(
     linkedChannel,
     arenaBlockId: row.block.arenaBlockId,
     arenaSourceUrl: row.block.arenaSourceUrl,
-    remoteChannels: extractRemoteChannelsFromSnapshot(row.block.arenaSnapshotJson),
+    remoteChannels,
     syncState: row.block.syncState,
     localVerifiedSha256: row.block.localVerifiedSha256,
     onlinePrunedAt: row.block.onlinePrunedAt
@@ -311,14 +341,14 @@ async function loadArenaPermalinkFallback(
       linkedChannel: null,
       arenaBlockId: remote.arenaBlockId,
       arenaSourceUrl: remote.arenaUrl || `https://www.are.na/block/${remote.arenaBlockId}`,
-      remoteChannels: [],
+      remoteChannels: inspected.remoteConnections ?? [],
       syncState: "synced",
       localVerifiedSha256: null,
       onlinePrunedAt: null,
       protectFromPrune: false,
       createdAt: remote.updatedAt || new Date().toISOString(),
       updatedAt: remote.updatedAt || new Date().toISOString(),
-      connectionCount: 0,
+      connectionCount: (inspected.remoteConnections ?? []).length,
       commentCount: 0,
       ownership: "external_arena",
       canEdit: false,
@@ -419,6 +449,13 @@ export async function GET(
           .toLowerCase()
           .replace(/[^a-z0-9._-]+/g, "-")
           .replace(/^-+|-+$/g, "") || "arena";
+        let cachedRemoteChannels = extractRemoteChannelsFromSnapshot(meta);
+        if (cachedRemoteChannels.length === 0) {
+          cachedRemoteChannels = await hydrateAndPersistRemoteBlockConnections({
+            arenaBlockId: arenaPermalinkId,
+            actorUserId: viewerId,
+          });
+        }
         const cachedDetail: BlockDetail = {
           id: `arena-${arenaPermalinkId}`,
           authorId: `arena-remote-${authorHandle}`,
@@ -453,14 +490,17 @@ export async function GET(
           linkedChannel: null,
           arenaBlockId: arenaPermalinkId,
           arenaSourceUrl: `https://www.are.na/block/${arenaPermalinkId}`,
-          remoteChannels: [],
+          remoteChannels: cachedRemoteChannels,
           syncState: "synced",
           localVerifiedSha256: null,
           onlinePrunedAt: null,
           protectFromPrune: false,
           createdAt: cached.publishedAt.toISOString(),
           updatedAt: cached.publishedAt.toISOString(),
-          connectionCount: cached.connectionsCount,
+          connectionCount: Math.max(
+            cached.connectionsCount,
+            cachedRemoteChannels.length
+          ),
           commentCount: 0,
           ownership: "external_arena",
           canEdit: false,

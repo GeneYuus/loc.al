@@ -4,7 +4,9 @@ import React, { useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
+  Check,
   Download,
+  ExternalLink,
   Pencil,
   SlidersHorizontal,
 } from "lucide-react";
@@ -18,6 +20,7 @@ import {
   type EditToggleModalSection,
 } from "@/components/EditToggleModal";
 import { MarkdownProse } from "@/components/MarkdownProse";
+import { invalidateRouteCache, safeReadJson } from "@/lib/route-cache";
 import { emitArenaSyncToast } from "@/lib/sync-toast";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
@@ -57,6 +60,7 @@ export interface ChannelHeaderProps {
   onSortModeChange: (mode: ChannelSortMode) => void;
   onChannelUpdated: (updated: ChannelSummary) => void;
   onChannelDeleted: () => void;
+  onChannelMirrored?: () => void;
 }
 
 export function ChannelHeader({
@@ -67,6 +71,7 @@ export function ChannelHeader({
   onSortModeChange,
   onChannelUpdated,
   onChannelDeleted,
+  onChannelMirrored,
 }: ChannelHeaderProps) {
   const [modalOpen, setModalOpen] = useState(false);
   const [title, setTitle] = useState(channel.title);
@@ -85,15 +90,72 @@ export function ChannelHeader({
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [removingMirror, setRemovingMirror] = useState(false);
+  const [mirroringRemote, setMirroringRemote] = useState(false);
+  const [remoteMirrored, setRemoteMirrored] = useState(false);
+  const [mirrorNotice, setMirrorNotice] = useState<string | null>(null);
+  const [mirrorError, setMirrorError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [connectOpen, setConnectOpen] = useState(false);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const connectTriggerRef = useRef<HTMLButtonElement>(null);
-  const { authenticated } = useAuth();
+  const { authenticated, promptSignIn } = useAuth();
 
-  const isOwnChannel = channel.isOwnChannel !== false;
+  const isRemoteArenaChannel = channel.source === "arena_remote";
+  const isOwnChannel = !isRemoteArenaChannel && channel.isOwnChannel !== false;
   const canRemoveLocalMirror =
-    !isOwnChannel && Boolean(channel.arenaChannelId) && authenticated;
+    !isRemoteArenaChannel &&
+    !isOwnChannel &&
+    Boolean(channel.arenaChannelId) &&
+    authenticated;
+
+  const handleMirrorChannel = async () => {
+    if (!authenticated) {
+      promptSignIn("mirror Are.na channels");
+      return;
+    }
+    setMirroringRemote(true);
+    setMirrorError(null);
+    setMirrorNotice(null);
+    try {
+      const slugValue = channel.arenaSlug || channel.slug;
+      const channelInput = channel.ownerUsername
+        ? `${channel.ownerUsername}/${slugValue}`
+        : slugValue;
+      const res = await fetch("/api/bridge/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          channelInput,
+          syncMode: "pull_mirror",
+        }),
+      });
+      const payload = await safeReadJson<{
+        channelTitle?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        setMirrorError(payload.error ?? "Unable to queue channel mirror.");
+        return;
+      }
+      setRemoteMirrored(true);
+      setMirrorNotice(
+        `Mirroring “${payload.channelTitle || channel.title}” into loc.al.`
+      );
+      invalidateRouteCache("/api/channels");
+      invalidateRouteCache("/api/feed");
+      invalidateRouteCache("/api/users");
+      invalidateRouteCache("/api/sync");
+      emitVaultMutation({
+        kind: "sync-completed",
+        channelSlug: slugValue,
+      });
+      onChannelMirrored?.();
+    } catch {
+      setMirrorError("Network error while queueing channel mirror.");
+    } finally {
+      setMirroringRemote(false);
+    }
+  };
 
   const openModal = () => {
     setTitle(channel.title);
@@ -475,14 +537,21 @@ export function ChannelHeader({
             </span>
             <span aria-hidden="true">·</span>
             <span>Updated {formattedUpdated}</span>
-            {!isOwnChannel && (
+            {isRemoteArenaChannel ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-medium text-arena-fg-secondary">
+                  Live from @{channel.ownerUsername} on Are.na
+                </span>
+              </>
+            ) : !isOwnChannel ? (
               <>
                 <span aria-hidden="true">·</span>
                 <span className="font-medium text-arena-fg-secondary">
                   Mirrored from @{channel.ownerUsername} on Are.na · Read-only
                 </span>
               </>
-            )}
+            ) : null}
             {isArenaLinked && (
               <ArenaOriginMark
                 compact
@@ -498,57 +567,111 @@ export function ChannelHeader({
               <MarkdownProse content={channel.descriptionMd} />
             </div>
           )}
+
+          {mirrorNotice && (
+            <p
+              role="status"
+              className="mt-2 rounded-[var(--arena-radius-1)] border border-arena-open-border bg-arena-open-bg px-3 py-2 text-xs text-arena-open-fg"
+            >
+              {mirrorNotice}
+            </p>
+          )}
+          {mirrorError && (
+            <p
+              role="alert"
+              className="mt-2 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-3 py-2 text-xs text-arena-private-fg"
+            >
+              {mirrorError}
+            </p>
+          )}
         </div>
 
-        {/* Quiet Flat Resting Triggers: Connect Channel & Edit / Manage */}
+        {/* Quiet Flat Resting Triggers: Mirror (remote) OR Connect Channel & Edit / Manage (local) */}
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          {/* Connect Channel -> (Channel-inside-Channel Nesting) */}
-          <div className="relative">
-            <button
-              ref={connectTriggerRef}
-              type="button"
-              data-connect-trigger="true"
-              onClick={() => setConnectOpen((prev) => !prev)}
-              aria-expanded={connectOpen}
-              className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:bg-arena-surface-hover"
-            >
-              <span>Connect Channel</span>
-              <ArrowRight className="h-3 w-3" aria-hidden="true" />
-            </button>
-
-            <ConnectPopover
-              linkedChannelId={channel.id}
-              blockTitle={channel.title}
-              open={connectOpen}
-              triggerRef={connectTriggerRef}
-              align="end"
-              onClose={() => setConnectOpen(false)}
-            />
-          </div>
-
-          {/* Single Quiet Edit / Manage Trigger */}
-          {isOwnChannel ? (
-            <button
-              type="button"
-              onClick={openModal}
-              aria-haspopup="dialog"
-              aria-expanded={modalOpen}
-              className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:bg-arena-surface-hover hover:text-arena-fg"
-            >
-              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Edit</span>
-            </button>
+          {isRemoteArenaChannel ? (
+            <>
+              <button
+                type="button"
+                disabled={mirroringRemote || remoteMirrored}
+                onClick={() => void handleMirrorChannel()}
+                className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface-hover disabled:cursor-default disabled:opacity-65"
+              >
+                {remoteMirrored ? (
+                  <Check className="h-3.5 w-3.5 text-arena-open-fg" aria-hidden="true" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>
+                  {remoteMirrored
+                    ? "Mirrored"
+                    : mirroringRemote
+                      ? "Mirroring…"
+                      : "Mirror channel"}
+                </span>
+              </button>
+              {channel.arenaUrl && (
+                <a
+                  href={channel.arenaUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:bg-arena-surface-hover hover:text-arena-fg"
+                >
+                  <span>Are.na</span>
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </a>
+              )}
+            </>
           ) : (
-            <button
-              type="button"
-              onClick={openModal}
-              aria-haspopup="dialog"
-              aria-expanded={modalOpen}
-              className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:bg-arena-surface-hover hover:text-arena-fg"
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Manage</span>
-            </button>
+            <>
+              {/* Connect Channel -> (Channel-inside-Channel Nesting) */}
+              <div className="relative">
+                <button
+                  ref={connectTriggerRef}
+                  type="button"
+                  data-connect-trigger="true"
+                  onClick={() => setConnectOpen((prev) => !prev)}
+                  aria-expanded={connectOpen}
+                  className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:bg-arena-surface-hover"
+                >
+                  <span>Connect Channel</span>
+                  <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                </button>
+
+                <ConnectPopover
+                  linkedChannelId={channel.id}
+                  blockTitle={channel.title}
+                  open={connectOpen}
+                  triggerRef={connectTriggerRef}
+                  align="end"
+                  onClose={() => setConnectOpen(false)}
+                />
+              </div>
+
+              {/* Single Quiet Edit / Manage Trigger */}
+              {isOwnChannel ? (
+                <button
+                  type="button"
+                  onClick={openModal}
+                  aria-haspopup="dialog"
+                  aria-expanded={modalOpen}
+                  className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:bg-arena-surface-hover hover:text-arena-fg"
+                >
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Edit</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={openModal}
+                  aria-haspopup="dialog"
+                  aria-expanded={modalOpen}
+                  className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] bg-arena-surface px-3 py-1.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:bg-arena-surface-hover hover:text-arena-fg"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Manage</span>
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>

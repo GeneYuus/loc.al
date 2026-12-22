@@ -66,5 +66,5 @@ export const lightboxCrossfadeVariants: Variants = {
 export const settingsPanelVariants: Variants = {
   hidden: { opacity: 0 },
   visible: { opacity: 1, transition: FADE_FAST },
-  exit: { opacity: 0, transition: FADE_INSTANT },
+  exit: { opacity: 0, pointerEvents: "none", transition: FADE_INSTANT },
 };

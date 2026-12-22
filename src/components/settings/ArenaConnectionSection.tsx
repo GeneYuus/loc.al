@@ -221,10 +221,10 @@ export function ArenaConnectionSection({
         </div>
       ) : (
         <>
-          <div className="arena-settings-card flex-col items-start sm:flex-row sm:items-center">
+          <div className="arena-settings-card flex-col items-stretch justify-start gap-4">
             <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="arena-mono-axis text-sm font-medium text-arena-fg">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                <span className="arena-mono-axis truncate text-sm font-medium text-arena-fg">
                   {isConnected && arenaHandle
                     ? `@${arenaHandle}`
                     : statusLoaded
@@ -249,7 +249,7 @@ export function ArenaConnectionSection({
               )}
             </div>
 
-            <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 border-t border-arena-border pt-3">
               {isConnected && (
                 <button
                   type="button"
@@ -257,11 +257,11 @@ export function ArenaConnectionSection({
                   onClick={() =>
                     void handleTriggerSync(isReadOnly ? "pull" : "bidirectional")
                   }
-                  className="arena-settings-btn border border-arena-fg bg-arena-fg text-arena-bg"
+                  className="arena-settings-btn whitespace-nowrap border border-arena-fg bg-arena-fg text-arena-bg"
                 >
                   <RefreshCw
                     className={cn(
-                      "h-3.5 w-3.5",
+                      "h-3.5 w-3.5 shrink-0",
                       triggerBusy !== null && "animate-spin motion-reduce:animate-none"
                     )}
                     aria-hidden="true"
@@ -271,7 +271,7 @@ export function ArenaConnectionSection({
               )}
               <Link
                 href="/groups"
-                className="arena-settings-btn border border-arena-border bg-arena-bg text-arena-fg-secondary hover:border-arena-border-strong hover:text-arena-fg"
+                className="arena-settings-btn whitespace-nowrap border border-arena-border bg-arena-bg text-arena-fg-secondary hover:border-arena-border-strong hover:text-arena-fg"
               >
                 <ArenaIcon name="Team" size={13} />
                 <span>Are.na Groups</span>
@@ -283,9 +283,9 @@ export function ArenaConnectionSection({
                   setManageTokenOpen((prev) => !prev);
                   setPatError(null);
                 }}
-                className="arena-settings-btn border border-arena-border bg-arena-bg text-arena-fg hover:border-arena-border-strong"
+                className="arena-settings-btn whitespace-nowrap border border-arena-border bg-arena-bg text-arena-fg hover:border-arena-border-strong"
               >
-                <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                <KeyRound className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>{isConnected ? "Manage token" : "Connect token"}</span>
               </button>
             </div>

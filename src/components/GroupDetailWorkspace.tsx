@@ -469,7 +469,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                       <span>Are.na Group</span>
                       <span>·</span>
                       <Link
-                        href={`/bridge?q=${encodeURIComponent(`@${data.group.ownerSlug}`)}`}
+                        href={`/${encodeURIComponent(data.group.ownerSlug)}`}
                         className="arena-mono-axis hover:text-arena-fg hover:underline"
                       >
                         @{data.group.ownerSlug}
@@ -683,10 +683,10 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                                   </span>
                                 </button>
                                 <Link
-                                  href={`/bridge?q=${encodeURIComponent(ch.arenaUrl)}`}
-                                  className="inline-flex items-center gap-1 rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
+                                  href={`/${encodeURIComponent(ch.ownerSlug || data.group.ownerSlug || "are.na")}/${encodeURIComponent(ch.slug)}`}
+                                  className="inline-flex items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
                                 >
-                                  <span>Inspect</span>
+                                  <span>Open channel</span>
                                 </Link>
                               </div>
                             </article>
@@ -895,7 +895,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                           </div>
                           <div className="min-w-0">
                             <Link
-                              href={`/bridge?q=${encodeURIComponent(`@${member.slug}`)}`}
+                              href={`/${encodeURIComponent(member.slug)}`}
                               className="block truncate text-sm font-medium text-arena-fg hover:underline"
                             >
                               {member.name}

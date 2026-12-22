@@ -1389,6 +1389,55 @@
 - **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled` (`0 errors`).
 - **Unresolved Items**: None.
 
+---
+
+## 45. Pass 60 Update — Full-App Are.na Aesthetic Cohesion, Radius Normalization & Quiet Extended Features
+
+### Commit Message
+`refactor(ui): unify archival radii, de-box tables and following views, and replace infrastructure jargon`
+
+### Summary
+- Unified `OfflineVaultWorkspace` onto shared `<BlockCard />` tiles, `--arena-radius-1` archival radii, and `QuietInfoPopover` SHA-256 verification.
+- De-boxed `ChannelTableView`, `FollowingWorkspace`, and `SearchWorkspace` comments, normalized radii in `VaultOverlayProvider`, unified `ArenaOriginMark`, and removed infrastructure jargon from Bridge & Search surfaces.
+- Added `src/lib/pass60.test.ts` (3 `node:test` suites), verified as part of the full 377/377 test run below.
+
+---
+
+## 46. Pass 61 Update — Unified Are.na Margins, Airy Settings, Stationary Crossfades, Native PDF.js Viewer, Hover-Copy Specs & Full-View Profiles/Connections
+
+### Commit Message
+`feat(ui+bridge): unify desktop margins, airy settings rail, pdfjs viewer, copyable specs, and full-view remote profiles & mirrored connections`
+
+### Root Causes Addressed
+1. **Inconsistent Outer Margins & Cramped Settings**: Compact and spacious density tiers previously shifted `--arena-page-px` differently from comfortable, causing desktop content margins to jump inward/outward, while Settings rows clipped controls (`NOW` badge on Twilight swatch, cramped `@handle` bar, narrow Autopilot channel column).
+2. **Jerky Settings & Lightbox Transitions**: Settings tab changes scrolled aggressively and mounted/unmounted without overlapping single-cell opacity crossfades, and `BlockLightbox` stepping had no `<AnimatePresence>` exit fade.
+3. **Inline PDF Viewer Reliability**: Iframe-only PDF framing failed on many remote/sandboxed PDFs and `.pdf` `Link` blocks never routed to the inline PDF viewer.
+4. **Clipped Block Info Metadata**: Technical specs (especially ICC color profile, exposure, camera/lens, and source URLs) truncated off the 350px inspector rail with no quick inspect or copy workflow.
+5. **Incomplete Profiles & Missing Mirrored Connections**: Clicking into external/remote users or channels detoured through `/bridge?q=` or showed empty shells without channel previews, remote blocks, or full remote channel backlinks.
+
+### Files Created / Modified
+- **Created**:
+  - `src/components/CopyableSpecValue.tsx`: Portaled (`document.body`, `z-[85]`) monochrome Specular FX tooltip (`arena-spec-surface arena-spec-popover`) revealing full technical spec strings on hover/focus and copying to clipboard with inline `Copied` state on click.
+  - `public/pdf.worker.min.mjs`: Self-hosted `pdfjs-dist` v5 worker for CSP-safe HiDPI PDF rendering.
+  - `src/lib/pass61.test.ts`: 5 `node:test` suites covering unified outer margins & 220px/860px Settings layout, stationary opacity-only crossfades, PDF.js worker + CSP + `.pdf` Link routing, 400px inspector rail + `CopyableSpecValue`, and full-view profiles/channels/connections with zero `/bridge?q=` detours.
+- **Modified**:
+  - `src/app/globals.css`: Locked `--arena-page-px: clamp(20px, 2.2vw, 32px)` identically across `compact`, `comfortable`, and `spacious` densities; tuned airy grid spacing (`28px / 48px` comfortable); set Settings desktop layout to `220px minmax(0, 1fr)` with `.arena-settings-column` (`max-width: 860px`).
+  - `src/components/settings/AppearanceSplashSection.tsx`, `src/components/settings/ArenaConnectionSection.tsx`, `src/components/settings/AutopilotChannelsSection.tsx`: Removed Twilight `NOW` text overlap, stacked controls cleanly with `whitespace-nowrap`, and widened the Autopilot channel column.
+  - `src/lib/motion.ts`, `src/components/SettingsWorkspace.tsx`: Added `pointerEvents: "none"` on exiting Settings panels, wrapped tab panels in an overlapping CSS grid (`col-start-1 row-start-1`), and raised scroll-reset threshold to `window.scrollY > 120`.
+  - `next.config.ts`, `src/lib/media-access.ts`, `src/components/viewers/InlinePdfViewer.tsx`: Added `worker-src 'self' blob:` and `frame-src 'self' blob: https:`, PDF-safe `object-src 'self'` CSP (no `sandbox`), and full `pdfjs-dist` v5 HiDPI canvas rendering with `Page X / N`, `75%–200%` zoom, `Document | Cover` toggle, and safe fallback.
+  - `src/lib/types.ts`, `src/lib/arena-bridge-parser.ts`, `src/lib/arena-bridge-core.ts`, `src/lib/arena-bridge.ts`: Preserved `blockCount` on `RemoteArenaChannelRef`, paginated remote block connections up to 3 pages (`per: 50`), always enabled `includeRemoteConnections: true` during channel sync, and added `remotePreviewToBlockSummary`, `hydrateRemoteChannelPreviews`, `inspectRemoteUserBlocks`, and `hydrateAndPersistRemoteBlockConnections`.
+  - `src/app/api/users/[username]/route.ts`, `src/app/api/channels/[slug]/route.ts`, `src/app/api/blocks/[id]/route.ts`: Enabled full-view remote & merged synthetic profiles with channel previews and paginated remote blocks, live unmirrored remote channel browsing (`source: "arena_remote"`) while keeping private local channels fail-closed 404, and lazy persistence of remote block connections on mirrored blocks, cached discovery items, and arena permalinks.
+  - `src/components/BlockLightbox.tsx`: Expanded default inspector rail to `400px` (`min: 300px`, `max: 560px`), wired `CopyableSpecValue` across metadata specs (`Source`, `Dimensions`, `Size`, `Color`, `Camera`, `Lens`, `Exposure`, `Captured`), routed `.pdf` `Link` blocks to `InlinePdfViewer`, added stationary `<AnimatePresence initial={false}>` crossfades for stepping, and unified local + remote Are.na connections as direct in-app visibility-bordered links for both local and discovery blocks.
+  - `src/components/ProfileWorkspace.tsx`, `src/components/ChannelHeader.tsx`, `src/components/ChannelWorkspace.tsx`, `src/components/FollowingWorkspace.tsx`, `src/components/HomeWorkspace.tsx`, `src/components/GroupDetailWorkspace.tsx`, `src/components/NotificationsWorkspace.tsx`: Eliminated `/bridge?q=` detours, added live remote channel pagination and 1-click `Mirror channel` actions.
+  - `src/lib/pass37.test.ts`, `src/lib/pass54.test.ts`, `src/lib/pass57.test.ts`: Reconciled static assertions for unified outer margins, spacious gap curve, and in-app profile/channel links without reducing prior coverage.
+
+### Exact Verification Outputs (Pass 61)
+- **TypeScript (`NODE_OPTIONS="--max-old-space-size=1536" ./node_modules/.bin/tsc --noEmit --incremental false`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **377 pass, 0 fail** across 58 files in `9.71s` (all prior tests + 3 tests in `src/lib/pass60.test.ts` + 5 new tests in `src/lib/pass61.test.ts`).
+- **ESLint (`lint_applet` / `eslint .`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled` (`0 errors`).
+- **Unresolved Items**: None.
+
 
 
 

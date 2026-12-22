@@ -376,7 +376,7 @@ export function SettingsWorkspace() {
       ) {
         window.history.replaceState(null, "", targetUrl);
       }
-      if (window.scrollY > 0) {
+      if (window.scrollY > 120) {
         window.scrollTo({ top: 0, behavior: "auto" });
       }
     }
@@ -534,21 +534,23 @@ export function SettingsWorkspace() {
               </span>
             </div>
 
-            <AnimatePresence initial={false}>
-              <motion.section
-                key={activeSection}
-                id={activeSection}
-                role="tabpanel"
-                aria-labelledby={`settings-tab-${activeSection}`}
-                variants={settingsPanelVariants}
-                initial="hidden"
-                animate="visible"
-                exit="exit"
-                className="arena-settings-section"
-              >
-                {renderActiveSection()}
-              </motion.section>
-            </AnimatePresence>
+            <div className="relative grid min-w-0 items-start">
+              <AnimatePresence initial={false}>
+                <motion.section
+                  key={activeSection}
+                  id={activeSection}
+                  role="tabpanel"
+                  aria-labelledby={`settings-tab-${activeSection}`}
+                  variants={settingsPanelVariants}
+                  initial="hidden"
+                  animate="visible"
+                  exit="exit"
+                  className="arena-settings-section col-start-1 row-start-1 w-full min-w-0"
+                >
+                  {renderActiveSection()}
+                </motion.section>
+              </AnimatePresence>
+            </div>
           </div>
         </div>
       </main>

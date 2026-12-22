@@ -245,6 +245,9 @@ export function buildMediaResponseHeaders(params: {
   if (normalizedExt === ".svg" || baseMime === "image/svg+xml") {
     headers["Content-Security-Policy"] =
       "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+  } else if (normalizedExt === ".pdf" || baseMime === "application/pdf") {
+    headers["Content-Security-Policy"] =
+      "default-src 'none'; object-src 'self'; style-src 'unsafe-inline'";
   } else if (
     normalizedExt === ".html" ||
     normalizedExt === ".htm" ||

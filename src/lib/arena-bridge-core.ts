@@ -63,11 +63,13 @@ import {
 } from "@/lib/sync-dedupe";
 import type {
   ArenaRemoteUserProfile,
+  BlockSummary,
   BridgeInspectResponse,
   BridgeJobProgress,
   BridgeRemoteBlockPreview,
   BridgeRemoteChannelPreview,
   BridgeSyncMode,
+  ChannelSummary,
   RemoteArenaChannelRef,
 } from "@/lib/types";
 
@@ -217,6 +219,12 @@ export function normalizeRemoteChannelRef(
   channel: ArenaChannel
 ): RemoteArenaChannelRef {
   const ownerSlug = getChannelOwnerSlug(channel);
+  const blockCount =
+    typeof channel.counts?.blocks === "number"
+      ? channel.counts.blocks
+      : typeof channel.counts?.contents === "number"
+        ? channel.counts.contents
+        : null;
   return {
     id: channel.id,
     slug: channel.slug,
@@ -224,6 +232,7 @@ export function normalizeRemoteChannelRef(
     ownerUsername: ownerSlug,
     visibility: mapArenaVisibility(channel.visibility),
     url: buildArenaChannelUrl(channel.slug, ownerSlug),
+    ...(blockCount !== null ? { blockCount } : {}),
   };
 }
 
@@ -435,17 +444,249 @@ export function normalizeRemoteBlock(
   };
 }
 
-async function fetchRemoteBlockConnectionsSafe(
+export async function fetchRemoteBlockConnectionsSafe(
   client: ArenaV3Client,
-  blockId: number
+  blockId: number,
+  options?: { maxPages?: number; per?: number }
 ): Promise<RemoteArenaChannelRef[]> {
+  const maxPages = Math.min(5, Math.max(1, options?.maxPages ?? 3));
+  const per = Math.min(100, Math.max(1, options?.per ?? 50));
+  const collected: RemoteArenaChannelRef[] = [];
+  const seen = new Set<number>();
+
   try {
-    const response = await client.blocks.connections(blockId, {
-      per: DEFAULT_INTERACTIVE_PER,
+    for (let page = 1; page <= maxPages; page += 1) {
+      const response = await client.blocks.connections(blockId, {
+        page,
+        per,
+      });
+      const items = response.data ?? [];
+      for (const ch of items) {
+        const ref = normalizeRemoteChannelRef(ch);
+        if (!seen.has(ref.id)) {
+          seen.add(ref.id);
+          collected.push(ref);
+        }
+      }
+      if (!response.meta?.has_more_pages || items.length === 0) {
+        break;
+      }
+    }
+    return collected;
+  } catch {
+    return collected;
+  }
+}
+
+export function remotePreviewToBlockSummary(
+  preview: BridgeRemoteBlockPreview
+): BlockSummary {
+  const nowIso = new Date().toISOString();
+  const createdIso = preview.createdAt || preview.updatedAt || nowIso;
+  const updatedIso = preview.updatedAt || createdIso;
+  const authorSlug = (preview.authorSlug || preview.authorName || "arena")
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "") || "arena";
+
+  const fallbackMediaUrls = Array.from(
+    new Set(
+      [preview.previewImageUrl, preview.thumbnailUrl].filter(
+        (u): u is string => typeof u === "string" && isSafeHttpUrl(u)
+      )
+    )
+  );
+
+  const localFilePath =
+    preview.type === "Attachment" && preview.attachmentUrl
+      ? preview.attachmentUrl
+      : preview.previewImageUrl || preview.thumbnailUrl || null;
+  const thumbFilePath = preview.thumbnailUrl || preview.previewImageUrl || null;
+  const mimeType =
+    preview.type === "Attachment"
+      ? preview.attachmentContentType || preview.imageContentType || null
+      : preview.imageContentType || preview.attachmentContentType || null;
+
+  return {
+    id: `arena-${preview.arenaBlockId}`,
+    authorId: `arena-remote-${authorSlug}`,
+    authorUsername: authorSlug,
+    authorFullName: preview.authorName || authorSlug,
+    type: preview.type,
+    origin: "arena_bridged",
+    title: preview.title,
+    descriptionMd: preview.descriptionMd,
+    contentMd: preview.contentMd,
+    sourceUrl: preview.sourceUrl,
+    embedHtml: preview.embedHtml,
+    altText: null,
+    localFilePath,
+    thumbFilePath,
+    fallbackMediaUrls,
+    mimeType,
+    fileSizeBytes: preview.attachmentFileSize ?? null,
+    width: null,
+    height: null,
+    linkedChannelId: null,
+    linkedChannel: null,
+    arenaBlockId: preview.arenaBlockId,
+    arenaSourceUrl: preview.arenaUrl || buildArenaBlockUrl(preview.arenaBlockId),
+    syncState: "synced",
+    localVerifiedSha256: null,
+    onlinePrunedAt: null,
+    protectFromPrune: false,
+    createdAt: createdIso,
+    updatedAt: updatedIso,
+    ownership: "external_arena",
+    canEdit: false,
+    canDelete: false,
+    canShield: false,
+    canPushToArena: false,
+  };
+}
+
+export async function hydrateRemoteChannelPreviews(
+  channelsList: ChannelSummary[],
+  options?: {
+    actorUserId?: string | null;
+    maxChannels?: number;
+    perChannel?: number;
+    concurrency?: number;
+  }
+): Promise<Map<string, BlockSummary[]>> {
+  const result = new Map<string, BlockSummary[]>();
+  const maxChannels = Math.min(24, Math.max(1, options?.maxChannels ?? 12));
+  const perChannel = Math.min(6, Math.max(1, options?.perChannel ?? 3));
+  const concurrency = Math.min(6, Math.max(1, options?.concurrency ?? 4));
+
+  const targets = channelsList
+    .filter(
+      (ch) =>
+        (ch.previewBlocks?.length ?? 0) === 0 &&
+        ch.blockCount > 0 &&
+        Boolean(ch.arenaSlug || ch.slug)
+    )
+    .slice(0, maxChannels);
+
+  if (targets.length === 0) return result;
+
+  const client = await createArenaV3ClientForUser(options?.actorUserId ?? null, {
+    mode: "interactive",
+  });
+
+  let cursor = 0;
+  const workerCount = Math.min(concurrency, targets.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < targets.length) {
+        const ch = targets[cursor++];
+        const targetSlug = ch.arenaSlug || ch.slug;
+        try {
+          const contents = await client.channels.contents(targetSlug, {
+            page: 1,
+            per: perChannel + 2,
+            sort: "position_desc",
+          });
+          const previews: BlockSummary[] = [];
+          for (const item of contents.data ?? []) {
+            if (item.type === "Channel") continue;
+            previews.push(remotePreviewToBlockSummary(normalizeRemoteBlock(item)));
+            if (previews.length >= perChannel) break;
+          }
+          if (previews.length > 0) {
+            result.set(ch.id, previews);
+          }
+        } catch {
+          // Soft-fail individual channel preview fetches so profile stays responsive
+        }
+      }
+    })
+  );
+
+  return result;
+}
+
+export async function inspectRemoteUserBlocks(
+  slug: string,
+  options?: {
+    page?: number;
+    per?: number;
+    actorUserId?: string | null;
+  }
+): Promise<{
+  blocks: BlockSummary[];
+  totalCount: number;
+  hasMorePages: boolean;
+}> {
+  const page = Math.max(1, options?.page ?? 1);
+  const per = Math.min(100, Math.max(1, options?.per ?? 48));
+  const client = await createArenaV3ClientForUser(options?.actorUserId ?? null, {
+    mode: "interactive",
+  });
+
+  const contents = await client.users.contents(slug, {
+    type: "Block",
+    page,
+    per,
+  });
+
+  const mapped: BlockSummary[] = [];
+  for (const item of contents.data ?? []) {
+    if (item.type === "Channel") continue;
+    mapped.push(remotePreviewToBlockSummary(normalizeRemoteBlock(item)));
+  }
+
+  return {
+    blocks: mapped,
+    totalCount: contents.meta?.total_count ?? mapped.length,
+    hasMorePages: Boolean(contents.meta?.has_more_pages),
+  };
+}
+
+const REMOTE_CONNECTIONS_HYDRATE_TIMEOUT_MS = 4_500;
+
+export async function hydrateAndPersistRemoteBlockConnections(params: {
+  arenaBlockId: number;
+  localBlockId?: string | null;
+  existingSnapshot?: Record<string, unknown> | null;
+  actorUserId?: string | null;
+}): Promise<RemoteArenaChannelRef[]> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const client = await createArenaV3ClientForUser(params.actorUserId ?? null, {
+      mode: "interactive",
     });
-    return (response.data ?? []).map(normalizeRemoteChannelRef);
+
+    const remoteConnections = await Promise.race([
+      fetchRemoteBlockConnectionsSafe(client, params.arenaBlockId, {
+        maxPages: 3,
+        per: 50,
+      }),
+      new Promise<RemoteArenaChannelRef[]>((resolve) => {
+        timer = setTimeout(() => resolve([]), REMOTE_CONNECTIONS_HYDRATE_TIMEOUT_MS);
+      }),
+    ]);
+
+    if (params.localBlockId && !isDemoModeEnabled()) {
+      const nextSnapshot: Record<string, unknown> = {
+        ...(params.existingSnapshot && typeof params.existingSnapshot === "object"
+          ? params.existingSnapshot
+          : {}),
+        remoteConnections,
+        remoteConnectionsHydratedAt: new Date().toISOString(),
+      };
+      await db
+        .update(blocks)
+        .set({ arenaSnapshotJson: nextSnapshot })
+        .where(eq(blocks.id, params.localBlockId))
+        .catch(() => undefined);
+    }
+
+    return remoteConnections;
   } catch {
     return [];
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -2310,8 +2551,8 @@ export async function syncArenaChannel(
         fallbackExternalAuthorId: isExternalChannel ? channelOwnerId : null,
         myArenaSlug: resolvedActorCred.arenaUsername ?? null,
         forceRefresh: params.forceFull,
-        // Fetch remote connections for small/medium channels; stay budget-friendly on huge boards
-        includeRemoteConnections: totalExpected <= 40,
+        // Always mirror remote channel connections so mirrored blocks browse like Are.na
+        includeRemoteConnections: true,
       });
 
       if (mirrorRes.alreadyMirrored) {

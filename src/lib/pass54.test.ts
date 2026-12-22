@@ -115,7 +115,8 @@ describe("Pass 54 — Explore media serving, GIF preservation, CDN auto-heal & L
     });
     assert.equal(binPdf["Content-Disposition"], "inline");
     assert.equal(binPdf["Content-Type"], "application/pdf");
-    assert.equal(binPdf["Content-Security-Policy"], undefined);
+    assert.match(binPdf["Content-Security-Policy"] ?? "", /object-src 'self'/);
+    assert.doesNotMatch(binPdf["Content-Security-Policy"] ?? "", /sandbox/);
 
     const unknownBin = buildMediaResponseHeaders({
       ext: ".bin",

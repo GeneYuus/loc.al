@@ -84,12 +84,12 @@
   --arena-radius-pill: 9999px;
   --arena-shadow-1: 0px 0px 20px 0px var(--arena-fg-shadow);
 
-  /* Site-wide Visual Spacing & Density tokens (default: comfortable, fluid Pass 57) */
-  --arena-page-px: clamp(20px, 4vw, 65px);
-  --arena-page-pt: clamp(24px, 3vw, 36px);
-  --arena-section-gap: clamp(20px, 2.8vw, 36px);
-  --arena-grid-gap-x: 22px;
-  --arena-grid-gap-y: 40px;
+  /* Site-wide Visual Spacing & Density tokens (default: comfortable, unified Are.na outer margins Pass 61) */
+  --arena-page-px: clamp(20px, 2.2vw, 32px);
+  --arena-page-pt: clamp(24px, 2.6vw, 36px);
+  --arena-section-gap: clamp(24px, 2.8vw, 38px);
+  --arena-grid-gap-x: 28px;
+  --arena-grid-gap-y: 48px;
   --arena-grid-min-col: 260px;
 
   /* @aredotna/tokens optical blend mode (light) */
@@ -375,42 +375,38 @@
   --arena-glass-pill-shadow: var(--spec-shadow-pill);
 }
 
-/* Site-wide Visual Spacing & Density tiers (Pass 37, fluid clamp Pass 57) */
+/* Site-wide Visual Spacing & Density tiers (Pass 37, unified outer margins Pass 61) */
 [data-density="compact"] {
-  --arena-page-px: clamp(16px, 2.8vw, 44px);
-  --arena-page-pt: clamp(20px, 2vw, 24px);
-  --arena-section-gap: clamp(16px, 2vw, 24px);
-  --arena-grid-gap-x: 14px;
-  --arena-grid-gap-y: 24px;
-  --arena-grid-min-col: 200px;
+  --arena-page-pt: clamp(18px, 2vw, 24px);
+  --arena-section-gap: clamp(18px, 2vw, 24px);
+  --arena-grid-gap-x: 18px;
+  --arena-grid-gap-y: 30px;
+  --arena-grid-min-col: 205px;
 }
 
 [data-density="spacious"] {
-  --arena-page-px: clamp(28px, 5.2vw, 85px);
-  --arena-page-pt: clamp(32px, 3.8vw, 48px);
+  --arena-page-pt: clamp(28px, 3.2vw, 44px);
   --arena-section-gap: clamp(28px, 3.5vw, 44px);
-  --arena-grid-gap-x: 32px;
-  --arena-grid-gap-y: 56px;
+  --arena-grid-gap-x: 36px;
+  --arena-grid-gap-y: 64px;
   --arena-grid-min-col: 310px;
 }
 
 @media (max-width: 520px) {
   :root,
   [data-density="comfortable"] {
-    --arena-page-px: 20px;
-    --arena-page-pt: calc(env(safe-area-inset-top) + 32px);
+    --arena-page-px: 16px;
+    --arena-page-pt: calc(env(safe-area-inset-top) + 28px);
     --arena-grid-min-col: 155px;
   }
 
   [data-density="compact"] {
-    --arena-page-px: 16px;
     --arena-page-pt: calc(env(safe-area-inset-top) + 20px);
     --arena-grid-min-col: 145px;
   }
 
   [data-density="spacious"] {
-    --arena-page-px: 28px;
-    --arena-page-pt: calc(env(safe-area-inset-top) + 44px);
+    --arena-page-pt: calc(env(safe-area-inset-top) + 36px);
     --arena-grid-min-col: 165px;
   }
 }
@@ -518,8 +514,8 @@
 
   .arena-settings-grid {
     display: grid;
-    grid-template-columns: repeat(12, minmax(0, 1fr));
-    gap: var(--arena-space-3);
+    grid-template-columns: 220px minmax(0, 1fr);
+    gap: clamp(28px, 3.5vw, 56px);
     align-items: start;
   }
 
@@ -530,43 +526,29 @@
   }
 
   .arena-settings-rail {
-    grid-column: span 3 / span 3;
     position: sticky;
     top: 72px;
     align-self: start;
-  }
-
-  @media (min-width: 1801px) {
-    .arena-settings-rail {
-      grid-column: span 4 / span 4;
-    }
+    min-width: 0;
   }
 
   @media (max-width: 900px) {
     .arena-settings-rail {
-      grid-column: span 12 / span 12;
       position: static;
     }
   }
 
   .arena-settings-column {
-    grid-column: span 6 / span 6;
     display: flex;
     flex-direction: column;
     gap: var(--arena-space-6);
     min-width: 0;
-    max-width: 720px;
-  }
-
-  @media (min-width: 1801px) {
-    .arena-settings-column {
-      grid-column: span 4 / span 4;
-    }
+    width: 100%;
+    max-width: 860px;
   }
 
   @media (max-width: 900px) {
     .arena-settings-column {
-      grid-column: span 12 / span 12;
       max-width: none;
     }
   }
@@ -584,8 +566,8 @@
     color: var(--arena-fg-secondary);
     cursor: pointer;
     text-align: left;
-    transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
-      color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+    transition: background-color 130ms cubic-bezier(0.2, 0, 0, 1),
+      color 130ms cubic-bezier(0.2, 0, 0, 1);
   }
 
   .arena-settings-nav-item:hover {

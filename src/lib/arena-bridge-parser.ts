@@ -212,22 +212,68 @@ export function extractRemoteChannelsFromSnapshot(
   snapshot: Record<string, unknown> | null | undefined
 ): RemoteArenaChannelRef[] {
   if (!snapshot || typeof snapshot !== "object") return [];
-  const rawList = snapshot.remoteConnections;
-  if (!Array.isArray(rawList)) return [];
+  const rawList = Array.isArray(snapshot.remoteConnections)
+    ? snapshot.remoteConnections
+    : Array.isArray(snapshot.connections)
+      ? snapshot.connections
+      : null;
+  if (!rawList) return [];
 
   const refs: RemoteArenaChannelRef[] = [];
+  const seenIds = new Set<number>();
   for (const item of rawList) {
     if (!item || typeof item !== "object") continue;
     const record = item as Record<string, unknown>;
     const id = typeof record.id === "number" ? record.id : null;
     const slug = typeof record.slug === "string" ? record.slug : null;
     const title = typeof record.title === "string" ? record.title : null;
-    if (!id || !slug || !title) continue;
+    if (!id || !slug || !title || seenIds.has(id)) continue;
+    seenIds.add(id);
 
+    const ownerObj =
+      record.owner && typeof record.owner === "object"
+        ? (record.owner as Record<string, unknown>)
+        : null;
+    const userObj =
+      record.user && typeof record.user === "object"
+        ? (record.user as Record<string, unknown>)
+        : null;
     const ownerUsername =
-      typeof record.ownerUsername === "string" ? record.ownerUsername : null;
-    const visibility =
-      typeof record.visibility === "string" ? record.visibility : "closed";
+      typeof record.ownerUsername === "string" && record.ownerUsername.trim()
+        ? record.ownerUsername.trim()
+        : typeof ownerObj?.slug === "string" && ownerObj.slug.trim()
+          ? ownerObj.slug.trim()
+          : typeof userObj?.slug === "string" && userObj.slug.trim()
+            ? userObj.slug.trim()
+            : null;
+
+    const rawVisibility =
+      typeof record.visibility === "string"
+        ? record.visibility
+        : typeof record.status === "string"
+          ? record.status
+          : "closed";
+    const visibility = mapArenaVisibility(rawVisibility);
+
+    const countsObj =
+      record.counts && typeof record.counts === "object"
+        ? (record.counts as Record<string, unknown>)
+        : null;
+    const rawBlockCount =
+      typeof record.blockCount === "number"
+        ? record.blockCount
+        : typeof record.length === "number"
+          ? record.length
+          : typeof countsObj?.blocks === "number"
+            ? countsObj.blocks
+            : typeof countsObj?.contents === "number"
+              ? countsObj.contents
+              : null;
+    const blockCount =
+      rawBlockCount !== null && Number.isFinite(rawBlockCount)
+        ? Math.max(0, Math.floor(rawBlockCount))
+        : null;
+
     const url =
       typeof record.url === "string" && record.url.startsWith("https://www.are.na/")
         ? record.url
@@ -240,6 +286,7 @@ export function extractRemoteChannelsFromSnapshot(
       ownerUsername,
       visibility,
       url,
+      ...(blockCount !== null ? { blockCount } : {}),
     });
   }
 

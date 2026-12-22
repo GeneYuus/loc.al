@@ -50,7 +50,8 @@ const nextConfig: NextConfig = {
         ? "script-src 'self' 'unsafe-inline'"
         : "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
       "connect-src 'self' blob: https: http: ws: wss:",
-      "frame-src 'self' https:",
+      "worker-src 'self' blob:",
+      "frame-src 'self' blob: https:",
     ];
     if (enforceFrameAncestors) {
       cspDirectives.push("frame-ancestors 'self'");

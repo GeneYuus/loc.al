@@ -561,8 +561,8 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
               Nothing found for this filter
             </p>
             <p className="mt-1.5 text-xs text-arena-fg-muted">
-              Connect your Are.na account in Settings or inspect another
-              Are.na profile in the Bridge.
+              Connect your Are.na account in Settings to browse the channels,
+              people, and groups you follow.
             </p>
           </div>
         ) : (
@@ -585,7 +585,11 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
                       className="group flex min-w-0 flex-col"
                     >
                       <Link
-                        href={`/bridge?q=${encodeURIComponent(ch.arenaUrl)}`}
+                        href={
+                          ch.localImport?.imported
+                            ? `/${encodeURIComponent(ch.localImport.localOwnerUsername)}/${encodeURIComponent(ch.localImport.localChannelSlug)}`
+                            : `/${encodeURIComponent(ch.ownerSlug || "are.na")}/${encodeURIComponent(ch.slug)}`
+                        }
                         className={cn(
                           "flex aspect-square w-full flex-col items-center justify-center rounded-[var(--arena-radius-1)] border bg-arena-bg p-5 text-center transition-colors hover:bg-arena-surface/35",
                           VISIBILITY_BORDER[ch.visibility]
@@ -645,10 +649,10 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
                           </Link>
                         ) : (
                           <Link
-                            href={`/bridge?q=${encodeURIComponent(ch.arenaUrl)}`}
+                            href={`/${encodeURIComponent(ch.ownerSlug || "are.na")}/${encodeURIComponent(ch.slug)}`}
                             className="transition-colors hover:text-arena-fg hover:underline"
                           >
-                            Inspect
+                            Open
                           </Link>
                         )}
                       </div>
@@ -690,7 +694,7 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-baseline gap-x-2">
                             <Link
-                              href={`/bridge?q=${encodeURIComponent(`@${u.slug}`)}`}
+                              href={`/${encodeURIComponent(u.slug)}`}
                               className="truncate text-sm font-medium text-arena-fg hover:underline"
                             >
                               {u.name}
@@ -715,10 +719,10 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
                           ·
                         </span>
                         <Link
-                          href={`/bridge?q=${encodeURIComponent(`@${u.slug}`)}`}
+                          href={`/${encodeURIComponent(u.slug)}`}
                           className="inline-flex items-center gap-1 font-medium text-arena-fg hover:underline"
                         >
-                          <span>Inspect</span>
+                          <span>View profile</span>
                           <ArrowRight className="h-3 w-3" aria-hidden="true" />
                         </Link>
                         <a

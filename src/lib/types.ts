@@ -112,6 +112,7 @@ export interface RemoteArenaChannelRef {
   ownerUsername: string | null;
   visibility: string;
   url: string;
+  blockCount?: number | null;
 }
 
 export interface ChannelSummary {
@@ -232,6 +233,9 @@ export interface BlockDetail extends BlockSummary {
 }
 
 export interface ChannelDetail extends ChannelSummary {
+  source?: "local" | "arena_remote";
+  arenaUrl?: string | null;
+  hasMoreRemotePages?: boolean;
   connections: ConnectionWithBlock[];
 }
 
@@ -461,6 +465,10 @@ export interface FeedResponse {
 
 export interface ProfileResponse {
   source?: "local" | "arena_remote";
+  mergedArenaRemote?: boolean;
+  channelsPage?: number;
+  channelsHasMore?: boolean;
+  remoteBlocksHasMore?: boolean;
   user: UserSummary & {
     createdAt: string;
     avatarUrl?: string | null;

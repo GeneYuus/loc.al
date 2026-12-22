@@ -457,7 +457,7 @@ export function AutopilotChannelsSection({
                       const channelOwner = ch.ownerUsername || ownerUsername;
                       return (
                         <tr key={ch.id}>
-                          <td className="max-w-[220px] py-2.5 pr-3">
+                          <td className="min-w-[160px] max-w-[260px] py-3 pr-4">
                             <Link
                               href={`/${encodeURIComponent(channelOwner)}/${encodeURIComponent(ch.slug)}`}
                               className="inline-flex max-w-full items-center gap-1.5 font-medium text-arena-fg hover:underline"
@@ -470,10 +470,10 @@ export function AutopilotChannelsSection({
                               <span className="truncate">{ch.title}</span>
                             </Link>
                           </td>
-                          <td className="arena-mono-axis px-3 py-2.5 text-right text-arena-fg-muted">
+                          <td className="arena-mono-axis px-3 py-3 text-right text-arena-fg-muted">
                             {ch.blockCount}
                           </td>
-                          <td className="px-3 py-2.5">
+                          <td className="px-3 py-3">
                             <div className="inline-flex flex-wrap gap-1">
                               {SYNC_MODE_OPTIONS.map((opt) => {
                                 const active = ch.bridgeSyncMode === opt.value;
@@ -491,7 +491,7 @@ export function AutopilotChannelsSection({
                                       })
                                     }
                                     className={cn(
-                                      "cursor-pointer rounded-[var(--arena-radius-1)] border px-2 py-0.5 text-[11px] transition-colors disabled:cursor-not-allowed disabled:opacity-45",
+                                      "cursor-pointer whitespace-nowrap rounded-[var(--arena-radius-1)] border px-2 py-0.5 text-[11px] transition-colors disabled:cursor-not-allowed disabled:opacity-45",
                                       active
                                         ? "border-arena-fg bg-arena-fg font-medium text-arena-bg"
                                         : "border-arena-border bg-arena-bg text-arena-fg-secondary hover:border-arena-border-strong hover:text-arena-fg"

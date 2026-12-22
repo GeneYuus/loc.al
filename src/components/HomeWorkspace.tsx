@@ -1723,7 +1723,7 @@ export function HomeWorkspace() {
                     localUsernameByLower.get(actorSlugLower) ?? null;
                   const actorHref = mirroredActorUsername
                     ? `/${encodeURIComponent(mirroredActorUsername)}`
-                    : `/bridge?q=${encodeURIComponent(`@${group.actor.slug}`)}`;
+                    : `/${encodeURIComponent(group.actor.slug)}`;
 
                   let targetChannelHref: string | null = null;
                   if (targetChannel) {
@@ -1738,7 +1738,9 @@ export function HomeWorkspace() {
                       ? `/${encodeURIComponent(
                           mirroredChannel.ownerUsername
                         )}/${encodeURIComponent(mirroredChannel.slug)}`
-                      : `/bridge?q=${encodeURIComponent(targetChannel.arenaUrl)}`;
+                      : `/${encodeURIComponent(
+                          targetChannel.ownerSlug || group.actor.slug || "are.na"
+                        )}/${encodeURIComponent(targetChannel.slug)}`;
                   }
 
                   const isConnectionAction =

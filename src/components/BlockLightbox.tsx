@@ -9,7 +9,7 @@ import React, {
   useSyncExternalStore,
 } from "react";
 import Link from "next/link";
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowRight,
   Check,
@@ -30,6 +30,7 @@ import {
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { ConnectPopover } from "@/components/ConnectPopover";
+import { CopyableSpecValue } from "@/components/CopyableSpecValue";
 import {
   EditToggleModal,
   type EditToggleModalSection,
@@ -71,6 +72,7 @@ import type {
   BridgeJobStatus,
   ChannelSummary,
   DiscoveryFeedItem,
+  RemoteArenaChannelRef,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import {
@@ -145,8 +147,8 @@ function formatFileSize(bytes: number | null): string {
 }
 
 const SIDEBAR_WIDTH_STORAGE_KEY = "loc-al-block-sidebar-width";
-const DEFAULT_SIDEBAR_WIDTH = 350;
-const MIN_SIDEBAR_WIDTH = 280;
+const DEFAULT_SIDEBAR_WIDTH = 400;
+const MIN_SIDEBAR_WIDTH = 300;
 const MAX_SIDEBAR_WIDTH = 560;
 
 function clampSidebarWidth(width: number): number {
@@ -316,6 +318,10 @@ export function BlockLightbox({
   const [discConnecting, setDiscConnecting] = useState(false);
   const [discConnectMsg, setDiscConnectMsg] = useState<string | null>(null);
   const [discConnectErr, setDiscConnectErr] = useState<string | null>(null);
+  const [discRemoteConnState, setDiscRemoteConnState] = useState<{
+    key: string;
+    channels: RemoteArenaChannelRef[];
+  } | null>(null);
 
   const bridgeWriteEnabled = arenaConnection?.scope === "write";
   const [pushJob, setPushJob] = useState<BridgeJobStatus | null>(null);
@@ -529,6 +535,46 @@ export function BlockLightbox({
       cancelled = true;
     };
   }, [isEphemeralDiscovery, connectOpen]);
+
+  const discConnKey =
+    isEphemeralDiscovery && typeof discoveryItem?.arenaBlockId === "number"
+      ? `arena-${discoveryItem.arenaBlockId}`
+      : null;
+
+  useEffect(() => {
+    if (!discConnKey) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    fetch(`/api/blocks/${encodeURIComponent(discConnKey)}`, {
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? safeReadJson<{ block?: BlockDetail }>(res) : null))
+      .then((payload) => {
+        if (cancelled) return;
+        setDiscRemoteConnState({
+          key: discConnKey,
+          channels: payload?.block?.remoteChannels ?? [],
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setDiscRemoteConnState({ key: discConnKey, channels: [] });
+        }
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [discConnKey]);
+
+  const discRemoteChannels =
+    discConnKey && discRemoteConnState?.key === discConnKey
+      ? discRemoteConnState.channels
+      : [];
+  const discRemoteConnLoading = Boolean(
+    discConnKey && discRemoteConnState?.key !== discConnKey
+  );
 
   const pushJobId = pushJob?.jobId ?? null;
   const isPushActive =
@@ -1202,12 +1248,25 @@ export function BlockLightbox({
     return ordered;
   }, [activeHealedMedia, block, discoveryItem, isEphemeralDiscovery, previewImageUrl]);
 
-  // Auto-heal remote S3/Are.na PDFs into local same-origin storage so inline framing always works
+  const rawSourceUrl = isEphemeralDiscovery
+    ? discoveryItem!.sourceUrl
+    : blockPresentation?.safeSourceUrl ?? block?.sourceUrl;
+  const safeSourceUrl = isSafeHttpUrl(rawSourceUrl) ? rawSourceUrl : null;
+
+  const isLinkPdf = Boolean(
+    displayType === "Link" &&
+      (blockPresentation?.isPdfFile ||
+        (safeSourceUrl && /\.pdf(?:$|\?|#)/i.test(safeSourceUrl)))
+  );
+
+  const effectivePdfSourceUrl = originalMediaUrl || (isLinkPdf ? safeSourceUrl : null);
+
+  // Auto-heal remote S3/Are.na PDFs into local same-origin storage so inline rendering always works
   const pdfNeedsLocalHeal = Boolean(
-    displayType === "Attachment" &&
-      blockPresentation?.isPdfFile &&
-      originalMediaUrl &&
-      /^https?:\/\//i.test(originalMediaUrl) &&
+    (displayType === "Attachment" || isLinkPdf) &&
+      (blockPresentation?.isPdfFile || isLinkPdf) &&
+      effectivePdfSourceUrl &&
+      /^https?:\/\//i.test(effectivePdfSourceUrl) &&
       !activeHealedMedia?.localMediaUrl &&
       (isEphemeralDiscovery
         ? Boolean(discoveryItem?.discoveryItemId || discoveryItem?.arenaBlockId)
@@ -1242,11 +1301,6 @@ export function BlockLightbox({
         /\.epub(?:\?|$|#)/i.test(originalMediaUrl ?? "") ||
         /\.epub$/i.test((displayTitle ?? "").trim()))
   );
-
-  const rawSourceUrl = isEphemeralDiscovery
-    ? discoveryItem!.sourceUrl
-    : blockPresentation?.safeSourceUrl ?? block?.sourceUrl;
-  const safeSourceUrl = isSafeHttpUrl(rawSourceUrl) ? rawSourceUrl : null;
 
   const rawArenaUrl = isEphemeralDiscovery
     ? discoveryItem!.arenaBlockId
@@ -1499,6 +1553,27 @@ export function BlockLightbox({
 
             {/* LINK */}
             {displayType === "Link" && (() => {
+              if (isLinkPdf && effectivePdfSourceUrl) {
+                return (
+                  <div className="flex w-full max-w-4xl flex-col items-center gap-4 px-4 min-[521px]:px-0">
+                    <InlinePdfViewer
+                      url={effectivePdfSourceUrl}
+                      title={displayTitle || "PDF Document"}
+                      fileSizeBytes={block?.fileSizeBytes}
+                      coverImageUrl={
+                        previewImageUrl && previewImageUrl !== effectivePdfSourceUrl
+                          ? previewImageUrl
+                          : imageFallbackUrls.find((u) => u !== effectivePdfSourceUrl) ?? null
+                      }
+                      coverFallbackUrls={imageFallbackUrls.filter(
+                        (u) => u !== effectivePdfSourceUrl
+                      )}
+                      arenaUrl={arenaProvenanceUrl}
+                      healing={isHealingPdf}
+                    />
+                  </div>
+                );
+              }
               const linkIdx =
                 linkPreviewIdx.key === currentItemKey ? linkPreviewIdx.index : 0;
               const linkPreviewSrc = imageFallbackUrls[linkIdx] ?? null;
@@ -1821,7 +1896,7 @@ export function BlockLightbox({
           isWide
             ? {
                 width:
-                  "min(var(--sidebar-width, 380px), calc(100% - 160px))",
+                  "min(var(--sidebar-width, 400px), calc(100% - 160px))",
               }
             : undefined
         }
@@ -2001,55 +2076,75 @@ export function BlockLightbox({
                     <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
                       <dt className="shrink-0">By</dt>
                       <dd className="min-w-0 truncate text-right font-semibold text-arena-fg">
-                        {!isEphemeralDiscovery && block?.authorUsername ? (
-                          <Link
-                            href={`/${encodeURIComponent(block.authorUsername)}`}
-                            onClick={() => onNavigate?.()}
-                            className="hover:underline"
-                          >
-                            {displayAuthor}
-                          </Link>
-                        ) : (
-                          displayAuthor
-                        )}
+                        {(() => {
+                          const authorProfileSlug = !isEphemeralDiscovery
+                            ? (block?.authorUsername ?? null)
+                            : (discoveryItem?.authorSlug ?? null);
+                          return authorProfileSlug ? (
+                            <Link
+                              href={`/${encodeURIComponent(authorProfileSlug)}`}
+                              onClick={() => onNavigate?.()}
+                              className="hover:underline"
+                            >
+                              {displayAuthor}
+                            </Link>
+                          ) : (
+                            displayAuthor
+                          );
+                        })()}
                       </dd>
                     </div>
 
                     {safeSourceUrl && (
-                      <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                      <div className="flex items-center justify-between gap-3 border-b border-arena-border/60 py-1 text-[0.78125rem] text-arena-fg-muted">
                         <dt className="shrink-0">Source</dt>
-                        <dd className="min-w-0 truncate text-right font-semibold text-arena-fg">
+                        <dd className="flex min-w-0 items-center justify-end gap-1.5 text-right font-semibold text-arena-fg">
+                          <CopyableSpecValue
+                            value={safeSourceUrl}
+                            displayText={formatSourceDisplay(safeSourceUrl)}
+                            label="Source URL"
+                            className="font-semibold text-arena-fg"
+                          />
                           <a
                             href={safeSourceUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="hover:underline"
+                            aria-label="Open source URL in new tab"
+                            className="shrink-0 p-0.5 text-arena-fg-subtle transition-colors hover:text-arena-fg"
                           >
-                            {formatSourceDisplay(safeSourceUrl)}
+                            <ExternalLink className="h-3 w-3" aria-hidden="true" />
                           </a>
                         </dd>
                       </div>
                     )}
 
                     {dimensionsLabel && (
-                      <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                      <div className="flex items-center justify-between gap-4 border-b border-arena-border/60 py-1 text-[0.78125rem] text-arena-fg-muted">
                         <dt className="shrink-0">Dimensions</dt>
-                        <dd className="arena-mono-axis min-w-0 truncate text-right text-arena-fg-secondary">
-                          {dimensionsLabel}
+                        <dd className="flex min-w-0 justify-end">
+                          <CopyableSpecValue
+                            value={dimensionsLabel}
+                            label="Dimensions"
+                            className="arena-mono-axis text-arena-fg-secondary"
+                          />
                         </dd>
                       </div>
                     )}
 
                     {block?.fileSizeBytes && (
-                      <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                      <div className="flex items-center justify-between gap-4 border-b border-arena-border/60 py-1 text-[0.78125rem] text-arena-fg-muted">
                         <dt className="shrink-0">Size</dt>
-                        <dd className="arena-mono-axis min-w-0 truncate text-right text-arena-fg-secondary">
-                          {formatFileSize(block.fileSizeBytes)}
+                        <dd className="flex min-w-0 justify-end">
+                          <CopyableSpecValue
+                            value={formatFileSize(block.fileSizeBytes)}
+                            label="File size"
+                            className="arena-mono-axis text-arena-fg-secondary"
+                          />
                         </dd>
                       </div>
                     )}
 
-                    {/* EXIF, Color Profile & Technical Specs (hairline <dl> rows, zero pills) */}
+                    {/* EXIF, Color Profile & Technical Specs (hairline <dl> rows, hover-reveal & click-to-copy) */}
                     {inspection?.imageSpecs && (() => {
                       const specs = inspection.imageSpecs;
                       const colorLabel = [
@@ -2085,51 +2180,62 @@ export function BlockLightbox({
                       return (
                         <>
                           {colorLabel && (
-                            <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                            <div className="flex items-center justify-between gap-4 border-b border-arena-border/60 py-1 text-[0.78125rem] text-arena-fg-muted">
                               <dt className="shrink-0">Color</dt>
-                              <dd
-                                title={colorLabel}
-                                className="arena-mono-axis min-w-0 truncate text-right text-arena-fg-secondary"
-                              >
-                                {colorLabel}
+                              <dd className="flex min-w-0 justify-end">
+                                <CopyableSpecValue
+                                  value={colorLabel}
+                                  label="Color profile"
+                                  className="arena-mono-axis text-arena-fg-secondary"
+                                />
                               </dd>
                             </div>
                           )}
                           {cameraLabel && (
-                            <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                            <div className="flex items-center justify-between gap-4 border-b border-arena-border/60 py-1 text-[0.78125rem] text-arena-fg-muted">
                               <dt className="shrink-0">Camera</dt>
-                              <dd
-                                title={cameraLabel}
-                                className="min-w-0 truncate text-right text-arena-fg-secondary"
-                              >
-                                {cameraLabel}
+                              <dd className="flex min-w-0 justify-end">
+                                <CopyableSpecValue
+                                  value={cameraLabel}
+                                  label="Camera"
+                                  className="text-arena-fg-secondary"
+                                />
                               </dd>
                             </div>
                           )}
                           {specs.lensModel && (
-                            <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                            <div className="flex items-center justify-between gap-4 border-b border-arena-border/60 py-1 text-[0.78125rem] text-arena-fg-muted">
                               <dt className="shrink-0">Lens</dt>
-                              <dd
-                                title={specs.lensModel}
-                                className="min-w-0 truncate text-right text-arena-fg-secondary"
-                              >
-                                {specs.lensModel}
+                              <dd className="flex min-w-0 justify-end">
+                                <CopyableSpecValue
+                                  value={specs.lensModel}
+                                  label="Lens"
+                                  className="text-arena-fg-secondary"
+                                />
                               </dd>
                             </div>
                           )}
                           {exposureLabel && (
-                            <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                            <div className="flex items-center justify-between gap-4 border-b border-arena-border/60 py-1 text-[0.78125rem] text-arena-fg-muted">
                               <dt className="shrink-0">Exposure</dt>
-                              <dd className="arena-mono-axis min-w-0 truncate text-right text-arena-fg-secondary">
-                                {exposureLabel}
+                              <dd className="flex min-w-0 justify-end">
+                                <CopyableSpecValue
+                                  value={exposureLabel}
+                                  label="Exposure"
+                                  className="arena-mono-axis text-arena-fg-secondary"
+                                />
                               </dd>
                             </div>
                           )}
                           {specs.capturedAt && (
-                            <div className="flex items-baseline justify-between gap-4 border-b border-arena-border/60 py-1.5 text-[0.78125rem] text-arena-fg-muted">
+                            <div className="flex items-center justify-between gap-4 border-b border-arena-border/60 py-1 text-[0.78125rem] text-arena-fg-muted">
                               <dt className="shrink-0">Captured</dt>
-                              <dd className="arena-mono-axis min-w-0 truncate text-right text-arena-fg-secondary">
-                                {specs.capturedAt}
+                              <dd className="flex min-w-0 justify-end">
+                                <CopyableSpecValue
+                                  value={specs.capturedAt}
+                                  label="Captured"
+                                  className="arena-mono-axis text-arena-fg-secondary"
+                                />
                               </dd>
                             </div>
                           )}
@@ -2362,196 +2468,292 @@ export function BlockLightbox({
             </div>
 
             {/* Section 3: Exact Are.na Two-Tab Bar (Connections [N] | Comments) */}
-            {!isEphemeralDiscovery && block && (
-              <div className="mt-2 flex w-full max-w-full min-w-0 flex-1 flex-col">
-                <div
-                  role="tablist"
-                  aria-label="Block connections and comments"
-                  className="grid w-full max-w-full min-w-0 grid-cols-2 border-b border-arena-border px-4 min-[521px]:px-5"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === "connections"}
-                    onClick={() => setActiveTab("connections")}
-                    className={cn(
-                      "-mb-px flex cursor-pointer items-center justify-center gap-1.5 border-b-2 py-2.5 text-xs transition-colors",
-                      activeTab === "connections"
-                        ? "border-arena-fg font-semibold text-arena-fg"
-                        : "border-transparent text-arena-fg-muted hover:text-arena-fg"
-                    )}
-                  >
-                    <span>Connections</span>
-                    <span className="arena-mono-axis rounded-[2px] bg-arena-surface px-1.5 py-0.5 text-[10px] font-medium text-arena-fg-secondary">
-                      {block.connections.length}
-                    </span>
-                  </button>
+            {!isEphemeralDiscovery && block && (() => {
+              const localSlugKeys = new Set(
+                block.connections.map(
+                  (c) => `${c.ownerUsername.toLowerCase()}/${c.slug.toLowerCase()}`
+                )
+              );
+              const localSlugsOnly = new Set(
+                block.connections.map((c) => c.slug.toLowerCase())
+              );
+              const dedupedRemoteChannels = (block.remoteChannels ?? []).filter((remote) => {
+                const slugLower = remote.slug.toLowerCase();
+                if (remote.ownerUsername) {
+                  return !localSlugKeys.has(
+                    `${remote.ownerUsername.toLowerCase()}/${slugLower}`
+                  );
+                }
+                return !localSlugsOnly.has(slugLower);
+              });
+              const totalConnectionCount =
+                block.connections.length + dedupedRemoteChannels.length;
 
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === "comments"}
-                    onClick={() => setActiveTab("comments")}
-                    className={cn(
-                      "-mb-px flex cursor-pointer items-center justify-center gap-1.5 border-b-2 py-2.5 text-xs transition-colors",
-                      activeTab === "comments"
-                        ? "border-arena-fg font-semibold text-arena-fg"
-                        : "border-transparent text-arena-fg-muted hover:text-arena-fg"
-                    )}
+              return (
+                <div className="mt-2 flex w-full max-w-full min-w-0 flex-1 flex-col">
+                  <div
+                    role="tablist"
+                    aria-label="Block connections and comments"
+                    className="grid w-full max-w-full min-w-0 grid-cols-2 border-b border-arena-border px-4 min-[521px]:px-5"
                   >
-                    <span>Comments</span>
-                    {block.comments.length > 0 && (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === "connections"}
+                      onClick={() => setActiveTab("connections")}
+                      className={cn(
+                        "-mb-px flex cursor-pointer items-center justify-center gap-1.5 border-b-2 py-2.5 text-xs transition-colors",
+                        activeTab === "connections"
+                          ? "border-arena-fg font-semibold text-arena-fg"
+                          : "border-transparent text-arena-fg-muted hover:text-arena-fg"
+                      )}
+                    >
+                      <span>Connections</span>
                       <span className="arena-mono-axis rounded-[2px] bg-arena-surface px-1.5 py-0.5 text-[10px] font-medium text-arena-fg-secondary">
-                        {block.comments.length}
+                        {totalConnectionCount}
                       </span>
-                    )}
-                  </button>
-                </div>
+                    </button>
 
-                {/* Tab Panel Content with Mobile Safe-Area Clearance */}
-                <div className="w-full max-w-full min-w-0 box-border px-4 pt-4 pb-[max(3.5rem,env(safe-area-inset-bottom))] min-[521px]:px-5 min-[521px]:pb-5">
-                  {activeTab === "connections" ? (
-                    <div className="space-y-4">
-                      <div className="flex items-baseline justify-between gap-2 text-xs">
-                        <h3 className="font-semibold text-arena-fg">
-                          All connections
-                        </h3>
-                        {latestConnectionMonth && (
-                          <span className="text-arena-fg-muted">
-                            {latestConnectionMonth}
-                          </span>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === "comments"}
+                      onClick={() => setActiveTab("comments")}
+                      className={cn(
+                        "-mb-px flex cursor-pointer items-center justify-center gap-1.5 border-b-2 py-2.5 text-xs transition-colors",
+                        activeTab === "comments"
+                          ? "border-arena-fg font-semibold text-arena-fg"
+                          : "border-transparent text-arena-fg-muted hover:text-arena-fg"
+                      )}
+                    >
+                      <span>Comments</span>
+                      {block.comments.length > 0 && (
+                        <span className="arena-mono-axis rounded-[2px] bg-arena-surface px-1.5 py-0.5 text-[10px] font-medium text-arena-fg-secondary">
+                          {block.comments.length}
+                        </span>
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Tab Panel Content with Mobile Safe-Area Clearance */}
+                  <div className="w-full max-w-full min-w-0 box-border px-4 pt-4 pb-[max(3.5rem,env(safe-area-inset-bottom))] min-[521px]:px-5 min-[521px]:pb-5">
+                    {activeTab === "connections" ? (
+                      <div className="space-y-4">
+                        <div className="flex items-baseline justify-between gap-2 text-xs">
+                          <h3 className="font-semibold text-arena-fg">
+                            All connections
+                          </h3>
+                          {latestConnectionMonth && (
+                            <span className="text-arena-fg-muted">
+                              {latestConnectionMonth}
+                            </span>
+                          )}
+                        </div>
+
+                        {totalConnectionCount === 0 ? (
+                          <p className="text-xs text-arena-fg-muted">
+                            No connections yet.
+                          </p>
+                        ) : (
+                          <ul className="space-y-2.5">
+                            {block.connections.map((conn) => (
+                              <li
+                                key={conn.connectionId}
+                                className={cn(
+                                  "group flex h-[42px] min-w-0 items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border px-3 text-xs transition-opacity max-[520px]:h-[50px]",
+                                  conn.visibility === "open" && "arena-channel-open",
+                                  conn.visibility === "closed" && "arena-channel-closed",
+                                  conn.visibility === "private" && "arena-channel-private"
+                                )}
+                              >
+                                <Link
+                                  href={`/${encodeURIComponent(conn.ownerUsername)}/${encodeURIComponent(conn.slug)}`}
+                                  onClick={() => onNavigate?.()}
+                                  className="flex min-w-0 flex-1 items-center justify-between gap-3 hover:underline"
+                                >
+                                  <span className="flex min-w-0 items-center gap-2">
+                                    <span className="truncate font-medium">
+                                      {conn.title}
+                                    </span>
+                                    <span className="arena-mono-axis shrink-0 text-[11px] opacity-70">
+                                      {conn.blockCount}
+                                    </span>
+                                  </span>
+                                  <span className="max-w-[40%] shrink-0 truncate text-xs opacity-90">
+                                    {conn.ownerUsername}
+                                  </span>
+                                </Link>
+                                {!(
+                                  isExternalArenaBlock &&
+                                  conn.ownerUsername === block.authorUsername
+                                ) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleDisconnectBacklink(conn.channelId)
+                                    }
+                                    title="Disconnect"
+                                    aria-label={`Disconnect from ${conn.title}`}
+                                    className="shrink-0 cursor-pointer p-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 max-[520px]:opacity-70 hover:opacity-100"
+                                  >
+                                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </button>
+                                )}
+                              </li>
+                            ))}
+
+                            {dedupedRemoteChannels.map((remote) => {
+                              const href = remote.ownerUsername
+                                ? `/${encodeURIComponent(remote.ownerUsername)}/${encodeURIComponent(remote.slug)}`
+                                : `/search?q=${encodeURIComponent(remote.slug)}`;
+                              return (
+                                <li
+                                  key={`remote-${remote.id}`}
+                                  className={cn(
+                                    "group flex h-[42px] min-w-0 items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border px-3 text-xs transition-opacity max-[520px]:h-[50px]",
+                                    remote.visibility === "open" && "arena-channel-open",
+                                    remote.visibility === "private"
+                                      ? "arena-channel-private"
+                                      : remote.visibility !== "open" && "arena-channel-closed"
+                                  )}
+                                >
+                                  <Link
+                                    href={href}
+                                    onClick={() => onNavigate?.()}
+                                    className="flex min-w-0 flex-1 items-center justify-between gap-3 hover:underline"
+                                  >
+                                    <span className="flex min-w-0 items-center gap-2">
+                                      <span className="truncate font-medium">
+                                        {remote.title}
+                                      </span>
+                                      {typeof remote.blockCount === "number" && (
+                                        <span className="arena-mono-axis shrink-0 text-[11px] opacity-70">
+                                          {remote.blockCount}
+                                        </span>
+                                      )}
+                                    </span>
+                                    {remote.ownerUsername && (
+                                      <span className="max-w-[40%] shrink-0 truncate text-xs opacity-90">
+                                        {remote.ownerUsername}
+                                      </span>
+                                    )}
+                                  </Link>
+                                </li>
+                              );
+                            })}
+                          </ul>
                         )}
                       </div>
-
-                      {block.connections.length === 0 ? (
-                        <p className="text-xs text-arena-fg-muted">
-                          No connections yet.
-                        </p>
-                      ) : (
-                        <ul className="space-y-2.5">
-                          {block.connections.map((conn) => (
-                            <li
-                              key={conn.connectionId}
-                              className={cn(
-                                "group flex h-[42px] min-w-0 items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border px-3 text-xs transition-opacity max-[520px]:h-[50px]",
-                                conn.visibility === "open" && "arena-channel-open",
-                                conn.visibility === "closed" && "arena-channel-closed",
-                                conn.visibility === "private" && "arena-channel-private"
-                              )}
-                            >
-                              <Link
-                                href={`/${encodeURIComponent(conn.ownerUsername)}/${encodeURIComponent(conn.slug)}`}
-                                onClick={() => onNavigate?.()}
-                                className="flex min-w-0 flex-1 items-center justify-between gap-3 hover:underline"
+                    ) : (
+                      <div className="space-y-4">
+                        {block.comments.length > 0 ? (
+                          <ul className="space-y-3">
+                            {block.comments.map((comment) => (
+                              <li
+                                key={comment.id}
+                                className="group space-y-1 border-b border-arena-border/60 pb-2.5 last:border-b-0 last:pb-0"
                               >
-                                <span className="flex min-w-0 items-center gap-2">
-                                  <span className="truncate font-medium">
-                                    {conn.title}
+                                <div className="flex min-w-0 items-center justify-between gap-2 text-[11px] text-arena-fg-muted">
+                                  <span className="min-w-0 truncate">
+                                    {comment.authorFullName || comment.authorUsername} ·{" "}
+                                    {formatCompactDate(comment.createdAt)}
                                   </span>
-                                  <span className="arena-mono-axis shrink-0 text-[11px] opacity-70">
-                                    {conn.blockCount}
-                                  </span>
-                                </span>
-                                <span className="max-w-[40%] shrink-0 truncate text-xs opacity-90">
-                                  {conn.ownerUsername}
-                                </span>
-                              </Link>
-                              {!(
-                                isExternalArenaBlock &&
-                                conn.ownerUsername === block.authorUsername
-                              ) && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void handleDisconnectBacklink(conn.channelId)
-                                  }
-                                  title="Disconnect"
-                                  aria-label={`Disconnect from ${conn.title}`}
-                                  className="shrink-0 cursor-pointer p-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 max-[520px]:opacity-70 hover:opacity-100"
-                                >
-                                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                                </button>
-                              )}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-
-                      {block.remoteChannels && block.remoteChannels.length > 0 && (
-                        <div className="border-t border-arena-border pt-3.5">
-                          <h4 className="mb-2 text-xs font-medium text-arena-fg-secondary">
-                            Also on Are.na
-                          </h4>
-                          <ul className="divide-y divide-arena-border/60">
-                            {block.remoteChannels.map((remote) => (
-                              <li key={remote.id} className="py-1.5">
-                                <a
-                                  href={remote.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="flex min-w-0 items-center justify-between gap-2 text-xs text-arena-fg-secondary hover:text-arena-fg hover:underline"
-                                >
-                                  <span className="truncate">{remote.title}</span>
-                                  <ExternalLink
-                                    className="h-3 w-3 shrink-0 text-arena-fg-subtle"
-                                    aria-hidden="true"
-                                  />
-                                </a>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDeleteComment(comment.id)}
+                                    aria-label="Delete comment"
+                                    className="shrink-0 cursor-pointer p-1.5 opacity-0 transition-opacity max-[520px]:opacity-70 group-hover:opacity-100 focus-visible:opacity-100 hover:text-arena-private-fg"
+                                  >
+                                    <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                  </button>
+                                </div>
+                                <MarkdownProse content={comment.bodyMd} compact />
                               </li>
                             ))}
                           </ul>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="space-y-4">
-                      {block.comments.length > 0 ? (
-                        <ul className="space-y-3">
-                          {block.comments.map((comment) => (
-                            <li
-                              key={comment.id}
-                              className="group space-y-1 border-b border-arena-border/60 pb-2.5 last:border-b-0 last:pb-0"
-                            >
-                              <div className="flex min-w-0 items-center justify-between gap-2 text-[11px] text-arena-fg-muted">
-                                <span className="min-w-0 truncate">
-                                  {comment.authorFullName || comment.authorUsername} ·{" "}
-                                  {formatCompactDate(comment.createdAt)}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => void handleDeleteComment(comment.id)}
-                                  aria-label="Delete comment"
-                                  className="shrink-0 cursor-pointer p-1.5 opacity-0 transition-opacity max-[520px]:opacity-70 group-hover:opacity-100 focus-visible:opacity-100 hover:text-arena-private-fg"
-                                >
-                                  <Trash2 className="h-3 w-3" aria-hidden="true" />
-                                </button>
-                              </div>
-                              <MarkdownProse content={comment.bodyMd} compact />
-                            </li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <p className="text-xs text-arena-fg-muted">
-                          No comments yet.
-                        </p>
-                      )}
+                        ) : (
+                          <p className="text-xs text-arena-fg-muted">
+                            No comments yet.
+                          </p>
+                        )}
 
-                      <BlockLightboxCommentComposer
-                        blockId={block.id}
-                        authenticated={authenticated}
-                        promptSignIn={promptSignIn}
-                        onCommentPosted={handleCommentPosted}
-                        onError={setError}
-                      />
-                    </div>
+                        <BlockLightboxCommentComposer
+                          blockId={block.id}
+                          authenticated={authenticated}
+                          promptSignIn={promptSignIn}
+                          onCommentPosted={handleCommentPosted}
+                          onError={setError}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Live Are.na Connections & Mobile Safe-Area Spacing for Ephemeral Discovery Items */}
+            {isEphemeralDiscovery && (
+              <div className="mt-2 w-full max-w-full min-w-0 box-border border-t border-arena-border px-4 pt-4 pb-[max(3.5rem,env(safe-area-inset-bottom))] min-[521px]:px-5 min-[521px]:pb-5">
+                <div className="mb-3 flex items-baseline justify-between gap-2 text-xs">
+                  <h3 className="font-semibold text-arena-fg">Connections</h3>
+                  {discRemoteChannels.length > 0 && (
+                    <span className="arena-mono-axis rounded-[2px] bg-arena-surface px-1.5 py-0.5 text-[10px] font-medium text-arena-fg-secondary">
+                      {discRemoteChannels.length}
+                    </span>
                   )}
                 </div>
+                {discRemoteConnLoading ? (
+                  <p className="text-xs text-arena-fg-muted">
+                    Loading connections…
+                  </p>
+                ) : discRemoteChannels.length === 0 ? (
+                  <p className="text-xs text-arena-fg-muted">
+                    No public connections listed.
+                  </p>
+                ) : (
+                  <ul className="space-y-2.5">
+                    {discRemoteChannels.map((remote) => {
+                      const href = remote.ownerUsername
+                        ? `/${encodeURIComponent(remote.ownerUsername)}/${encodeURIComponent(remote.slug)}`
+                        : `/search?q=${encodeURIComponent(remote.slug)}`;
+                      return (
+                        <li
+                          key={`disc-remote-${remote.id}`}
+                          className={cn(
+                            "group flex h-[42px] min-w-0 items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border px-3 text-xs transition-opacity max-[520px]:h-[50px]",
+                            remote.visibility === "open" && "arena-channel-open",
+                            remote.visibility === "private"
+                              ? "arena-channel-private"
+                              : remote.visibility !== "open" && "arena-channel-closed"
+                          )}
+                        >
+                          <Link
+                            href={href}
+                            onClick={() => onNavigate?.()}
+                            className="flex min-w-0 flex-1 items-center justify-between gap-3 hover:underline"
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <span className="truncate font-medium">
+                                {remote.title}
+                              </span>
+                              {typeof remote.blockCount === "number" && (
+                                <span className="arena-mono-axis shrink-0 text-[11px] opacity-70">
+                                  {remote.blockCount}
+                                </span>
+                              )}
+                            </span>
+                            {remote.ownerUsername && (
+                              <span className="max-w-[40%] shrink-0 truncate text-xs opacity-90">
+                                {remote.ownerUsername}
+                              </span>
+                            )}
+                          </Link>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
               </div>
-            )}
-
-            {/* Mobile safe-area spacing for ephemeral Discovery items */}
-            {isEphemeralDiscovery && (
-              <div className="pb-[max(3.5rem,env(safe-area-inset-bottom))] min-[521px]:pb-5" />
             )}
           </div>
         )}
@@ -2620,15 +2822,20 @@ export function BlockLightbox({
           exit="exit"
           className="h-full w-full max-w-full min-w-0 overflow-hidden border border-arena-border bg-arena-bg min-[521px]:rounded-2xl"
         >
-          <motion.div
-            key={activeSlideKey}
-            variants={lightboxCrossfadeVariants}
-            initial="enter"
-            animate="center"
-            className="h-full w-full"
-          >
-            {innerLayout}
-          </motion.div>
+          <div className="relative h-full w-full">
+            <AnimatePresence initial={false}>
+              <motion.div
+                key={activeSlideKey}
+                variants={lightboxCrossfadeVariants}
+                initial="enter"
+                animate="center"
+                exit="exit"
+                className="absolute inset-0 h-full w-full"
+              >
+                {innerLayout}
+              </motion.div>
+            </AnimatePresence>
+          </div>
         </motion.div>
       </motion.div>
       {blockEditModal}

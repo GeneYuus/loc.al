@@ -111,7 +111,7 @@ interface ChannelPayload {
   dbUnavailable?: boolean;
 }
 
-export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
+export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -165,7 +165,8 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     };
   }, [sortMode, tableSortDir, tableSortField, viewMode]);
 
-  const cacheKey = `${channelRouteKey(slug)}?page=1&per=${CHANNEL_PAGE_SIZE}&sort=${effectiveSort}&dir=${effectiveDir}`;
+  const ownerParam = username ? `&owner=${encodeURIComponent(username)}` : "";
+  const cacheKey = `${channelRouteKey(slug)}?page=1&per=${CHANNEL_PAGE_SIZE}&sort=${effectiveSort}&dir=${effectiveDir}${ownerParam}`;
   const initialCached =
     getCachedRoute<ChannelPayload>(cacheKey, { touch: false }) ??
     (effectiveSort === "manual"
@@ -303,7 +304,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
-    const key = `${channelRouteKey(slug)}?page=1&per=${CHANNEL_PAGE_SIZE}&sort=${effectiveSort}&dir=${effectiveDir}`;
+    const key = `${channelRouteKey(slug)}?page=1&per=${CHANNEL_PAGE_SIZE}&sort=${effectiveSort}&dir=${effectiveDir}${ownerParam}`;
     activeCacheKeyRef.current = key;
     loadedPageRef.current = 1;
     loadingMoreRef.current = false;
@@ -315,7 +316,10 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
           ? data.totalConnections
           : Math.max(data.channel.blockCount, data.channel.connections.length);
       const nextPage = typeof data.page === "number" ? data.page : 1;
-      const nextExhausted = data.channel.connections.length >= nextTotal;
+      const nextExhausted =
+        data.channel.source === "arena_remote"
+          ? !data.channel.hasMoreRemotePages
+          : data.channel.connections.length >= nextTotal;
       setDbUnavailable(false);
       setError(null);
       setChannel(data.channel);
@@ -393,7 +397,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
       cancelled = true;
       controller.abort();
     };
-  }, [slug, effectiveSort, effectiveDir, reloadTick]);
+  }, [slug, ownerParam, effectiveSort, effectiveDir, reloadTick]);
 
   useEffect(() => {
     const unsubCreated = subscribeBlockCreatedEvent((detail) => {
@@ -505,14 +509,17 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
   const hasMoreServerPages =
     !loading &&
     !serverExhausted &&
-    (channel?.connections.length ?? 0) < totalConnections;
+    (channel?.source === "arena_remote"
+      ? Boolean(channel.hasMoreRemotePages)
+      : (channel?.connections.length ?? 0) < totalConnections);
   const hasMoreConnections = connectionsBatch.hasMore || hasMoreServerPages;
 
   const loadNextServerPage = useCallback(async () => {
     if (loadingMoreRef.current) return;
     const currentChannel = channelRef.current;
     if (!currentChannel) return;
-    if (currentChannel.connections.length >= totalConnectionsRef.current) {
+    const isRemote = currentChannel.source === "arena_remote";
+    if (!isRemote && currentChannel.connections.length >= totalConnectionsRef.current) {
       setServerExhausted(true);
       serverExhaustedRef.current = true;
       return;
@@ -523,7 +530,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     setLoadingMore(true);
     const nextPage = loadedPageRef.current + 1;
     try {
-      const nextUrl = `${channelRouteKey(slug)}?page=${nextPage}&per=${CHANNEL_PAGE_SIZE}&sort=${effectiveSort}&dir=${effectiveDir}`;
+      const nextUrl = `${channelRouteKey(slug)}?page=${nextPage}&per=${CHANNEL_PAGE_SIZE}&sort=${effectiveSort}&dir=${effectiveDir}${ownerParam}`;
       const data = await fetchJsonRoute<ChannelPayload>(nextUrl);
       if (activeCacheKeyRef.current !== requestCacheKey) {
         return;
@@ -561,8 +568,13 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
           return prev;
         }
         const mergedConnections = [...prev.connections, ...appended];
+        const nextHasMoreRemote =
+          prev.source === "arena_remote"
+            ? Boolean(data.channel?.hasMoreRemotePages)
+            : undefined;
         const nextChannel: ChannelDetail = {
           ...prev,
+          hasMoreRemotePages: nextHasMoreRemote,
           connections: mergedConnections,
         };
         setCachedRoute(requestCacheKey, {
@@ -572,8 +584,10 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
           per: CHANNEL_PAGE_SIZE,
         });
         if (
-          incoming.length < CHANNEL_PAGE_SIZE ||
-          mergedConnections.length >= nextTotal
+          (prev.source === "arena_remote" && !nextHasMoreRemote) ||
+          (prev.source !== "arena_remote" &&
+            (incoming.length < CHANNEL_PAGE_SIZE ||
+              mergedConnections.length >= nextTotal))
         ) {
           setServerExhausted(true);
           serverExhaustedRef.current = true;
@@ -588,7 +602,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
         setLoadingMore(false);
       }
     }
-  }, [cacheKey, effectiveDir, effectiveSort, slug]);
+  }, [cacheKey, effectiveDir, effectiveSort, ownerParam, slug]);
 
   const handleLoadMoreConnections = useCallback(() => {
     if (connectionsBatch.hasMore) {
@@ -610,7 +624,8 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
     [connections]
   );
 
-  const isOwnChannel = channel?.isOwnChannel !== false;
+  const isOwnChannel =
+    channel?.source !== "arena_remote" && channel?.isOwnChannel !== false;
   const connectionsRef = useRef<ConnectionWithBlock[]>(connections);
   const siblingBlockIdsRef = useRef<string[]>(siblingBlockIds);
   const draggedConnectionIdRef = useRef<string | null>(draggedConnectionId);
@@ -1370,6 +1385,7 @@ export function ChannelWorkspace({ slug }: ChannelWorkspaceProps) {
               onViewModeChange={handleViewModeChange}
               onSortModeChange={handleSortModeChange}
               onChannelUpdated={handleChannelUpdated}
+              onChannelMirrored={loadChannel}
               onChannelDeleted={() => {
                 invalidateRouteCache(channelRouteKey(slug));
                 invalidateRouteCache("/api/channels");
