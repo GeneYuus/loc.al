@@ -1393,7 +1393,7 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
             Loading channel...
           </p>
         ) : dbUnavailable || error || !channel ? (
-          <div className="mx-auto my-12 max-w-lg rounded-[3px] border border-arena-border bg-arena-surface p-8">
+          <div className="mx-auto my-12 max-w-lg rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-8">
             <h1 className="text-lg font-medium text-arena-fg">
               {dbUnavailable ? "PostgreSQL not connected" : "Channel unavailable"}
             </h1>
@@ -1404,14 +1404,14 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
               <button
                 type="button"
                 onClick={loadChannel}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Retry</span>
               </button>
               <Link
                 href="/"
-                className="rounded-[3px] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg"
+                className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg"
               >
                 Back to Feed
               </Link>

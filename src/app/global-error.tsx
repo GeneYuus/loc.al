@@ -24,7 +24,7 @@ export default function GlobalError({
         <main className="mx-auto flex min-h-screen max-w-[1440px] items-center justify-center px-4 py-12 sm:px-6">
           <section
             role="alert"
-            className="w-full max-w-md rounded-[3px] border border-arena-border bg-arena-surface p-8"
+            className="w-full max-w-md rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-8"
           >
             <div className="flex items-center gap-2 text-xs text-arena-fg-muted">
               <AlertTriangle
@@ -52,7 +52,7 @@ export default function GlobalError({
               <button
                 type="button"
                 onClick={() => reset()}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-3.5 py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3.5 py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90"
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Try again</span>
@@ -61,7 +61,7 @@ export default function GlobalError({
               {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
               <a
                 href="/"
-                className="inline-flex items-center gap-1.5 rounded-[3px] border border-arena-border bg-arena-bg px-3.5 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
+                className="inline-flex items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
               >
                 <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Return to Feed</span>

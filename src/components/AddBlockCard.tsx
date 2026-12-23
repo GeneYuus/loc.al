@@ -356,7 +356,7 @@ export function AddBlockCard({
             <button
               type="submit"
               disabled={submitting || detected.kind === "empty"}
-              className="w-full cursor-pointer rounded-[3px] border border-arena-fg bg-arena-fg py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+              className="w-full cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
             >
               {statusLabel
                 ? statusLabel

@@ -256,7 +256,7 @@ export function GroupsWorkspace() {
         </header>
 
         {error && (
-          <div className="mt-6 rounded-[3px] border border-arena-private-border bg-arena-private-bg px-4 py-3 text-xs text-arena-private-fg">
+          <div className="mt-6 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-4 py-3 text-xs text-arena-private-fg">
             {error}
           </div>
         )}
@@ -266,7 +266,7 @@ export function GroupsWorkspace() {
             Loading Are.na groups...
           </p>
         ) : !connected ? (
-          <section className="mx-auto my-12 max-w-lg rounded-[3px] border border-arena-border bg-arena-surface p-6 text-center sm:p-8">
+          <section className="mx-auto my-12 max-w-lg rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-6 text-center sm:p-8">
             <h2 className="text-base font-medium text-arena-fg">
               Connect Are.na to list groups
             </h2>
@@ -276,7 +276,7 @@ export function GroupsWorkspace() {
             <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
               <Link
                 href={authenticated ? "/setup?step=2" : "/login"}
-                className="inline-flex items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
+                className="inline-flex items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
               >
                 <span>
                   {authenticated ? "Connect Are.na" : "Sign in"}
@@ -285,14 +285,14 @@ export function GroupsWorkspace() {
               </Link>
               <Link
                 href="/bridge"
-                className="inline-flex items-center gap-1.5 rounded-[3px] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
+                className="inline-flex items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
               >
                 <span>Open Bridge</span>
               </Link>
             </div>
           </section>
         ) : groups.length === 0 ? (
-          <section className="my-12 rounded-[3px] border border-arena-border bg-arena-surface px-6 py-10 text-center">
+          <section className="my-12 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-6 py-10 text-center">
             <p className="text-sm font-medium text-arena-fg">
               No Are.na groups found.
             </p>
@@ -303,7 +303,7 @@ export function GroupsWorkspace() {
               {visibleGroups.map((group) => (
                 <article
                   key={group.id}
-                  className="flex min-w-0 flex-col justify-between rounded-[3px] border border-arena-border bg-arena-bg p-5 transition-colors hover:border-arena-border-strong hover:bg-arena-surface/60"
+                  className="flex min-w-0 flex-col justify-between rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg p-5 transition-colors hover:border-arena-border-strong hover:bg-arena-surface/60"
                 >
                   <div className="min-w-0 space-y-3">
                     <div className="flex items-start justify-between gap-3">

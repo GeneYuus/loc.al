@@ -335,7 +335,7 @@ export function BridgeConnectPopover({
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={handleKeyDown}
                 placeholder="Filter or create local channel..."
-                className="w-full rounded-[3px] border border-arena-border bg-arena-surface py-1.5 pr-2.5 pl-8 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:bg-arena-bg focus:outline-none"
+                className="w-full rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface py-1.5 pr-2.5 pl-8 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:bg-arena-bg focus:outline-none"
               />
             </div>
           </div>
@@ -433,7 +433,7 @@ export function BridgeConnectPopover({
               type="button"
               disabled={selectedIds.size === 0 || submitting}
               onClick={() => void handleConfirmConnect()}
-              className="cursor-pointer rounded-[3px] border border-arena-fg bg-arena-fg px-3 py-1 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+              className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3 py-1 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
             >
               {submitting ? "Queuing..." : "Mirror & Connect"}
             </button>

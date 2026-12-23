@@ -230,7 +230,7 @@ export function DesignSystemSpecimen() {
             <div
               role="group"
               aria-label="Preview Are.na palette"
-              className="inline-flex items-center gap-0.5 rounded-[3px] border border-arena-border bg-arena-surface p-0.5"
+              className="inline-flex items-center gap-0.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-0.5"
             >
               {ARENA_PALETTE_MODES.map((mode) => (
                 <button
@@ -250,7 +250,7 @@ export function DesignSystemSpecimen() {
             </div>
             <Link
               href="/settings"
-              className="hidden shrink-0 whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong sm:inline-flex"
+              className="hidden shrink-0 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong sm:inline-flex"
             >
               Settings
             </Link>
@@ -279,7 +279,7 @@ export function DesignSystemSpecimen() {
                 type="button"
                 onClick={runHealthCheck}
                 disabled={health.status === "checking"}
-                className="inline-flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-sm font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+                className="inline-flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 text-sm font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <RefreshCw
                   className={cn(
@@ -361,7 +361,7 @@ export function DesignSystemSpecimen() {
               return (
                 <div key={key} className="space-y-2">
                   <div
-                    className="h-20 w-full rounded-[3px] border border-arena-border"
+                    className="h-20 w-full rounded-[var(--arena-radius-1)] border border-arena-border"
                     style={{ backgroundColor: hex }}
                     aria-label={`${key} swatch ${hex}`}
                   />
@@ -449,7 +449,7 @@ export function DesignSystemSpecimen() {
             <div
               role="group"
               aria-label="Inspect channel visibility state"
-              className="inline-flex shrink-0 items-center gap-1 rounded-[3px] border border-arena-border bg-arena-surface p-1"
+              className="inline-flex shrink-0 items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-1"
             >
               {(["open", "closed", "private"] as const).map((vis) => {
                 const isActive = selectedVisibility === vis;
@@ -489,7 +489,7 @@ export function DesignSystemSpecimen() {
                   type="button"
                   onClick={() => setSelectedVisibility(vis)}
                   className={cn(
-                    "cursor-pointer rounded-[3px] border p-6 text-left transition-colors",
+                    "cursor-pointer rounded-[var(--arena-radius-1)] border p-6 text-left transition-colors",
                     visibilityClass,
                     isSelected && "ring-1 ring-current"
                   )}
@@ -518,7 +518,7 @@ export function DesignSystemSpecimen() {
             })}
           </div>
 
-          <div className="mt-6 flex flex-wrap items-center justify-between gap-4 rounded-[3px] border border-arena-border bg-arena-surface px-4 py-3 text-xs text-arena-fg-muted">
+          <div className="mt-6 flex flex-wrap items-center justify-between gap-4 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-4 py-3 text-xs text-arena-fg-muted">
             <span>
               Selected token aliases for{" "}
               <strong className="font-medium text-arena-fg">
@@ -626,14 +626,14 @@ export function DesignSystemSpecimen() {
                   onChange={(e) => setIconQuery(e.target.value)}
                   placeholder="Filter icons..."
                   aria-label="Filter icons"
-                  className="w-48 rounded-[3px] border border-arena-border bg-arena-bg py-1.5 pr-3 pl-8 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
+                  className="w-48 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg py-1.5 pr-3 pl-8 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
                 />
               </div>
 
               <div
                 role="group"
                 aria-label="Filter icons by category"
-                className="inline-flex items-center gap-1 rounded-[3px] border border-arena-border bg-arena-surface p-1"
+                className="inline-flex items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-1"
               >
                 {ICON_CATEGORIES.map((category) => (
                   <button
@@ -655,7 +655,7 @@ export function DesignSystemSpecimen() {
           </div>
 
           {filteredIcons.length === 0 ? (
-            <div className="rounded-[3px] border border-arena-border py-12 text-center text-sm text-arena-fg-muted">
+            <div className="rounded-[var(--arena-radius-1)] border border-arena-border py-12 text-center text-sm text-arena-fg-muted">
               No icons match &ldquo;{iconQuery}&rdquo;.
             </div>
           ) : (
@@ -667,7 +667,7 @@ export function DesignSystemSpecimen() {
                     key={meta.name}
                     type="button"
                     onClick={() => handleCopyImport(meta)}
-                    className="group flex aspect-square cursor-pointer flex-col justify-between rounded-[3px] border border-arena-border bg-arena-bg p-4 text-left transition-colors hover:border-arena-border-strong hover:bg-arena-surface"
+                    className="group flex aspect-square cursor-pointer flex-col justify-between rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg p-4 text-left transition-colors hover:border-arena-border-strong hover:bg-arena-surface"
                   >
                     <div className="flex items-center justify-between text-xs text-arena-fg-muted">
                       <span>{meta.category}</span>

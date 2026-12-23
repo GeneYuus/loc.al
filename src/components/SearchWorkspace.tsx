@@ -1,11 +1,10 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { MessageSquare, RefreshCw, Search, X } from "lucide-react";
+import { ArenaChannelTile } from "@/components/ArenaChannelTile";
 import { ArenaFilterRail } from "@/components/ArenaFilterRail";
-import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { ArenaOriginMark } from "@/components/ArenaOriginMark";
 import { BlockCard } from "@/components/BlockCard";
 import {
@@ -20,14 +19,12 @@ import {
   DEFAULT_GRID_PAGE_SIZE,
 } from "@/lib/pagination";
 import { safeReadJson } from "@/lib/route-cache";
-import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   BlockSummary,
   SearchOriginFilter,
   SearchResponse,
   SearchTypeFilter,
 } from "@/lib/types";
-import { cn } from "@/lib/utils";
 import { subscribeVaultMutation } from "@/lib/vault-events";
 
 const TYPE_OPTIONS: readonly SearchTypeFilter[] = [
@@ -48,24 +45,6 @@ const ORIGIN_OPTIONS: ReadonlyArray<{
   { value: "local", label: "Local" },
   { value: "arena_bridged", label: "Are.na Bridged" },
 ];
-
-const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
-  open: "Open",
-  closed: "Closed",
-  private: "Private",
-};
-
-const VISIBILITY_TEXT: Record<ChannelVisibility, string> = {
-  open: "text-arena-open-fg",
-  closed: "text-arena-closed-fg",
-  private: "text-arena-private-fg",
-};
-
-const VISIBILITY_BORDER: Record<ChannelVisibility, string> = {
-  open: "border-arena-open-border",
-  closed: "border-arena-closed-border",
-  private: "border-arena-private-border",
-};
 
 function normalizeType(raw: string | null): SearchTypeFilter {
   if (raw && (TYPE_OPTIONS as readonly string[]).includes(raw)) {
@@ -387,52 +366,22 @@ export function SearchWorkspace() {
                   </span>
                 </div>
 
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="arena-block-grid">
                   {data.channels.map((ch) => (
-                    <Link
-                      key={ch.id}
-                      href={`/${encodeURIComponent(ch.ownerUsername)}/${encodeURIComponent(ch.slug)}`}
-                      className={cn(
-                        "group flex flex-col justify-between rounded-[var(--arena-radius-1)] border bg-arena-bg p-5 transition-colors hover:border-arena-border-strong",
-                        VISIBILITY_BORDER[ch.visibility]
-                      )}
-                    >
-                      <div>
-                        <div className="flex items-center justify-between gap-2 text-[11px] text-arena-fg-muted">
-                          <span className="inline-flex items-center gap-1.5">
-                            <span className={VISIBILITY_TEXT[ch.visibility]}>
-                              <ArenaIcon
-                                name={VISIBILITY_ICON[ch.visibility]}
-                                size={11}
-                              />
-                            </span>
-                            <span className="capitalize">{ch.visibility}</span>
-                          </span>
-                          {ch.arenaChannelId && <ArenaOriginMark />}
-                        </div>
-                        <h3
-                          className={cn(
-                            "mt-2 text-base font-medium tracking-tight group-hover:underline",
-                            VISIBILITY_TEXT[ch.visibility]
-                          )}
-                        >
-                          {ch.title}
-                        </h3>
-                        {ch.descriptionMd && (
-                          <p className="mt-1.5 line-clamp-2 text-xs text-arena-fg-secondary">
-                            {ch.descriptionMd}
-                          </p>
-                        )}
-                      </div>
-
-                      <div className="mt-4 flex items-center justify-between border-t border-arena-border pt-3 text-[11px] text-arena-fg-muted">
-                        <span>@{ch.ownerUsername}</span>
-                        <span className="arena-mono-axis">
-                          {ch.blockCount}{" "}
-                          {ch.blockCount === 1 ? "block" : "blocks"}
-                        </span>
-                      </div>
-                    </Link>
+                    <div key={ch.id} className="arena-block-cell">
+                      <ArenaChannelTile
+                        title={ch.title}
+                        ownerLabel={ch.ownerUsername}
+                        blockCount={ch.blockCount}
+                        visibility={ch.visibility}
+                        subtitle={
+                          ch.arenaChannelId
+                            ? "Are.na"
+                            : ch.descriptionMd || undefined
+                        }
+                        href={`/${encodeURIComponent(ch.ownerUsername)}/${encodeURIComponent(ch.slug)}`}
+                      />
+                    </div>
                   ))}
                 </div>
               </section>

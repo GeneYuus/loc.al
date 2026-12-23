@@ -1675,6 +1675,23 @@
 - **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled` (`0 errors`).
 - **Unresolved Items**: None.
 
+### Pass 68 Extension — Remaining Channel Cards & Global Radius Token Standardization
+- **Channel Card Unification Across Remaining Views**:
+  - `src/components/OfflineVaultWorkspace.tsx`: Replaced legacy 3-column `VISIBILITY_SURFACE` tinted cards and mini thumbnail strips with `<ArenaChannelTile>` inside `.arena-block-grid`, preserving `formatSyncModeLabel(ch.bridgeSyncMode)` in the quiet subtitle slot and hoisted hover `prefetchHandlers`.
+  - `src/components/SearchWorkspace.tsx`: Replaced legacy 3-column rectangular channel cards with `<ArenaChannelTile>` inside `.arena-block-grid` so Matching Channels match the exact square rhythm of Matching Blocks directly below.
+  - `src/components/GroupDetailWorkspace.tsx`: Replaced legacy rectangular group channel cards and redundant `"Open channel"` links with `<ArenaChannelTile>` inside `.arena-block-grid`, keeping the interactive `"Mirror Locally"` trigger cleanly anchored in the unified `mt-[10px] min-h-[36px]` below-tile footer slot.
+- **Global Archival Radius Token Sweep**:
+  - Replaced all 105 remaining hardcoded `rounded-[3px]` utilities across `src/app/{error,global-error,not-found}.tsx` and `src/components/{AddBlockCard,AddBlockModal,ArenaFilterRail,BridgeConnectPopover,ChannelWorkspace,DesignSystemSpecimen,GroupDetailWorkspace,GroupsWorkspace,GuestAuthPromptModal,MarkdownProse,NewChannelModal,NotificationsWorkspace,PresentationMode}.tsx` with `rounded-[var(--arena-radius-1)]`.
+- **Tests**:
+  - Expanded `src/lib/pass68.test.ts` (+1 test case asserting `<ArenaChannelTile>` adoption in `OfflineVaultWorkspace`, `SearchWorkspace`, and `GroupDetailWorkspace`, zero `VISIBILITY_SURFACE` in `OfflineVaultWorkspace`, and zero hardcoded `rounded-[3px]` across all of `src/app` and `src/components`).
+  - Updated 2 allowlisted legacy assertions (`src/lib/pass46.test.ts` Search channel card check and `src/lib/pass67.test.ts` `ArenaFilterRail` radius check).
+- **Exact Verification Outputs (Pass 68 Extension)**:
+  - **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+  - **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **418 pass, 0 fail** across 66 files in `7.51s`.
+  - **ESLint (`lint_applet` / `npm run lint`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
+  - **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled` (`0 errors`).
+
+
 
 
 

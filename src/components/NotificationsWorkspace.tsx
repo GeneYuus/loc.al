@@ -284,7 +284,7 @@ export function NotificationsWorkspace() {
         </header>
 
         {!authLoading && !authenticated ? (
-          <section className="my-12 rounded-[3px] border border-arena-border bg-arena-surface p-6 text-center sm:p-10">
+          <section className="my-12 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-6 text-center sm:p-10">
             <Bell
               className="mx-auto h-5 w-5 text-arena-fg-muted"
               aria-hidden="true"
@@ -299,14 +299,14 @@ export function NotificationsWorkspace() {
             <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
               <Link
                 href="/login"
-                className="inline-flex items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
+                className="inline-flex items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
               >
                 <span>Sign in</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
               </Link>
               <Link
                 href="/"
-                className="inline-flex items-center gap-1.5 rounded-[3px] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
+                className="inline-flex items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
               >
                 <span>Back to Feed</span>
               </Link>
@@ -318,7 +318,7 @@ export function NotificationsWorkspace() {
             <div
               role="tablist"
               aria-label="Filter notifications"
-              className="inline-flex flex-wrap items-center gap-1 rounded-[3px] border border-arena-border bg-arena-surface p-1"
+              className="inline-flex flex-wrap items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-1"
             >
               {(
                 [
@@ -347,7 +347,7 @@ export function NotificationsWorkspace() {
             </div>
 
             {readOnlyNotice && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-[3px] border border-arena-border bg-arena-surface px-4 py-3 text-xs text-arena-fg-secondary">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-4 py-3 text-xs text-arena-fg-secondary">
                 <p className="arena-wrap-anywhere min-w-0 flex-1">
                   <span className="font-medium text-arena-alert">
                     Read-only Are.na token:
@@ -364,13 +364,13 @@ export function NotificationsWorkspace() {
             )}
 
             {error && (
-              <div className="rounded-[3px] border border-arena-private-border bg-arena-private-bg px-4 py-3 text-xs text-arena-private-fg">
+              <div className="rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-4 py-3 text-xs text-arena-private-fg">
                 {error}
               </div>
             )}
 
             {notice && !error && (
-              <div className="rounded-[3px] border border-arena-border bg-arena-surface px-4 py-3 text-xs text-arena-fg-muted">
+              <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-4 py-3 text-xs text-arena-fg-muted">
                 {notice}
               </div>
             )}
@@ -380,7 +380,7 @@ export function NotificationsWorkspace() {
                 Loading notifications...
               </p>
             ) : visibleArena.length === 0 && visibleSystem.length === 0 ? (
-              <div className="rounded-[3px] border border-arena-border bg-arena-surface px-6 py-12 text-center">
+              <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-6 py-12 text-center">
                 <p className="text-sm font-medium text-arena-fg">
                   All caught up
                 </p>
@@ -402,7 +402,7 @@ export function NotificationsWorkspace() {
                       </span>
                     </div>
 
-                    <div className="divide-y divide-arena-border rounded-[3px] border border-arena-border bg-arena-bg">
+                    <div className="divide-y divide-arena-border rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg">
                       {visibleArena.map((item) => (
                         <article
                           key={item.id}
@@ -490,7 +490,7 @@ export function NotificationsWorkspace() {
                               type="button"
                               disabled={markingId === item.id}
                               onClick={() => void handleMarkRead(item.id)}
-                              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 self-start whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
+                              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 self-start whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
                             >
                               <Check className="h-3.5 w-3.5" aria-hidden="true" />
                               <span>
@@ -510,7 +510,7 @@ export function NotificationsWorkspace() {
                           type="button"
                           disabled={loadingMore}
                           onClick={() => void handleLoadMore()}
-                          className="cursor-pointer rounded-[3px] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
+                          className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
                         >
                           {loadingMore
                             ? "Loading more..."
@@ -536,7 +536,7 @@ export function NotificationsWorkspace() {
                       </Link>
                     </div>
 
-                    <div className="divide-y divide-arena-border rounded-[3px] border border-arena-border bg-arena-bg">
+                    <div className="divide-y divide-arena-border rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg">
                       {visibleSystem.map((sys) => (
                         <Link
                           key={sys.id}

@@ -885,7 +885,7 @@ export function AddBlockModal({
             type="button"
             onClick={handleClose}
             aria-label="Close modal"
-            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-[3px] text-arena-fg-muted transition-colors hover:bg-arena-surface hover:text-arena-fg"
+            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] text-arena-fg-muted transition-colors hover:bg-arena-surface hover:text-arena-fg"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -922,7 +922,7 @@ export function AddBlockModal({
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="Optional title..."
                 aria-label="Optional block title"
-                className="w-full rounded-[3px] border border-arena-border bg-arena-bg px-3 py-2 text-sm text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
+                className="w-full rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2 text-sm text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
               />
             )}
 
@@ -949,7 +949,7 @@ export function AddBlockModal({
                 }
               }}
               placeholder="Paste a URL, write a Markdown note, or paste an image..."
-              className="w-full resize-y rounded-[3px] border border-arena-border bg-arena-bg px-3 py-2.5 text-sm leading-relaxed text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
+              className="w-full resize-y rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2.5 text-sm leading-relaxed text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
             />
 
             {detected.kind !== "empty" && (
@@ -987,7 +987,7 @@ export function AddBlockModal({
               disabled={submitting}
               onClick={() => fileInputRef.current?.click()}
               className={cn(
-                "flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-[3px] border border-dashed border-arena-border-strong bg-arena-surface/60 px-3 py-2.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-fg hover:text-arena-fg disabled:opacity-50",
+                "flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-[var(--arena-radius-1)] border border-dashed border-arena-border-strong bg-arena-surface/60 px-3 py-2.5 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-fg hover:text-arena-fg disabled:opacity-50",
                 isDragOver && "border-arena-fg bg-arena-surface text-arena-fg"
               )}
             >
@@ -1002,7 +1002,7 @@ export function AddBlockModal({
             {queuedFiles.length > 0 && (
               <ul
                 aria-label="Selected files"
-                className="divide-y divide-arena-border rounded-[3px] border border-arena-border bg-arena-surface/40"
+                className="divide-y divide-arena-border rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface/40"
               >
                 {queuedFiles.map((item) => (
                   <li
@@ -1084,7 +1084,7 @@ export function AddBlockModal({
                 onChange={(e) => setChannelQuery(e.target.value)}
                 placeholder="Filter channels or type a new channel name..."
                 aria-label="Filter or create destination channel"
-                className="min-h-[40px] w-full rounded-[3px] border border-arena-border bg-arena-bg py-1.5 pr-3 pl-8 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
+                className="min-h-[40px] w-full rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg py-1.5 pr-3 pl-8 text-xs text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
               />
             </div>
 
@@ -1171,7 +1171,7 @@ export function AddBlockModal({
 
             {/* Inline Create & Connect */}
             {trimmedChannelQuery && !exactChannelMatch && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-arena-border bg-arena-surface/70 px-3 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface/70 px-3 py-2">
                 <div className="flex items-center gap-1 text-[11px]">
                   {(["closed", "open", "private"] as const).map((vis) => (
                     <button
@@ -1193,7 +1193,7 @@ export function AddBlockModal({
                   type="button"
                   disabled={creatingChannel}
                   onClick={() => void handleCreateChannelInline()}
-                  className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-border-strong bg-arena-bg px-2.5 py-1 text-xs font-medium text-arena-fg transition-colors hover:border-arena-fg disabled:opacity-50"
+                  className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg px-2.5 py-1 text-xs font-medium text-arena-fg transition-colors hover:border-arena-fg disabled:opacity-50"
                 >
                   <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span className="max-w-[200px] truncate">
@@ -1209,7 +1209,7 @@ export function AddBlockModal({
           {error && (
             <p
               role="alert"
-              className="rounded-[3px] border border-arena-private-border bg-arena-private-bg px-3 py-2 text-xs text-arena-private-fg"
+              className="rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-3 py-2 text-xs text-arena-private-fg"
             >
               {error}
             </p>
@@ -1222,7 +1222,7 @@ export function AddBlockModal({
             type="button"
             onClick={handleClose}
             disabled={submitting}
-            className="min-h-[40px] cursor-pointer whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg disabled:opacity-50"
+            className="min-h-[40px] cursor-pointer whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg disabled:opacity-50"
           >
             Cancel
           </button>
@@ -1230,7 +1230,7 @@ export function AddBlockModal({
             type="submit"
             form="add-block-modal-form"
             disabled={!hasContent || submitting}
-            className="min-h-[40px] max-w-[260px] cursor-pointer truncate whitespace-nowrap rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            className="min-h-[40px] max-w-[260px] cursor-pointer truncate whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {submitButtonLabel}
           </button>

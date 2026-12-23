@@ -157,7 +157,7 @@ export function PresentationMode({
             aria-pressed={showInfo}
             title="Toggle caption overlay (I)"
             className={cn(
-              "inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border px-2.5 py-1.5 text-xs font-medium transition-colors",
+              "inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border px-2.5 py-1.5 text-xs font-medium transition-colors",
               showInfo
                 ? "border-arena-fg bg-arena-fg text-arena-bg"
                 : "border-arena-border bg-arena-bg text-arena-fg hover:border-arena-border-strong"
@@ -172,7 +172,7 @@ export function PresentationMode({
             <button
               type="button"
               onClick={() => onInspectBlock(activeBlock)}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
             >
               <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Inspect</span>
@@ -183,7 +183,7 @@ export function PresentationMode({
             type="button"
             onClick={onExit}
             aria-label="Exit presentation mode"
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
           >
             <X className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Exit</span>
@@ -195,14 +195,14 @@ export function PresentationMode({
       {/* Main Centered Stage */}
       <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-12 py-8">
         {!activeBlock ? (
-          <div className="max-w-md rounded-[3px] border border-arena-border bg-arena-surface p-10 text-center">
+          <div className="max-w-md rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-10 text-center">
             <p className="text-sm text-arena-fg-muted">
               No blocks in this channel yet.
             </p>
             <button
               type="button"
               onClick={onExit}
-              className="mt-4 cursor-pointer rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-1.5 text-xs font-medium text-arena-bg"
+              className="mt-4 cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-1.5 text-xs font-medium text-arena-bg"
             >
               Return to channel
             </button>
@@ -219,7 +219,7 @@ export function PresentationMode({
                   )
                 }
                 aria-label="Previous block"
-                className="absolute left-4 z-10 inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-[3px] border border-arena-border bg-arena-bg/90 text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface"
+                className="absolute left-4 z-10 inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg/90 text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface"
               >
                 <ArrowLeft className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -232,10 +232,10 @@ export function PresentationMode({
                   key={activeBlock.id}
                   src={presentation.originalMediaUrl}
                   controls
-                  className="max-h-full max-w-full rounded-[3px] border border-arena-border bg-arena-surface"
+                  className="max-h-full max-w-full rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface"
                 />
               ) : isAudio && presentation?.originalMediaUrl ? (
-                <div className="w-full max-w-lg rounded-[3px] border border-arena-border bg-arena-surface p-8 text-center">
+                <div className="w-full max-w-lg rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-8 text-center">
                   <p className="text-xs uppercase tracking-wider text-arena-fg-muted">
                     Audio Attachment
                   </p>
@@ -254,10 +254,10 @@ export function PresentationMode({
                   key={activeBlock.id}
                   src={presentation.originalMediaUrl}
                   title={presentation.displayTitle}
-                  className="h-full max-h-[78dvh] w-full max-w-4xl rounded-[3px] border border-arena-border bg-arena-bg"
+                  className="h-full max-h-[78dvh] w-full max-w-4xl rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg"
                 />
               ) : effectiveType === "Media" && safeIframe ? (
-                <div className="aspect-video w-full max-w-4xl overflow-hidden rounded-[3px] border border-arena-border bg-arena-bg">
+                <div className="aspect-video w-full max-w-4xl overflow-hidden rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg">
                   <iframe
                     key={activeBlock.id}
                     src={safeIframe.src}
@@ -281,7 +281,7 @@ export function PresentationMode({
                       className="max-h-[48dvh] max-w-full rounded-[2px] object-contain"
                     />
                   )}
-                  <div className="w-full rounded-[3px] border border-arena-border bg-arena-bg p-6 text-left">
+                  <div className="w-full rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg p-6 text-left">
                     <div className="flex items-center gap-2 text-xs text-arena-fg-muted">
                       <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       <span className="arena-mono-axis truncate">
@@ -319,7 +319,7 @@ export function PresentationMode({
                   className="max-h-full max-w-full rounded-[2px] object-contain"
                 />
               ) : effectiveType === "Text" ? (
-                <article className="max-h-full w-full max-w-2xl overflow-y-auto rounded-[3px] border border-arena-border bg-arena-surface p-10">
+                <article className="max-h-full w-full max-w-2xl overflow-y-auto rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-10">
                   {activeBlock.title && (
                     <h2 className="mb-4 text-xl font-medium tracking-tight text-arena-fg">
                       {activeBlock.title}
@@ -330,7 +330,7 @@ export function PresentationMode({
                   </div>
                 </article>
               ) : effectiveType === "Channel" && activeBlock.linkedChannel ? (
-                <div className="w-full max-w-lg rounded-[3px] border border-arena-border bg-arena-surface p-10 text-center">
+                <div className="w-full max-w-lg rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-10 text-center">
                   <p className="text-xs uppercase tracking-wider text-arena-fg-muted">
                     Linked Channel
                   </p>
@@ -343,14 +343,14 @@ export function PresentationMode({
                   </p>
                   <Link
                     href={`/${encodeURIComponent(activeBlock.linkedChannel.ownerUsername)}/${encodeURIComponent(activeBlock.linkedChannel.slug)}`}
-                    className="mt-6 inline-flex items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
+                    className="mt-6 inline-flex items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
                   >
                     <span>Open channel</span>
                   </Link>
                 </div>
               ) : (
-                <div className="w-full max-w-xl rounded-[3px] border border-arena-border bg-arena-surface p-10 text-center">
-                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-[3px] border border-arena-border bg-arena-bg text-arena-fg-muted">
+                <div className="w-full max-w-xl rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-10 text-center">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg text-arena-fg-muted">
                     {effectiveType === "Attachment" ? (
                       <Paperclip className="h-5 w-5" aria-hidden="true" />
                     ) : (
@@ -375,7 +375,7 @@ export function PresentationMode({
                         href={mediaUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-3.5 py-1.5 text-xs font-medium text-arena-bg"
+                        className="inline-flex items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3.5 py-1.5 text-xs font-medium text-arena-bg"
                       >
                         <span>Open local file</span>
                         <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
@@ -386,7 +386,7 @@ export function PresentationMode({
                         href={safeSourceUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 rounded-[3px] border border-arena-border bg-arena-bg px-3.5 py-1.5 text-xs font-medium text-arena-fg"
+                        className="inline-flex items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 py-1.5 text-xs font-medium text-arena-fg"
                       >
                         <span>Open source</span>
                         <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
@@ -405,7 +405,7 @@ export function PresentationMode({
                   setIndex((prev) => (prev + 1) % connections.length)
                 }
                 aria-label="Next block"
-                className="absolute right-4 z-10 inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-[3px] border border-arena-border bg-arena-bg/90 text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface"
+                className="absolute right-4 z-10 inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg/90 text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface"
               >
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </button>

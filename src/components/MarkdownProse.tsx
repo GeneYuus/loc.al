@@ -43,7 +43,7 @@ function MarkdownProseInner({
         "[&_li]:mb-1 [&_li]:arena-wrap-anywhere",
         "[&_blockquote]:my-3 [&_blockquote]:border-y [&_blockquote]:border-arena-border [&_blockquote]:py-2 [&_blockquote]:italic [&_blockquote]:text-arena-fg-muted",
         "[&_code]:arena-mono-axis [&_code]:rounded-[2px] [&_code]:bg-arena-surface [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-[0.85em] [&_code]:text-arena-fg",
-        "[&_pre]:my-3 [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_pre]:rounded-[3px] [&_pre]:border [&_pre]:border-arena-border [&_pre]:bg-arena-surface [&_pre]:p-3",
+        "[&_pre]:my-3 [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_pre]:rounded-[var(--arena-radius-1)] [&_pre]:border [&_pre]:border-arena-border [&_pre]:bg-arena-surface [&_pre]:p-3",
         "[&_pre_code]:bg-transparent [&_pre_code]:p-0",
         "[&_hr]:my-4 [&_hr]:border-arena-border",
         className

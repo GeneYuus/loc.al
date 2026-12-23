@@ -267,8 +267,7 @@ describe("Pass 46 — Are.na Visual Parity, Unified Toast Stack, Popover Portals
 
     const searchWs = readSrc("src/components/SearchWorkspace.tsx");
     assert.match(searchWs, /ArenaFilterRail/);
-    assert.match(searchWs, /VISIBILITY_BORDER/);
-    assert.match(searchWs, /bg-arena-bg p-5/);
+    assert.match(searchWs, /<ArenaChannelTile\b/);
 
     // Glass surface transparency & BridgeConnectPopover parity
     const connectPopover = readSrc("src/components/ConnectPopover.tsx");

@@ -114,7 +114,7 @@ export function ArenaFilterRail<T extends string = string>({
         {options.map((option) => {
           const active = !option.href && option.id === value;
           const pillClass = cn(
-            "inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-[3px] bg-arena-surface px-3.5 text-[13px] font-medium whitespace-nowrap transition-colors",
+            "inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] bg-arena-surface px-3.5 text-[13px] font-medium whitespace-nowrap transition-colors",
             active
               ? "text-arena-fg"
               : "text-arena-fg-secondary hover:text-arena-fg"

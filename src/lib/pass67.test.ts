@@ -117,7 +117,7 @@ describe("Pass 67 — True Are.na Scale: 315px Grid Rhythm, Confident TopBar & T
     assert.match(rail, /pb-1 text-xs font-normal text-arena-fg-muted/);
     assert.match(rail, /text-left text-\[13px\] leading-6 whitespace-nowrap/);
     assert.match(rail, /arena-mono-axis text-xs text-arena-fg-subtle/);
-    assert.match(rail, /inline-flex h-9 cursor-pointer items-center gap-1\.5 rounded-\[3px\] bg-arena-surface px-3\.5 text-\[13px\]/);
+    assert.match(rail, /inline-flex h-9 cursor-pointer items-center gap-1\.5 rounded-\[var\(--arena-radius-1\)\] bg-arena-surface px-3\.5 text-\[13px\]/);
 
     // ChannelHeader: 13px metadata line & h-9 px-3.5 text-[13px] triggers
     assert.match(channelHeader, /flex flex-wrap items-center gap-2 text-\[13px\] text-arena-fg-muted/);

@@ -15,8 +15,8 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
+import { ArenaChannelTile } from "@/components/ArenaChannelTile";
 import { ArenaFilterRail } from "@/components/ArenaFilterRail";
-import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { BlockCard } from "@/components/BlockCard";
 import { EditToggleModal } from "@/components/EditToggleModal";
 import {
@@ -36,7 +36,6 @@ import {
   invalidateRouteCache,
   RouteFetchError,
 } from "@/lib/route-cache";
-import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   ArchivedConnectionItem,
   BlockSummary,
@@ -49,24 +48,6 @@ import {
 } from "@/lib/vault-navigation";
 import { cn } from "@/lib/utils";
 import { subscribeVaultMutation } from "@/lib/vault-events";
-
-const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
-  open: "Open",
-  closed: "Closed",
-  private: "Private",
-};
-
-const VISIBILITY_TEXT: Record<ChannelVisibility, string> = {
-  open: "text-arena-open-fg",
-  closed: "text-arena-closed-fg",
-  private: "text-arena-private-fg",
-};
-
-const VISIBILITY_SURFACE: Record<ChannelVisibility, string> = {
-  open: "arena-channel-open border-arena-open-border",
-  closed: "arena-channel-closed border-arena-closed-border",
-  private: "arena-channel-private border-arena-private-border",
-};
 
 function formatDateCompact(iso: string | null | undefined): string {
   if (!iso) return "Archived locally";
@@ -777,92 +758,21 @@ export function OfflineVaultWorkspace() {
                       : "No local channels mirrored yet."}
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <div className="arena-block-grid">
                     {visibleChannels.map((ch) => {
-                      const previews = (ch.previewBlocks ?? []).slice(0, 4);
                       const prefetchHandlers = channelPrefetchMap.get(ch.id);
                       return (
-                        <Link
-                          key={ch.id}
-                          href={`/${encodeURIComponent(ch.ownerUsername)}/${encodeURIComponent(ch.slug)}`}
-                          {...(prefetchHandlers ?? {})}
-                          className={cn(
-                            "group flex flex-col justify-between rounded-[var(--arena-radius-1)] border p-4 transition-colors hover:border-arena-border-strong",
-                            VISIBILITY_SURFACE[ch.visibility]
-                          )}
-                        >
-                          <div>
-                            <div className="flex items-start justify-between gap-2">
-                              <h3
-                                className={cn(
-                                  "truncate text-sm font-semibold group-hover:underline",
-                                  VISIBILITY_TEXT[ch.visibility]
-                                )}
-                              >
-                                {ch.title}
-                              </h3>
-                              <span
-                                className={cn(
-                                  "shrink-0 pt-0.5",
-                                  VISIBILITY_TEXT[ch.visibility]
-                                )}
-                              >
-                                <ArenaIcon
-                                  name={VISIBILITY_ICON[ch.visibility]}
-                                  size={12}
-                                />
-                              </span>
-                            </div>
-
-                            <p className="mt-1 flex flex-wrap items-center gap-x-1.5 text-xs text-arena-fg-muted">
-                              <span>@{ch.ownerUsername}</span>
-                              <span aria-hidden="true">·</span>
-                              <span className="arena-mono-axis">
-                                {ch.blockCount}{" "}
-                                {ch.blockCount === 1 ? "block" : "blocks"}
-                              </span>
-                              <span aria-hidden="true">·</span>
-                              <span>{formatSyncModeLabel(ch.bridgeSyncMode)}</span>
-                            </p>
-                          </div>
-
-                          {previews.length > 0 && (
-                            <div className="mt-3.5 grid grid-cols-4 gap-2">
-                              {previews.map((blk) => {
-                                const thumb = toMediaUrl(
-                                  blk.thumbFilePath || blk.localFilePath
-                                );
-                                return (
-                                  <div
-                                    key={blk.id}
-                                    className={cn(
-                                      "flex aspect-square items-center justify-center overflow-hidden text-[10px] text-arena-fg-muted",
-                                      thumb
-                                        ? "bg-transparent"
-                                        : "rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg"
-                                    )}
-                                  >
-                                    {thumb ? (
-                                      // eslint-disable-next-line @next/next/no-img-element
-                                      <img
-                                        src={thumb}
-                                        alt=""
-                                        loading="lazy"
-                                        decoding="async"
-                                        referrerPolicy="no-referrer"
-                                        className="max-h-full max-w-full object-contain"
-                                      />
-                                    ) : (
-                                      <span className="truncate px-1">
-                                        {blk.type.slice(0, 3)}
-                                      </span>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </Link>
+                        <div key={ch.id} className="arena-block-cell">
+                          <ArenaChannelTile
+                            title={ch.title}
+                            ownerLabel={ch.ownerUsername}
+                            blockCount={ch.blockCount}
+                            visibility={ch.visibility}
+                            subtitle={formatSyncModeLabel(ch.bridgeSyncMode)}
+                            href={`/${encodeURIComponent(ch.ownerUsername)}/${encodeURIComponent(ch.slug)}`}
+                            prefetchHandlers={prefetchHandlers}
+                          />
+                        </div>
                       );
                     })}
                   </div>

@@ -14,7 +14,8 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
-import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
+import { ArenaChannelTile } from "@/components/ArenaChannelTile";
+import { ArenaIcon } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { BridgeConnectPopover } from "@/components/BridgeConnectPopover";
 import {
@@ -25,7 +26,6 @@ import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { MarkdownProse } from "@/components/MarkdownProse";
 import { buildCanonicalBlockId, buildUrlWithParams } from "@/lib/pagination";
 import { safeReadJson } from "@/lib/route-cache";
-import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   ArenaGroupDetailResponse,
   ArenaGroupInviteSummary,
@@ -37,24 +37,6 @@ import { cn } from "@/lib/utils";
 
 type GroupTab = "contents" | "members" | "invite";
 type ContentFilter = "all" | "Channel" | "Block";
-
-const VISIBILITY_ICON: Record<ChannelVisibility, ArenaIconName> = {
-  open: "Open",
-  closed: "Closed",
-  private: "Private",
-};
-
-const VISIBILITY_TEXT: Record<ChannelVisibility, string> = {
-  open: "text-arena-open-fg",
-  closed: "text-arena-closed-fg",
-  private: "text-arena-private-fg",
-};
-
-const VISIBILITY_BORDER: Record<ChannelVisibility, string> = {
-  open: "border-arena-open-border",
-  closed: "border-arena-closed-border",
-  private: "border-arena-private-border",
-};
 
 const PAGE_SIZE = 36;
 
@@ -432,12 +414,12 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
             Loading Are.na group...
           </p>
         ) : error && !data ? (
-          <section className="mx-auto max-w-lg rounded-[3px] border border-arena-private-border bg-arena-private-bg p-6 text-sm text-arena-private-fg">
+          <section className="mx-auto max-w-lg rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg p-6 text-sm text-arena-private-fg">
             <p>{error}</p>
             <button
               type="button"
               onClick={() => setReloadTick((t) => t + 1)}
-              className="mt-4 inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg"
+              className="mt-4 inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg"
             >
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Retry</span>
@@ -579,7 +561,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
             </header>
 
             {banner && (
-              <div className="mt-5 flex items-center justify-between gap-3 rounded-[3px] border border-arena-open-border bg-arena-open-bg px-4 py-2.5 text-xs text-arena-open-fg">
+              <div className="mt-5 flex items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border border-arena-open-border bg-arena-open-bg px-4 py-2.5 text-xs text-arena-open-fg">
                 <span className="arena-wrap-anywhere">{banner}</span>
                 <Link
                   href="/bridge"
@@ -591,7 +573,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
             )}
 
             {error && (
-              <div className="mt-5 rounded-[3px] border border-arena-private-border bg-arena-private-bg px-4 py-2.5 text-xs text-arena-private-fg">
+              <div className="mt-5 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-4 py-2.5 text-xs text-arena-private-fg">
                 {error}
               </div>
             )}
@@ -600,7 +582,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
             {activeTab === "contents" && (
               <div className="space-y-10 pt-8">
                 {data.channels.length === 0 && data.blocks.length === 0 ? (
-                  <div className="rounded-[3px] border border-arena-border bg-arena-surface px-6 py-12 text-center text-xs text-arena-fg-muted">
+                  <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-6 py-12 text-center text-xs text-arena-fg-muted">
                     No group contents match this filter.
                   </div>
                 ) : (
@@ -616,81 +598,44 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                         <h2 className="text-xs font-medium uppercase tracking-wider text-arena-fg-subtle">
                           Channels ({data.channels.length})
                         </h2>
-                        <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-                          {visibleChannels.map((ch) => (
-                            <article
-                              key={ch.arenaChannelId}
-                              className={cn(
-                                "flex min-w-0 flex-col justify-between rounded-[3px] border bg-arena-bg p-5",
-                                VISIBILITY_BORDER[ch.visibility]
-                              )}
-                            >
-                              <div className="min-w-0 space-y-2">
-                                <div className="flex items-center justify-between gap-2 text-xs text-arena-fg-muted">
-                                  <span
-                                    className={cn(
-                                      "inline-flex items-center gap-1.5 capitalize",
-                                      VISIBILITY_TEXT[ch.visibility]
-                                    )}
+                        <div className="arena-block-grid">
+                          {visibleChannels.map((ch) => {
+                            const ownerSlug =
+                              ch.ownerSlug || data.group.ownerSlug || "are.na";
+                            return (
+                              <article
+                                key={ch.arenaChannelId}
+                                className="arena-block-cell group flex min-w-0 flex-col"
+                              >
+                                <ArenaChannelTile
+                                  title={ch.title}
+                                  ownerLabel={ownerSlug}
+                                  blockCount={ch.blockCount}
+                                  visibility={ch.visibility}
+                                  subtitle={ch.descriptionMd || undefined}
+                                  href={`/${encodeURIComponent(ownerSlug)}/${encodeURIComponent(ch.slug)}`}
+                                />
+                                <div className="mt-[10px] flex min-h-[36px] items-center justify-center px-1">
+                                  <button
+                                    type="button"
+                                    disabled={mirroringChannelSlug === ch.slug}
+                                    onClick={() => void handleMirrorChannel(ch)}
+                                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg disabled:opacity-50"
                                   >
-                                    <ArenaIcon
-                                      name={VISIBILITY_ICON[ch.visibility]}
-                                      size={12}
+                                    <Download
+                                      className="h-3 w-3 shrink-0"
+                                      aria-hidden="true"
                                     />
-                                    <span>{ch.visibility}</span>
-                                  </span>
-                                  <span className="arena-mono-axis shrink-0">
-                                    {ch.blockCount}{" "}
-                                    {ch.blockCount === 1 ? "block" : "blocks"}
-                                  </span>
+                                    <span>
+                                      {mirroringChannelSlug === ch.slug
+                                        ? "Queuing..."
+                                        : "Mirror Locally"}
+                                    </span>
+                                  </button>
                                 </div>
-
-                                <h3
-                                  className={cn(
-                                    "arena-wrap-anywhere text-base font-medium leading-snug",
-                                    VISIBILITY_TEXT[ch.visibility]
-                                  )}
-                                >
-                                  {ch.title}
-                                </h3>
-
-                                <p className="arena-mono-axis truncate text-[11px] text-arena-fg-muted">
-                                  @{ch.ownerSlug}/{ch.slug}
-                                </p>
-
-                                {ch.descriptionMd && (
-                                  <p className="arena-wrap-anywhere line-clamp-2 text-xs text-arena-fg-muted">
-                                    {ch.descriptionMd}
-                                  </p>
-                                )}
-                              </div>
-
-                              <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-arena-border pt-3">
-                                <button
-                                  type="button"
-                                  disabled={mirroringChannelSlug === ch.slug}
-                                  onClick={() => void handleMirrorChannel(ch)}
-                                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-2.5 py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:opacity-50"
-                                >
-                                  <Download
-                                    className="h-3 w-3"
-                                    aria-hidden="true"
-                                  />
-                                  <span>
-                                    {mirroringChannelSlug === ch.slug
-                                      ? "Queuing..."
-                                      : "Mirror Locally"}
-                                  </span>
-                                </button>
-                                <Link
-                                  href={`/${encodeURIComponent(ch.ownerSlug || data.group.ownerSlug || "are.na")}/${encodeURIComponent(ch.slug)}`}
-                                  className="inline-flex items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
-                                >
-                                  <span>Open channel</span>
-                                </Link>
-                              </div>
-                            </article>
-                          ))}
+                              </article>
+                            );
+                          })}
                         </div>
                       </section>
                       );
@@ -766,7 +711,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                             return (
                               <article
                                 key={block.arenaBlockId}
-                                className="relative flex min-w-0 flex-col justify-between rounded-[3px] border border-arena-border bg-arena-bg p-3"
+                                className="relative flex min-w-0 flex-col justify-between rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg p-3"
                               >
                                 <button
                                   type="button"
@@ -869,7 +814,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
             {activeTab === "members" && (
               <section aria-label="Group members" className="pt-8">
                 {data.members.length === 0 ? (
-                  <div className="rounded-[3px] border border-arena-border bg-arena-surface px-6 py-12 text-center text-xs text-arena-fg-muted">
+                  <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-6 py-12 text-center text-xs text-arena-fg-muted">
                     No members returned for this group.
                   </div>
                 ) : (
@@ -877,7 +822,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                     {data.members.map((member) => (
                       <div
                         key={member.id}
-                        className="flex min-w-0 items-center justify-between gap-3 rounded-[3px] border border-arena-border bg-arena-bg p-4"
+                        className="flex min-w-0 items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg p-4"
                       >
                         <div className="flex min-w-0 items-center gap-3">
                           <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-arena-border bg-arena-surface text-xs font-medium text-arena-fg-muted">
@@ -922,7 +867,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                 aria-label="Group invite link management"
                 className="max-w-2xl space-y-5 pt-8"
               >
-                <div className="rounded-[3px] border border-arena-border bg-arena-surface/60 p-5 sm:p-6">
+                <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface/60 p-5 sm:p-6">
                   <div className="flex items-center gap-2 text-xs font-medium text-arena-fg">
                     <KeyRound
                       className="h-3.5 w-3.5 text-arena-fg-muted"
@@ -941,7 +886,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
 
                   {invite ? (
                     <div className="mt-4 space-y-3">
-                      <div className="rounded-[3px] border border-arena-border bg-arena-bg px-3.5 py-2.5">
+                      <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 py-2.5">
                         <p className="text-[10px] uppercase tracking-wider text-arena-fg-subtle">
                           Active Invite URL
                         </p>
@@ -957,7 +902,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                         <button
                           type="button"
                           onClick={() => void handleCopyInvite()}
-                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-3 py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90"
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3 py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90"
                         >
                           {inviteCopied ? (
                             <Check className="h-3.5 w-3.5" aria-hidden="true" />
@@ -975,7 +920,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                               type="button"
                               disabled={inviteBusy}
                               onClick={() => void handleGenerateInvite()}
-                              className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
+                              className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
                             >
                               <RefreshCw
                                 className="h-3.5 w-3.5"
@@ -988,7 +933,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                               type="button"
                               disabled={inviteBusy}
                               onClick={() => void handleRevokeInvite()}
-                              className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-private-border bg-arena-private-bg px-3 py-1.5 text-xs font-medium text-arena-private-fg transition-opacity hover:opacity-90 disabled:opacity-50"
+                              className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-3 py-1.5 text-xs font-medium text-arena-private-fg transition-opacity hover:opacity-90 disabled:opacity-50"
                             >
                               <Trash2
                                 className="h-3.5 w-3.5"
@@ -1001,7 +946,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                       </div>
                     </div>
                   ) : (
-                    <div className="mt-4 space-y-3 rounded-[3px] border border-arena-border bg-arena-bg p-4">
+                    <div className="mt-4 space-y-3 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg p-4">
                       <div className="flex items-center gap-2 text-xs text-arena-fg-secondary">
                         <Users
                           className="h-3.5 w-3.5 text-arena-fg-muted"
@@ -1017,7 +962,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                           type="button"
                           disabled={inviteBusy}
                           onClick={() => void handleGenerateInvite()}
-                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-arena-fg bg-arena-fg px-3.5 py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:opacity-50"
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3.5 py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:opacity-50"
                         >
                           <RefreshCw
                             className="h-3.5 w-3.5"

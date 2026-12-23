@@ -134,4 +134,58 @@ describe("Pass 68 — Unified Are.na Channel Cards, Block Captions & Lightbox Ed
     // Zero text-[10px] anywhere in BlockLightbox
     assert.doesNotMatch(lightbox, /text-\[10px\]/);
   });
+
+  it("extends ArenaChannelTile to OfflineVaultWorkspace, SearchWorkspace, and GroupDetailWorkspace and eliminates hardcoded rounded-[3px] across src/app and src/components", () => {
+    const offlineWs = readSrc("src/components/OfflineVaultWorkspace.tsx");
+    const searchWs = readSrc("src/components/SearchWorkspace.tsx");
+    const groupDetailWs = readSrc("src/components/GroupDetailWorkspace.tsx");
+
+    for (const [name, src] of [
+      ["OfflineVaultWorkspace.tsx", offlineWs],
+      ["SearchWorkspace.tsx", searchWs],
+      ["GroupDetailWorkspace.tsx", groupDetailWs],
+    ] as const) {
+      assert.match(
+        src,
+        /from "@\/components\/ArenaChannelTile"/,
+        `Expected ${name} to import ArenaChannelTile`
+      );
+      assert.match(
+        src,
+        /<ArenaChannelTile\b/,
+        `Expected ${name} to render <ArenaChannelTile>`
+      );
+    }
+
+    assert.doesNotMatch(offlineWs, /VISIBILITY_SURFACE/);
+    assert.match(groupDetailWs, /Mirror Locally/);
+    assert.doesNotMatch(groupDetailWs, /Open channel/i);
+
+    const walkTsx = (dir: string): string[] => {
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      const results: string[] = [];
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          results.push(...walkTsx(full));
+        } else if (entry.isFile() && /\.(ts|tsx)$/.test(entry.name)) {
+          results.push(full);
+        }
+      }
+      return results;
+    };
+
+    const uiFiles = [
+      ...walkTsx(path.join(ROOT, "src/app")),
+      ...walkTsx(path.join(ROOT, "src/components")),
+    ];
+    for (const filePath of uiFiles) {
+      const content = fs.readFileSync(filePath, "utf8");
+      assert.doesNotMatch(
+        content,
+        /rounded-\[3px\]/,
+        `Expected ${path.relative(ROOT, filePath)} to use rounded-[var(--arena-radius-1)] instead of hardcoded rounded-[3px]`
+      );
+    }
+  });
 });

@@ -167,7 +167,7 @@ export function NewChannelModal({
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-[3px] text-arena-fg-muted transition-colors hover:bg-arena-surface hover:text-arena-fg"
+            className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] text-arena-fg-muted transition-colors hover:bg-arena-surface hover:text-arena-fg"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -188,7 +188,7 @@ export function NewChannelModal({
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="e.g. Vernacular Interfaces"
-              className="w-full rounded-[3px] border border-arena-border bg-arena-bg px-3 py-2 text-sm text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
+              className="w-full rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2 text-sm text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
             />
           </div>
 
@@ -205,7 +205,7 @@ export function NewChannelModal({
                     type="button"
                     onClick={() => setVisibility(opt.value)}
                     className={cn(
-                      "cursor-pointer rounded-[3px] border p-3 text-left transition-colors",
+                      "cursor-pointer rounded-[var(--arena-radius-1)] border p-3 text-left transition-colors",
                       active
                         ? opt.activeClass
                         : "border-arena-border bg-arena-bg text-arena-fg-muted hover:border-arena-border-strong hover:text-arena-fg"
@@ -237,14 +237,14 @@ export function NewChannelModal({
               value={descriptionMd}
               onChange={(e) => setDescriptionMd(e.target.value)}
               placeholder="Optional research scope, references, or curation notes..."
-              className="w-full resize-y rounded-[3px] border border-arena-border bg-arena-bg px-3 py-2 text-sm text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
+              className="w-full resize-y rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 py-2 text-sm text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
             />
           </div>
 
           {error && (
             <p
               role="alert"
-              className="rounded-[3px] border border-arena-private-border bg-arena-private-bg px-3 py-2 text-xs text-arena-private-fg"
+              className="rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-3 py-2 text-xs text-arena-private-fg"
             >
               {error}
             </p>
@@ -254,14 +254,14 @@ export function NewChannelModal({
             <button
               type="button"
               onClick={onClose}
-              className="inline-flex min-h-[44px] cursor-pointer items-center justify-center whitespace-nowrap rounded-[3px] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
+              className="inline-flex min-h-[44px] cursor-pointer items-center justify-center whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="inline-flex min-h-[44px] cursor-pointer items-center justify-center whitespace-nowrap rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex min-h-[44px] cursor-pointer items-center justify-center whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {submitting ? "Creating..." : "Create Channel"}
             </button>

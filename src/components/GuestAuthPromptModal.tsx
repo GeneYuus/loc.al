@@ -77,7 +77,7 @@ export function GuestAuthPromptModal({
                 type="button"
                 onClick={onClose}
                 aria-label="Close prompt"
-                className="cursor-pointer rounded-[3px] p-1 text-arena-fg-muted hover:bg-arena-surface hover:text-arena-fg"
+                className="cursor-pointer rounded-[var(--arena-radius-1)] p-1 text-arena-fg-muted hover:bg-arena-surface hover:text-arena-fg"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -93,14 +93,14 @@ export function GuestAuthPromptModal({
               <Link
                 href="/login"
                 onClick={onClose}
-                className="inline-flex items-center justify-center rounded-[3px] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90"
+                className="inline-flex items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90"
               >
                 Sign in
               </Link>
               <Link
                 href="/setup"
                 onClick={onClose}
-                className="inline-flex items-center justify-center rounded-[3px] border border-arena-border-strong bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg transition-colors hover:bg-arena-surface"
+                className="inline-flex items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-border-strong bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg transition-colors hover:bg-arena-surface"
               >
                 Create account &amp; Setup
               </Link>
