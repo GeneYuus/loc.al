@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
-import { FollowingWorkspace } from "@/components/FollowingWorkspace";
+import { ProfileWorkspace } from "@/components/ProfileWorkspace";
 import { safeDecodeParam } from "@/lib/url-utils";
 
 export const metadata: Metadata = {
@@ -17,8 +17,18 @@ export default async function FollowingPage({
   const { username } = await params;
   const decodedUsername = safeDecodeParam(username);
   return (
-    <Suspense>
-      <FollowingWorkspace key={decodedUsername} username={decodedUsername} />
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center bg-arena-bg text-sm text-arena-fg-muted">
+          Loading profile…
+        </div>
+      }
+    >
+      <ProfileWorkspace
+        key={decodedUsername}
+        username={decodedUsername}
+        initialTab="following"
+      />
     </Suspense>
   );
 }

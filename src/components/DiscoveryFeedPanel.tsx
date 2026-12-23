@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { useAppChrome } from "@/components/AppChrome";
 import { ArenaChannelTile } from "@/components/ArenaChannelTile";
 import { ArenaFilterRail } from "@/components/ArenaFilterRail";
@@ -15,6 +15,11 @@ import {
 } from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { ProgressiveBlockImage } from "@/components/ProgressiveBlockImage";
+import {
+  SmoothBanner,
+  SmoothViewStage,
+  syncUrlInPlace,
+} from "@/components/SmoothTransitions";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import { generateDiscoverySeed } from "@/lib/feed-ranker";
 import { toMediaUrl } from "@/lib/media-url";
@@ -250,22 +255,49 @@ export function DiscoveryFeedPanel({
   onVaultUpdated,
   onChannelCreated,
 }: DiscoveryFeedPanelProps) {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const { openBlockModal, openDiscoveryModal } = useLightboxNav();
   const { openArenaConnect } = useAppChrome();
   const { authenticated, arenaConnection, promptSignIn } = useAuth();
 
   const rawView = searchParams.get("view");
-  const viewFilter: ExploreViewFilter =
+  const urlViewFilter: ExploreViewFilter =
     rawView === "all" || rawView === "channels" || rawView === "blocks"
       ? rawView
       : initialView;
   const rawSort = searchParams.get("sort");
-  const sortMode: ExploreSortMode = rawSort === "random" ? "random" : "recent";
-  const includeMyBlocks = searchParams.get("mine") === "1";
+  const urlSortMode: ExploreSortMode = rawSort === "random" ? "random" : "recent";
+  const urlIncludeMyBlocks = searchParams.get("mine") === "1";
   const baseTabParam = searchParams.get("tab");
   const baseModeParam = searchParams.get("mode");
+
+  const [viewFilter, setViewFilter] = useState<ExploreViewFilter>(urlViewFilter);
+  const [sortMode, setSortMode] = useState<ExploreSortMode>(urlSortMode);
+  const [includeMyBlocks, setIncludeMyBlocks] =
+    useState<boolean>(urlIncludeMyBlocks);
+  const [prevInitialView, setPrevInitialView] = useState(initialView);
+  if (prevInitialView !== initialView) {
+    setPrevInitialView(initialView);
+    setViewFilter(initialView);
+  }
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const params = new URLSearchParams(window.location.search);
+      const nextRawView = params.get("view");
+      setViewFilter(
+        nextRawView === "all" ||
+          nextRawView === "channels" ||
+          nextRawView === "blocks"
+          ? nextRawView
+          : initialView
+      );
+      setSortMode(params.get("sort") === "random" ? "random" : "recent");
+      setIncludeMyBlocks(params.get("mine") === "1");
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, [initialView]);
 
   const [seed, setSeed] = useState<number>(() => generateDiscoverySeed());
   const [loadedRequestKey, setLoadedRequestKey] = useState<string | null>(null);
@@ -304,9 +336,12 @@ export function DiscoveryFeedPanel({
       sort?: ExploreSortMode;
       mine?: boolean;
     }) => {
-      router.push(buildExploreHref(overrides), { scroll: false });
+      if (overrides.view !== undefined) setViewFilter(overrides.view);
+      if (overrides.sort !== undefined) setSortMode(overrides.sort);
+      if (overrides.mine !== undefined) setIncludeMyBlocks(overrides.mine);
+      syncUrlInPlace(buildExploreHref(overrides), "replace");
     },
-    [buildExploreHref, router]
+    [buildExploreHref]
   );
 
   // Append-only segment list: prior rows never shift, re-sort, or re-shuffle when new batches arrive
@@ -939,16 +974,24 @@ export function DiscoveryFeedPanel({
         </div>
       </section>
 
-      {notice && <p className="text-xs text-arena-open-fg">{notice}</p>}
+      <SmoothBanner show={Boolean(notice)} bannerKey="discovery-notice">
+        {notice && <p className="text-xs text-arena-open-fg">{notice}</p>}
+      </SmoothBanner>
 
-      {error && (
-        <p role="alert" className="text-xs text-arena-private-fg">
-          {error}
-        </p>
-      )}
+      <SmoothBanner show={Boolean(error)} bannerKey="discovery-error">
+        {error && (
+          <p role="alert" className="text-xs text-arena-private-fg">
+            {error}
+          </p>
+        )}
+      </SmoothBanner>
 
-      {/* Mixed Are.na Museum Square Grid */}
-      {isGridLoading ? (
+      {/* Mixed Are.na Museum Square Grid with smooth cross-fade & non-blanking refresh */}
+      <SmoothViewStage
+        viewKey={`${viewFilter}:${sortMode}:${includeMyBlocks ? "1" : "0"}`}
+        dimmed={loading && resolvedExploreEntries.length > 0}
+      >
+        {isGridLoading ? (
         <div className="arena-block-grid">
           {Array.from({ length: 8 }).map((_, idx) => (
             <div key={idx} className="aspect-square bg-arena-surface" />
@@ -1200,6 +1243,7 @@ export function DiscoveryFeedPanel({
           )}
         </>
       )}
+      </SmoothViewStage>
       {activePromoteItem && (
         <DiscoveryConnectPopover
           open={Boolean(activePromoteItem)}

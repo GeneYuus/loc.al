@@ -129,7 +129,10 @@ export function isPersistableHotRouteKey(key: string): boolean {
     key === "/api/channels" ||
     key.startsWith("/api/channels?") ||
     key.startsWith("/api/channels/") ||
-    key.startsWith("/api/users/")
+    key.startsWith("/api/users/") ||
+    key.startsWith("/api/arena/following") ||
+    key.startsWith("/api/arena/groups") ||
+    key.startsWith("/api/search?")
   );
 }
 
@@ -578,6 +581,25 @@ export function profileRouteKey(
 ): string {
   const base = `/api/users/${encodeURIComponent(username)}`;
   return queryString ? `${base}?${queryString}` : base;
+}
+
+export function followingRouteKey(queryString: string): string {
+  return queryString ? `/api/arena/following?${queryString}` : "/api/arena/following";
+}
+
+export function groupDetailRouteKey(slug: string, queryString?: string): string {
+  const base = `/api/arena/groups/${encodeURIComponent(slug)}`;
+  return queryString ? `${base}?${queryString}` : base;
+}
+
+export function searchRouteKey(queryString: string): string {
+  return `/api/search?${queryString}`;
+}
+
+export function notificationsRouteKey(queryString?: string): string {
+  return queryString
+    ? `/api/arena/notifications?${queryString}`
+    : "/api/arena/notifications";
 }
 
 export function createRoutePrefetchHandlers(key: string, url: string = key): {

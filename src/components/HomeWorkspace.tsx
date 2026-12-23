@@ -30,6 +30,11 @@ import {
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { MarkdownProse } from "@/components/MarkdownProse";
 import { ProgressiveBlockImage } from "@/components/ProgressiveBlockImage";
+import {
+  SmoothBanner,
+  SmoothViewStage,
+  syncUrlInPlace,
+} from "@/components/SmoothTransitions";
 import { formatRelativeTime } from "@/components/settings/settings-types";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import { resolveBlockPresentation } from "@/lib/block-media";
@@ -819,11 +824,46 @@ export function HomeWorkspace() {
     tab: paramTab,
     explore: paramExplore,
   });
-  const activeView: HomeView = resolvedNav.view;
-  const exploreInitialView: "all" | "channels" | "blocks" =
+  const urlView: HomeView = resolvedNav.view;
+  const urlExploreView: "all" | "channels" | "blocks" =
     resolvedNav.exploreKind ?? "all";
-  const feedSource: FeedSourceFilter =
+  const urlFeedSource: FeedSourceFilter =
     paramSource === "arena" || paramSource === "local" ? paramSource : "all";
+  const urlNavSignature = `${urlView}|${urlExploreView}|${urlFeedSource}`;
+
+  const [activeView, setActiveView] = useState<HomeView>(urlView);
+  const [exploreInitialView, setExploreInitialView] = useState<
+    "all" | "channels" | "blocks"
+  >(urlExploreView);
+  const [feedSource, setFeedSource] = useState<FeedSourceFilter>(urlFeedSource);
+  const [prevUrlNavSignature, setPrevUrlNavSignature] =
+    useState(urlNavSignature);
+
+  if (prevUrlNavSignature !== urlNavSignature) {
+    setPrevUrlNavSignature(urlNavSignature);
+    setActiveView(urlView);
+    setExploreInitialView(urlExploreView);
+    setFeedSource(urlFeedSource);
+  }
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const params = new URLSearchParams(window.location.search);
+      const nextNav = resolveHomeNavigationFromQuery({
+        view:
+          params.get("view") ??
+          (params.get("mode") === "discovery" ? "explore" : params.get("mode")),
+        tab: params.get("tab"),
+        explore: params.get("explore"),
+      });
+      setActiveView(nextNav.view);
+      setExploreInitialView(nextNav.exploreKind ?? "all");
+      const rawSrc = params.get("source");
+      setFeedSource(rawSrc === "arena" || rawSrc === "local" ? rawSrc : "all");
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
 
   const navigateHome = useCallback(
     (next: {
@@ -833,6 +873,16 @@ export function HomeWorkspace() {
     }) => {
       const targetView = next.view ?? activeView;
       const targetSource = next.source ?? feedSource;
+      const targetExplore = next.explore ?? exploreInitialView;
+
+      setActiveView(targetView);
+      if (next.source !== undefined) {
+        setFeedSource(targetSource);
+      }
+      if (next.explore !== undefined) {
+        setExploreInitialView(targetExplore);
+      }
+
       const href = buildUrlWithParams("/", {
         mode: targetView === "explore" ? "discovery" : undefined,
         explore:
@@ -844,9 +894,9 @@ export function HomeWorkspace() {
             ? targetSource
             : undefined,
       });
-      router.push(href, { scroll: false });
+      syncUrlInPlace(href, "replace");
     },
-    [activeView, feedSource, router]
+    [activeView, exploreInitialView, feedSource]
   );
 
   const cachedFeed = getCachedRoute<HomeFeedFetchPayload>(HOME_FEED_KEY)?.data;
@@ -1438,8 +1488,11 @@ export function HomeWorkspace() {
               </Link>
             </nav>
 
-            {/* Quiet inline utility controls */}
-            {activeView === "feed" && arenaConnected && (
+            {/* Quiet inline utility controls with smooth enter/exit */}
+            <SmoothBanner
+              show={activeView === "feed" && arenaConnected}
+              bannerKey="home-feed-source"
+            >
               <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
                 <div
                   role="group"
@@ -1468,7 +1521,7 @@ export function HomeWorkspace() {
                           })
                         }
                         className={cn(
-                          "cursor-pointer whitespace-nowrap transition-colors",
+                          "cursor-pointer whitespace-nowrap transition-colors duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
                           feedSource === source.id
                             ? "font-medium text-arena-fg"
                             : "text-arena-fg-muted hover:text-arena-fg"
@@ -1480,23 +1533,25 @@ export function HomeWorkspace() {
                   ))}
                 </div>
               </div>
-            )}
+            </SmoothBanner>
           </div>
         </section>
 
-        {connectBanner && (
-          <div className="pt-5">
-            <div className="flex items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border border-arena-open-border bg-arena-open-bg px-4 py-2.5 text-xs text-arena-open-fg">
-              <span className="arena-wrap-anywhere">{connectBanner}</span>
-              <Link
-                href="/bridge"
-                className="shrink-0 font-medium underline underline-offset-2"
-              >
-                View Bridge
-              </Link>
+        <SmoothBanner show={Boolean(connectBanner)} bannerKey="home-connect-banner">
+          {connectBanner && (
+            <div className="pt-5">
+              <div className="flex items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border border-arena-open-border bg-arena-open-bg px-4 py-2.5 text-xs text-arena-open-fg">
+                <span className="arena-wrap-anywhere">{connectBanner}</span>
+                <Link
+                  href="/bridge"
+                  className="shrink-0 font-medium underline underline-offset-2"
+                >
+                  View Bridge
+                </Link>
+              </div>
             </div>
-          </div>
-        )}
+          )}
+        </SmoothBanner>
 
         {/* PostgreSQL Offline / Error / Loading / Active View */}
         {dbUnavailable ? (
@@ -1549,29 +1604,39 @@ export function HomeWorkspace() {
           <section className="py-16 text-center text-sm text-arena-fg-muted">
             Loading archive...
           </section>
-        ) : activeView === "explore" ? (
-          /* VIEW 2: ARE.NA EXPLORE (ALL / CHANNELS / BLOCKS) */
-          <DiscoveryFeedPanel
-            key={`explore-${exploreInitialView}`}
-            channels={channels}
-            initialView={exploreInitialView}
-            onVaultUpdated={loadWorkspace}
-            onChannelCreated={(channel) =>
-              setChannels((prev) => [channel, ...prev])
-            }
-          />
         ) : (
-          /* VIEW 1: EXACT ARE.NA CENTERED CHRONOLOGICAL FEED */
-          <div>
-            {activeArenaFeedNotice && arenaConnected && feedSource !== "local" && (
-              <div className="pt-6">
-                <div className="mx-auto max-w-3xl rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-4 py-2.5 text-center text-xs text-arena-fg-muted">
-                  {activeArenaFeedNotice}
-                </div>
-              </div>
-            )}
+          <SmoothViewStage
+            viewKey={activeView === "explore" ? "explore" : `feed:${feedSource}`}
+          >
+            {activeView === "explore" ? (
+              /* VIEW 2: ARE.NA EXPLORE (ALL / CHANNELS / BLOCKS) — mounted continuously without destructive key remounts */
+              <DiscoveryFeedPanel
+                channels={channels}
+                initialView={exploreInitialView}
+                onVaultUpdated={loadWorkspace}
+                onChannelCreated={(channel) =>
+                  setChannels((prev) => [channel, ...prev])
+                }
+              />
+            ) : (
+              /* VIEW 1: EXACT ARE.NA CENTERED CHRONOLOGICAL FEED */
+              <div>
+                <SmoothBanner
+                  show={Boolean(
+                    activeArenaFeedNotice && arenaConnected && feedSource !== "local"
+                  )}
+                  bannerKey="home-arena-feed-notice"
+                >
+                  {activeArenaFeedNotice && arenaConnected && feedSource !== "local" && (
+                    <div className="pt-6">
+                      <div className="mx-auto max-w-3xl rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-4 py-2.5 text-center text-xs text-arena-fg-muted">
+                        {activeArenaFeedNotice}
+                      </div>
+                    </div>
+                  )}
+                </SmoothBanner>
 
-            {unifiedEntries.length === 0 ? (
+                {unifiedEntries.length === 0 ? (
               <div className="py-16">
                 <div className="mx-auto max-w-xl rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-6 py-12 text-center">
                   <p className="text-sm font-medium text-arena-fg">
@@ -1897,6 +1962,8 @@ export function HomeWorkspace() {
                 </div>
               )}
           </div>
+            )}
+          </SmoothViewStage>
         )}
       </main>
 

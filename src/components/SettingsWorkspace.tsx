@@ -29,6 +29,7 @@ import {
   type SettingsSectionId,
   type SettingsSyncSubTabId,
 } from "@/components/settings/settings-types";
+import { SmoothViewStage } from "@/components/SmoothTransitions";
 import { settingsPanelVariants } from "@/lib/motion";
 import {
   fetchJsonRoute,
@@ -534,30 +535,32 @@ export function SettingsWorkspace() {
               </div>
             </div>
 
-            <div
-              id={`sync-subpanel-${activeSyncTab}`}
-              role="tabpanel"
-              aria-labelledby={`sync-subtab-${activeSyncTab}`}
-              className="min-w-0"
-            >
-              {activeSyncTab === "autopilot" && (
-                <AutopilotChannelsSection
-                  status={effectiveStatus}
-                  statusLoaded={effectiveStatusLoaded}
-                  onRefreshStatus={fetchSyncStatus}
-                />
-              )}
-              {activeSyncTab === "auto-prune" && (
-                <AutoPruneQuotaSection
-                  status={effectiveStatus}
-                  quota={effectiveQuota}
-                  onRefreshStatus={fetchSyncStatus}
-                />
-              )}
-              {activeSyncTab === "discovery-cache" && (
-                <DiscoveryCacheSettingsPanel embedded />
-              )}
-            </div>
+            <SmoothViewStage viewKey={activeSyncTab}>
+              <div
+                id={`sync-subpanel-${activeSyncTab}`}
+                role="tabpanel"
+                aria-labelledby={`sync-subtab-${activeSyncTab}`}
+                className="min-w-0"
+              >
+                {activeSyncTab === "autopilot" && (
+                  <AutopilotChannelsSection
+                    status={effectiveStatus}
+                    statusLoaded={effectiveStatusLoaded}
+                    onRefreshStatus={fetchSyncStatus}
+                  />
+                )}
+                {activeSyncTab === "auto-prune" && (
+                  <AutoPruneQuotaSection
+                    status={effectiveStatus}
+                    quota={effectiveQuota}
+                    onRefreshStatus={fetchSyncStatus}
+                  />
+                )}
+                {activeSyncTab === "discovery-cache" && (
+                  <DiscoveryCacheSettingsPanel embedded />
+                )}
+              </div>
+            </SmoothViewStage>
           </div>
         );
       case "archive":

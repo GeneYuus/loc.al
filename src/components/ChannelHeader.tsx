@@ -21,6 +21,7 @@ import {
   type EditToggleModalSection,
 } from "@/components/EditToggleModal";
 import { MarkdownProse } from "@/components/MarkdownProse";
+import { SmoothBanner } from "@/components/SmoothTransitions";
 import { invalidateRouteCache, safeReadJson } from "@/lib/route-cache";
 import { emitArenaSyncToast } from "@/lib/sync-toast";
 import type { ChannelVisibility } from "@/lib/tokens";
@@ -579,30 +580,36 @@ export function ChannelHeader({
             </div>
           )}
 
-          {mirrorNotice && (
-            <p
-              role="status"
-              className="mt-2 rounded-[var(--arena-radius-1)] border border-arena-open-border bg-arena-open-bg px-3 py-2 text-xs text-arena-open-fg"
-            >
-              {mirrorNotice}
-            </p>
-          )}
-          {mirrorError && (
-            <p
-              role="alert"
-              className="mt-2 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-3 py-2 text-xs text-arena-private-fg"
-            >
-              {mirrorError}
-            </p>
-          )}
-          {refreshError && (
-            <p
-              role="alert"
-              className="mt-2 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-3 py-2 text-xs text-arena-private-fg"
-            >
-              {refreshError}
-            </p>
-          )}
+          <SmoothBanner show={Boolean(mirrorNotice)} bannerKey="ch-mirror-notice">
+            {mirrorNotice && (
+              <p
+                role="status"
+                className="mt-2 rounded-[var(--arena-radius-1)] border border-arena-open-border bg-arena-open-bg px-3 py-2 text-xs text-arena-open-fg"
+              >
+                {mirrorNotice}
+              </p>
+            )}
+          </SmoothBanner>
+          <SmoothBanner show={Boolean(mirrorError)} bannerKey="ch-mirror-error">
+            {mirrorError && (
+              <p
+                role="alert"
+                className="mt-2 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-3 py-2 text-xs text-arena-private-fg"
+              >
+                {mirrorError}
+              </p>
+            )}
+          </SmoothBanner>
+          <SmoothBanner show={Boolean(refreshError)} bannerKey="ch-refresh-error">
+            {refreshError && (
+              <p
+                role="alert"
+                className="mt-2 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-3 py-2 text-xs text-arena-private-fg"
+              >
+                {refreshError}
+              </p>
+            )}
+          </SmoothBanner>
         </div>
 
         {/* Quiet Flat Resting Triggers: Refresh + Mirror (remote) OR Refresh + Connect Channel & Edit / Manage (local) */}
@@ -720,33 +727,38 @@ export function ChannelHeader({
         </div>
       </div>
 
-      {/* Are.na Underlined Filter Rails: View & Sort */}
-      <div className="mt-7 grid grid-cols-1 gap-5 min-[521px]:grid-cols-[minmax(140px,200px)_minmax(140px,200px)] min-[521px]:gap-6">
-        <ArenaFilterRail
+      {/* Are.na Underlined Filter Rail: View with inline slide-down Sort options under Grid */}
+      <div className="mt-7 grid grid-cols-1 gap-5 min-[521px]:grid-cols-[minmax(160px,220px)]">
+        <ArenaFilterRail<ChannelViewMode>
           label="View"
           ariaLabel="Channel view mode"
           options={[
-            { id: "grid", label: "Grid" },
+            {
+              id: "grid",
+              label: "Grid",
+              subAriaLabel: "Sort blocks in channel",
+              subValue: sortMode,
+              onSubChange: (nextSort) => {
+                if (
+                  nextSort === "manual" ||
+                  nextSort === "newest" ||
+                  nextSort === "oldest"
+                ) {
+                  onSortModeChange(nextSort);
+                }
+              },
+              subOptions: [
+                { id: "manual", label: "Position" },
+                { id: "newest", label: "Newest" },
+                { id: "oldest", label: "Oldest" },
+              ],
+            },
             { id: "table", label: "Table" },
             { id: "present", label: "Present" },
           ]}
           value={viewMode}
           onChange={onViewModeChange}
         />
-
-        {viewMode !== "table" && (
-          <ArenaFilterRail
-            label="Sort"
-            ariaLabel="Sort blocks in channel"
-            options={[
-              { id: "manual", label: "Position" },
-              { id: "newest", label: "Newest" },
-              { id: "oldest", label: "Oldest" },
-            ]}
-            value={sortMode}
-            onChange={onSortModeChange}
-          />
-        )}
       </div>
 
       {/* Portaled Channel Edit / Manage Modal */}

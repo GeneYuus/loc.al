@@ -10,11 +10,21 @@ import { useAuth } from "@/components/AuthProvider";
 import { BlockCard } from "@/components/BlockCard";
 import { EditToggleModal } from "@/components/EditToggleModal";
 import {
+  FollowingWorkspace,
+  type FollowingFilter,
+} from "@/components/FollowingWorkspace";
+import {
   InfiniteScrollSentinel,
   useInfiniteScrollBatch,
 } from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { ProgressiveBlockImage } from "@/components/ProgressiveBlockImage";
+import {
+  SmoothBanner,
+  SmoothCollapse,
+  SmoothViewStage,
+  syncUrlInPlace,
+} from "@/components/SmoothTransitions";
 import { formatRelativeTime } from "@/components/settings/settings-types";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import { subscribeBlockCreatedEvent } from "@/lib/create-flow";
@@ -28,17 +38,21 @@ import {
   createRoutePrefetchHandlers,
   fetchJsonRoute,
   fetchRouteSWR,
+  followingRouteKey,
   getCachedRoute,
   invalidateRouteCache,
   profileRouteKey,
   ROUTE_CACHE_DEFAULT_STALE_MS,
   RouteFetchError,
   safeReadJson,
+  scheduleRoutePrefetch,
 } from "@/lib/route-cache";
 import { computeIsViewingOwnProfile } from "@/lib/profile-access";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   ArenaConnectionSummary,
+  ArenaFollowingResponse,
+  ArenaSocialRelation,
   BlockOrigin,
   BlockSummary,
   ChannelSummary,
@@ -49,9 +63,55 @@ import type {
 import { cn } from "@/lib/utils";
 import { subscribeVaultMutation } from "@/lib/vault-events";
 
-type ProfileTab = "channels" | "blocks" | "collected";
+export type ProfileTab =
+  | "channels"
+  | "blocks"
+  | "collected"
+  | "following"
+  | "followers";
 type VisibilityFilter = "all" | ChannelVisibility;
 type OriginFilter = "all" | BlockOrigin;
+
+function parseProfileTab(
+  rawTab: string | null | undefined,
+  rawRelation: string | null | undefined,
+  fallback: ProfileTab
+): ProfileTab {
+  const normalizedTab = rawTab?.trim().toLowerCase();
+  const normalizedRelation = rawRelation?.trim().toLowerCase();
+  if (normalizedTab === "followers" || normalizedRelation === "followers") {
+    return "followers";
+  }
+  if (normalizedTab === "following") return "following";
+  if (normalizedTab === "blocks") return "blocks";
+  if (normalizedTab === "collected") return "collected";
+  if (normalizedTab === "channels") return "channels";
+  return fallback;
+}
+
+function parseProfileSort(rawSort: string | null | undefined): ProfileSortMode {
+  return rawSort === "alpha" || rawSort === "connections" ? rawSort : "updated";
+}
+
+function parseProfileVisibility(
+  rawVis: string | null | undefined
+): VisibilityFilter {
+  return rawVis === "open" || rawVis === "closed" || rawVis === "private"
+    ? rawVis
+    : "all";
+}
+
+function parseProfileOrigin(rawOrigin: string | null | undefined): OriginFilter {
+  return rawOrigin === "local" || rawOrigin === "arena_bridged"
+    ? rawOrigin
+    : "all";
+}
+
+function parseFollowingType(rawType: string | null | undefined): FollowingFilter {
+  return rawType === "User" || rawType === "Channel" || rawType === "Group"
+    ? rawType
+    : "all";
+}
 
 function formatJoinedDate(iso: string | null | undefined): string {
   if (!iso) return "—";
@@ -246,9 +306,14 @@ function ProfileEditModal({
 
 export interface ProfileWorkspaceProps {
   username: string;
+  /** Optional default tab (e.g. "following" when opened directly via /[username]/following). */
+  initialTab?: ProfileTab;
 }
 
-export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
+export function ProfileWorkspace({
+  username,
+  initialTab,
+}: ProfileWorkspaceProps) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -262,49 +327,167 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
     refreshAuth,
   } = useAuth();
 
-  const rawTab = searchParams.get("tab");
-  const activeTab: ProfileTab =
-    rawTab === "blocks" || rawTab === "collected" ? rawTab : "channels";
+  const normalizedHandle = username.trim().replace(/^@+/, "");
+  const routeDefaultTab: ProfileTab =
+    initialTab ??
+    (pathname?.toLowerCase().endsWith("/following") ? "following" : "channels");
 
-  const rawSort = searchParams.get("sort");
-  const sort: ProfileSortMode =
-    rawSort === "alpha" || rawSort === "connections" ? rawSort : "updated";
+  const [activeTab, setActiveTab] = useState<ProfileTab>(() =>
+    parseProfileTab(
+      searchParams.get("tab"),
+      searchParams.get("relation"),
+      routeDefaultTab
+    )
+  );
+  const [sort, setSort] = useState<ProfileSortMode>(() =>
+    parseProfileSort(searchParams.get("sort"))
+  );
+  const [visibility, setVisibility] = useState<VisibilityFilter>(() =>
+    parseProfileVisibility(searchParams.get("visibility"))
+  );
+  const [origin, setOrigin] = useState<OriginFilter>(() =>
+    parseProfileOrigin(searchParams.get("origin"))
+  );
+  const [followingType, setFollowingType] = useState<FollowingFilter>(() =>
+    parseFollowingType(searchParams.get("type"))
+  );
+  const [liveSocialCounts, setLiveSocialCounts] = useState<{
+    following: number;
+    followers: number;
+  } | null>(null);
 
-  const rawVis = searchParams.get("visibility");
-  const visibility: VisibilityFilter =
-    rawVis === "open" || rawVis === "closed" || rawVis === "private"
-      ? rawVis
-      : "all";
+  // Synchronize local filter state on browser Back/Forward navigation
+  useEffect(() => {
+    const handlePopState = () => {
+      const path = window.location.pathname;
+      const params = new URLSearchParams(window.location.search);
+      const fallback: ProfileTab = path.toLowerCase().endsWith("/following")
+        ? "following"
+        : "channels";
+      setActiveTab(
+        parseProfileTab(params.get("tab"), params.get("relation"), fallback)
+      );
+      setSort(parseProfileSort(params.get("sort")));
+      setVisibility(parseProfileVisibility(params.get("visibility")));
+      setOrigin(parseProfileOrigin(params.get("origin")));
+      setFollowingType(parseFollowingType(params.get("type")));
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
 
-  const rawOrigin = searchParams.get("origin");
-  const origin: OriginFilter =
-    rawOrigin === "local" || rawOrigin === "arena_bridged" ? rawOrigin : "all";
+  const syncProfileUrl = useCallback(
+    (next: {
+      tab?: ProfileTab;
+      sort?: ProfileSortMode;
+      visibility?: VisibilityFilter;
+      origin?: OriginFilter;
+      followingType?: FollowingFilter;
+    }) => {
+      const nextTab = next.tab ?? activeTab;
+      const nextSort = next.sort ?? sort;
+      const nextVis = next.visibility ?? visibility;
+      const nextOrigin = next.origin ?? origin;
+      const nextFollowingType = next.followingType ?? followingType;
+      const handleSegment = encodeURIComponent(normalizedHandle || username);
 
-  const updateUrlParams = useCallback(
-    (
-      updates: Record<string, string | number | null | undefined>,
-      scroll = false
-    ) => {
-      const nextUrl = buildUrlWithParams(pathname, searchParams, updates);
-      router.push(nextUrl, { scroll });
+      if (nextTab === "following" || nextTab === "followers") {
+        const nextUrl = buildUrlWithParams(`/${handleSegment}/following`, {
+          tab: nextTab === "followers" ? "followers" : undefined,
+          type:
+            nextTab === "following" && nextFollowingType !== "all"
+              ? nextFollowingType
+              : undefined,
+        });
+        syncUrlInPlace(nextUrl, "replace");
+        return;
+      }
+
+      const nextUrl = buildUrlWithParams(`/${handleSegment}`, {
+        tab: nextTab === "channels" ? undefined : nextTab,
+        sort: nextSort === "updated" ? undefined : nextSort,
+        visibility:
+          nextTab === "channels" && nextVis !== "all" ? nextVis : undefined,
+        origin: nextOrigin === "all" ? undefined : nextOrigin,
+      });
+      syncUrlInPlace(nextUrl, "replace");
     },
-    [pathname, router, searchParams]
+    [activeTab, followingType, normalizedHandle, origin, sort, username, visibility]
   );
 
-  const queryString = useMemo(() => {
-    const params = new URLSearchParams({
-      sort,
-      visibility,
-      origin,
-      tab: activeTab,
-      channelsPage: "1",
-      blocksPage: "1",
-      blocksPer: String(DEFAULT_GRID_PAGE_SIZE),
-    });
-    return params.toString();
-  }, [sort, visibility, origin, activeTab]);
+  const handleSelectTab = useCallback(
+    (nextTab: ProfileTab) => {
+      setActiveTab(nextTab);
+      syncProfileUrl({ tab: nextTab });
+    },
+    [syncProfileUrl]
+  );
 
-  const normalizedHandle = username.trim().replace(/^@+/, "");
+  const handleSelectSort = useCallback(
+    (nextSort: ProfileSortMode) => {
+      setSort(nextSort);
+      syncProfileUrl({ sort: nextSort });
+    },
+    [syncProfileUrl]
+  );
+
+  const handleSelectVisibility = useCallback(
+    (rawNextVis: string) => {
+      const nextVis = parseProfileVisibility(rawNextVis);
+      setVisibility(nextVis);
+      syncProfileUrl({ tab: "channels", visibility: nextVis });
+    },
+    [syncProfileUrl]
+  );
+
+  const handleSelectOrigin = useCallback(
+    (nextOrigin: OriginFilter) => {
+      setOrigin(nextOrigin);
+      syncProfileUrl({ origin: nextOrigin });
+    },
+    [syncProfileUrl]
+  );
+
+  const handleSelectFollowingType = useCallback(
+    (rawNextType: string) => {
+      const nextType = parseFollowingType(rawNextType);
+      setFollowingType(nextType);
+      syncProfileUrl({ tab: "following", followingType: nextType });
+    },
+    [syncProfileUrl]
+  );
+
+  const isSocialTab = activeTab === "following" || activeTab === "followers";
+  const profileApiTab: "channels" | "blocks" | "collected" = isSocialTab
+    ? "channels"
+    : activeTab;
+
+  const buildProfileQueryString = useCallback(
+    (overrides?: {
+      tab?: "channels" | "blocks" | "collected";
+      sort?: ProfileSortMode;
+      visibility?: VisibilityFilter;
+      origin?: OriginFilter;
+    }) => {
+      const params = new URLSearchParams({
+        sort: overrides?.sort ?? sort,
+        visibility: overrides?.visibility ?? visibility,
+        origin: overrides?.origin ?? origin,
+        tab: overrides?.tab ?? profileApiTab,
+        channelsPage: "1",
+        blocksPage: "1",
+        blocksPer: String(DEFAULT_GRID_PAGE_SIZE),
+      });
+      return params.toString();
+    },
+    [sort, visibility, origin, profileApiTab]
+  );
+
+  const queryString = useMemo(
+    () => buildProfileQueryString(),
+    [buildProfileQueryString]
+  );
+
   const routeKey = profileRouteKey(normalizedHandle || username, queryString);
   const initialCached = getCachedRoute<ProfileResponse>(routeKey, {
     touch: false,
@@ -1088,11 +1271,13 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                         />
                       </button>
                     </div>
-                    {arenaRefreshError && (
-                      <p role="alert" className="text-xs text-arena-private-fg">
-                        {arenaRefreshError}
-                      </p>
-                    )}
+                    <SmoothBanner show={Boolean(arenaRefreshError)} bannerKey="arena-refresh-err">
+                      {arenaRefreshError && (
+                        <p role="alert" className="text-xs text-arena-private-fg">
+                          {arenaRefreshError}
+                        </p>
+                      )}
+                    </SmoothBanner>
                   </div>
                 ) : isViewingOwnProfile && !isArenaConnected ? (
                   <button
@@ -1108,7 +1293,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                 ) : null}
               </div>
 
-              {/* Are.na Side-by-Side Underlined Columns: Info, View, Order, Visibility, Origin */}
+              {/* Are.na Side-by-Side Underlined Columns: Info, View (with inline slide-down sub-options), Order, Origin */}
               <div className="mt-7 grid grid-cols-1 gap-6 min-[521px]:grid-cols-2 lg:grid-cols-[minmax(200px,1.5fr)_repeat(auto-fit,minmax(130px,1fr))]">
                 {/* Info Column */}
                 <div className="min-w-0">
@@ -1133,10 +1318,42 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                         <dd className="arena-mono-axis text-arena-fg">
                           <Link
                             href={`/${encodeURIComponent(data.user.username)}/following`}
-                            className="transition-colors hover:underline"
+                            onClick={(e) => {
+                              if (
+                                !e.metaKey &&
+                                !e.ctrlKey &&
+                                !e.shiftKey &&
+                                !e.altKey &&
+                                e.button === 0 &&
+                                showFollowingTab
+                              ) {
+                                e.preventDefault();
+                                handleSelectTab("following");
+                              }
+                            }}
+                            onPointerEnter={() => {
+                              if (!showFollowingTab) return;
+                              const isOwnConnected = Boolean(
+                                isViewingOwnProfile && isArenaConnected
+                              );
+                              const p = new URLSearchParams({
+                                page: "1",
+                                per: "24",
+                                relation: "following",
+                              });
+                              if (!isOwnConnected) p.set("username", data.user.username);
+                              const key = followingRouteKey(p.toString());
+                              scheduleRoutePrefetch(key, () =>
+                                fetchJsonRoute<ArenaFollowingResponse>(key)
+                              );
+                            }}
+                            className={cn(
+                              "transition-colors hover:underline",
+                              activeTab === "following" && "font-semibold"
+                            )}
                           >
-                            {typeof data.user.followingCount === "number"
-                              ? data.user.followingCount
+                            {typeof (liveSocialCounts?.following ?? data.user.followingCount) === "number"
+                              ? (liveSocialCounts?.following ?? data.user.followingCount)
                               : "—"}
                           </Link>
                         </dd>
@@ -1146,10 +1363,42 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                         <dd className="arena-mono-axis text-arena-fg">
                           <Link
                             href={`/${encodeURIComponent(data.user.username)}/following?tab=followers`}
-                            className="transition-colors hover:underline"
+                            onClick={(e) => {
+                              if (
+                                !e.metaKey &&
+                                !e.ctrlKey &&
+                                !e.shiftKey &&
+                                !e.altKey &&
+                                e.button === 0 &&
+                                showFollowingTab
+                              ) {
+                                e.preventDefault();
+                                handleSelectTab("followers");
+                              }
+                            }}
+                            onPointerEnter={() => {
+                              if (!showFollowingTab) return;
+                              const isOwnConnected = Boolean(
+                                isViewingOwnProfile && isArenaConnected
+                              );
+                              const p = new URLSearchParams({
+                                page: "1",
+                                per: "24",
+                                relation: "followers",
+                              });
+                              if (!isOwnConnected) p.set("username", data.user.username);
+                              const key = followingRouteKey(p.toString());
+                              scheduleRoutePrefetch(key, () =>
+                                fetchJsonRoute<ArenaFollowingResponse>(key)
+                              );
+                            }}
+                            className={cn(
+                              "transition-colors hover:underline",
+                              activeTab === "followers" && "font-semibold"
+                            )}
                           >
-                            {typeof data.user.followerCount === "number"
-                              ? data.user.followerCount
+                            {typeof (liveSocialCounts?.followers ?? data.user.followerCount) === "number"
+                              ? (liveSocialCounts?.followers ?? data.user.followerCount)
                               : "—"}
                           </Link>
                         </dd>
@@ -1159,142 +1408,246 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                 </div>
 
                 {/* View Column */}
-                <ArenaFilterRail<ProfileTab | "following" | "followers">
-                  label="View"
-                  ariaLabel="Profile sections"
-                  options={[
-                    {
-                      id: "channels",
-                      label: "Channels",
-                      count: data.counts.channels,
-                    },
-                    {
-                      id: "blocks" as const,
-                      label: "Blocks",
-                      count:
-                        data.counts.blocks > 0 || !isRemoteArenaProfile
-                          ? data.counts.blocks
-                          : undefined,
-                    },
-                    ...(isRemoteArenaProfile
-                      ? []
-                      : [
-                          {
-                            id: "collected" as const,
-                            label: "Collected",
-                            count: collectedCount,
-                          },
-                        ]),
-                    ...(showFollowingTab
-                      ? [
-                          {
-                            id: "following" as const,
-                            label: "Following",
-                            count: data.user.followingCount,
-                            href: `/${encodeURIComponent(data.user.username)}/following`,
-                          },
-                          {
-                            id: "followers" as const,
-                            label: "Followers",
-                            count: data.user.followerCount,
-                            href: `/${encodeURIComponent(data.user.username)}/following?tab=followers`,
-                          },
-                        ]
-                      : []),
-                  ]}
-                  value={activeTab}
-                  onChange={(nextTab) => {
-                    if (nextTab === "following" || nextTab === "followers") return;
-                    updateUrlParams({
-                      tab: nextTab === "channels" ? null : nextTab,
+                {(() => {
+                  const prefetchSocial = (
+                    rel: ArenaSocialRelation,
+                    type: FollowingFilter = "all"
+                  ) => {
+                    const isOwnConnected = Boolean(
+                      isViewingOwnProfile && isArenaConnected
+                    );
+                    const params = new URLSearchParams({
+                      page: "1",
+                      per: "24",
+                      relation: rel,
                     });
-                  }}
-                />
+                    if (rel === "following" && type !== "all") {
+                      params.set("type", type);
+                    }
+                    if (!isOwnConnected) {
+                      params.set("username", data.user.username);
+                    }
+                    const key = followingRouteKey(params.toString());
+                    scheduleRoutePrefetch(key, () =>
+                      fetchJsonRoute<ArenaFollowingResponse>(key)
+                    );
+                  };
+
+                  const prefetchProfile = (overrides: {
+                    tab?: "channels" | "blocks" | "collected";
+                    visibility?: VisibilityFilter;
+                  }) => {
+                    const key = profileRouteKey(
+                      normalizedHandle || username,
+                      buildProfileQueryString(overrides)
+                    );
+                    scheduleRoutePrefetch(key, () =>
+                      fetchJsonRoute<ProfileResponse>(key)
+                    );
+                  };
+
+                  return (
+                    <ArenaFilterRail<ProfileTab>
+                      label="View"
+                      ariaLabel="Profile sections"
+                      options={[
+                        {
+                          id: "channels",
+                          label: "Channels",
+                          count: data.counts.channels,
+                          onPrefetch: () => prefetchProfile({ tab: "channels" }),
+                          subAriaLabel: "Filter channels by visibility",
+                          subValue: visibility,
+                          onSubChange: handleSelectVisibility,
+                          subOptions: [
+                            {
+                              id: "all",
+                              label: "All",
+                              onPrefetch: () =>
+                                prefetchProfile({ tab: "channels", visibility: "all" }),
+                            },
+                            {
+                              id: "open",
+                              label: "Open",
+                              onPrefetch: () =>
+                                prefetchProfile({ tab: "channels", visibility: "open" }),
+                            },
+                            {
+                              id: "closed",
+                              label: "Closed",
+                              onPrefetch: () =>
+                                prefetchProfile({ tab: "channels", visibility: "closed" }),
+                            },
+                            {
+                              id: "private",
+                              label: "Private",
+                              onPrefetch: () =>
+                                prefetchProfile({ tab: "channels", visibility: "private" }),
+                            },
+                          ],
+                        },
+                        {
+                          id: "blocks",
+                          label: "Blocks",
+                          count:
+                            data.counts.blocks > 0 || !isRemoteArenaProfile
+                              ? data.counts.blocks
+                              : undefined,
+                          onPrefetch: () => prefetchProfile({ tab: "blocks" }),
+                        },
+                        ...(isRemoteArenaProfile
+                          ? []
+                          : [
+                              {
+                                id: "collected" as const,
+                                label: "Collected",
+                                count: collectedCount,
+                                onPrefetch: () =>
+                                  prefetchProfile({ tab: "collected" }),
+                              },
+                            ]),
+                        ...(showFollowingTab
+                          ? [
+                              {
+                                id: "following" as const,
+                                label: "Following",
+                                count:
+                                  data.user.followingCount ??
+                                  liveSocialCounts?.following,
+                                onPrefetch: () =>
+                                  prefetchSocial("following", followingType),
+                                subAriaLabel: "Filter following by type",
+                                subValue: followingType,
+                                onSubChange: handleSelectFollowingType,
+                                subOptions: [
+                                  {
+                                    id: "all",
+                                    label: "All",
+                                    onPrefetch: () =>
+                                      prefetchSocial("following", "all"),
+                                  },
+                                  {
+                                    id: "User",
+                                    label: "Users",
+                                    onPrefetch: () =>
+                                      prefetchSocial("following", "User"),
+                                  },
+                                  {
+                                    id: "Channel",
+                                    label: "Channels",
+                                    onPrefetch: () =>
+                                      prefetchSocial("following", "Channel"),
+                                  },
+                                  {
+                                    id: "Group",
+                                    label: "Groups",
+                                    onPrefetch: () =>
+                                      prefetchSocial("following", "Group"),
+                                  },
+                                ],
+                              },
+                              {
+                                id: "followers" as const,
+                                label: "Followers",
+                                count:
+                                  data.user.followerCount ??
+                                  liveSocialCounts?.followers,
+                                onPrefetch: () =>
+                                  prefetchSocial("followers", "User"),
+                              },
+                            ]
+                          : []),
+                      ]}
+                      value={activeTab}
+                      onChange={handleSelectTab}
+                    />
+                  );
+                })()}
 
                 {/* Order Column */}
-                <ArenaFilterRail<ProfileSortMode>
-                  label="Order"
-                  ariaLabel="Sort profile items"
-                  options={[
-                    { id: "updated", label: "Recently updated" },
-                    { id: "alpha", label: "Alphabetical" },
-                    { id: "connections", label: "Most connected" },
-                  ]}
-                  value={sort}
-                  onChange={(nextSort) =>
-                    updateUrlParams({
-                      sort: nextSort === "updated" ? null : nextSort,
-                    })
-                  }
-                />
-
-                {/* Visibility Column (Channels tab) */}
-                {activeTab === "channels" && (
-                  <ArenaFilterRail<VisibilityFilter>
-                    label="Visibility"
-                    ariaLabel="Filter by visibility"
+                <SmoothCollapse open={!isSocialTab} className="min-w-0">
+                  <ArenaFilterRail<ProfileSortMode>
+                    label="Order"
+                    ariaLabel="Sort profile items"
                     options={[
-                      { id: "all", label: "All" },
-                      { id: "open", label: "Open" },
-                      { id: "closed", label: "Closed" },
-                      { id: "private", label: "Private" },
+                      { id: "updated", label: "Recently updated" },
+                      { id: "alpha", label: "Alphabetical" },
+                      { id: "connections", label: "Most connected" },
                     ]}
-                    value={visibility}
-                    onChange={(nextVis) =>
-                      updateUrlParams({
-                        visibility: nextVis === "all" ? null : nextVis,
-                      })
-                    }
+                    value={sort}
+                    onChange={handleSelectSort}
                   />
-                )}
+                </SmoothCollapse>
 
-                {/* Origin Column */}
+                {/* Origin Column — glides away cleanly when viewing Following/Followers */}
                 {!isRemoteArenaProfile && (
-                  <ArenaFilterRail<OriginFilter>
-                    label="Origin"
-                    ariaLabel="Filter by origin"
-                    options={[
-                      { id: "all", label: "All" },
-                      { id: "local", label: "Local" },
-                      { id: "arena_bridged", label: "Are.na" },
-                    ]}
-                    value={origin}
-                    onChange={(nextOrigin) =>
-                      updateUrlParams({
-                        origin: nextOrigin === "all" ? null : nextOrigin,
-                      })
-                    }
-                  />
+                  <SmoothCollapse open={!isSocialTab} className="min-w-0">
+                    <ArenaFilterRail<OriginFilter>
+                      label="Origin"
+                      ariaLabel="Filter by origin"
+                      options={[
+                        { id: "all", label: "All" },
+                        { id: "local", label: "Local" },
+                        { id: "arena_bridged", label: "Are.na" },
+                      ]}
+                      value={origin}
+                      onChange={handleSelectOrigin}
+                    />
+                  </SmoothCollapse>
                 )}
               </div>
             </section>
 
-            {/* Body */}
-            {activeTab === "channels" ? (
-              <section
-                aria-label="Profile channels"
-                aria-busy={isRefreshing || undefined}
-                className={cn(
-                  "pt-6 transition-opacity",
-                  isRefreshing && "opacity-65"
-                )}
-              >
-                {mirrorActionNotice && (
-                  <p
-                    role="status"
-                    className="mb-4 rounded-[var(--arena-radius-1)] border border-arena-open-border bg-arena-open-bg px-3.5 py-2.5 text-xs text-arena-open-fg"
+            {/* Body — smooth overlapping cross-fade across all 5 unified profile views */}
+            <SmoothViewStage
+              viewKey={activeTab}
+              dimmed={!isSocialTab && isRefreshing}
+            >
+              {activeTab === "following" || activeTab === "followers" ? (
+                <FollowingWorkspace
+                  embedded
+                  username={data.user.username}
+                  controlledRelation={
+                    activeTab === "followers" ? "followers" : "following"
+                  }
+                  controlledType={followingType}
+                  onCountsLoaded={setLiveSocialCounts}
+                />
+              ) : activeTab === "channels" ? (
+                <section
+                  aria-label="Profile channels"
+                  aria-busy={isRefreshing || undefined}
+                  className={cn(
+                    "pt-6 transition-opacity duration-[200ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+                    isRefreshing && "opacity-65"
+                  )}
+                >
+                  <SmoothBanner
+                    show={Boolean(mirrorActionNotice)}
+                    bannerKey="profile-mirror-notice"
                   >
-                    {mirrorActionNotice}
-                  </p>
-                )}
-                {mirrorActionError && (
-                  <p
-                    role="alert"
-                    className="mb-4 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-3.5 py-2.5 text-xs text-arena-private-fg"
+                    {mirrorActionNotice && (
+                      <p
+                        role="status"
+                        className="mb-4 rounded-[var(--arena-radius-1)] border border-arena-open-border bg-arena-open-bg px-3.5 py-2.5 text-xs text-arena-open-fg"
+                      >
+                        {mirrorActionNotice}
+                      </p>
+                    )}
+                  </SmoothBanner>
+                  <SmoothBanner
+                    show={Boolean(mirrorActionError)}
+                    bannerKey="profile-mirror-error"
                   >
-                    {mirrorActionError}
-                  </p>
-                )}
+                    {mirrorActionError && (
+                      <p
+                        role="alert"
+                        className="mb-4 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-3.5 py-2.5 text-xs text-arena-private-fg"
+                      >
+                        {mirrorActionError}
+                      </p>
+                    )}
+                  </SmoothBanner>
                 {data.channels.length === 0 ? (
                   <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-6 py-12 text-center">
                     <p className="text-sm text-arena-fg-secondary">
@@ -1568,6 +1921,7 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                 )}
               </section>
             )}
+            </SmoothViewStage>
           </>
         )}
       </main>

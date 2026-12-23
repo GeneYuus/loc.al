@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
@@ -10,8 +10,18 @@ import {
   ExternalLink,
   RefreshCw,
 } from "lucide-react";
+import { ArenaFilterRail } from "@/components/ArenaFilterRail";
 import { useAuth } from "@/components/AuthProvider";
 import { ProgressiveBlockImage } from "@/components/ProgressiveBlockImage";
+import { SmoothBanner, SmoothViewStage } from "@/components/SmoothTransitions";
+import {
+  fetchJsonRoute,
+  fetchRouteSWR,
+  getCachedRoute,
+  invalidateRouteCache,
+  notificationsRouteKey,
+  scheduleRoutePrefetch,
+} from "@/lib/route-cache";
 import type {
   ArenaNotificationItem,
   LocalSystemNotificationItem,
@@ -43,64 +53,135 @@ export function NotificationsWorkspace() {
   const { authenticated, loading: authLoading } = useAuth();
 
   const [filter, setFilter] = useState<NotificationFilter>("all");
-  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const buildQueryString = useCallback((onlyUnread: boolean) => {
+    const params = new URLSearchParams({ limit: "24" });
+    if (onlyUnread) {
+      params.set("unread", "true");
+    }
+    return params.toString();
+  }, []);
+
+  const routeKey = notificationsRouteKey(buildQueryString(filter === "unread"));
+  const warmEntry = getCachedRoute<NotificationsResponse>(routeKey, {
+    touch: false,
+  });
+
+  const [loadedKey, setLoadedKey] = useState<string | null>(
+    warmEntry?.data ? `${filter}|${authenticated}|0` : null
+  );
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(Boolean(warmEntry?.data));
   const [reloadTick, setReloadTick] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   const [markingAll, setMarkingAll] = useState(false);
   const [markingId, setMarkingId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const [connected, setConnected] = useState(false);
-  const [readOnlyNotice, setReadOnlyNotice] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const [connected, setConnected] = useState(
+    Boolean(warmEntry?.data?.connected)
+  );
+  const [readOnlyNotice, setReadOnlyNotice] = useState<string | null>(
+    warmEntry?.data?.readOnlyNotice ?? null
+  );
+  const [notice, setNotice] = useState<string | null>(
+    warmEntry?.data?.notice ?? null
+  );
+  const [unreadCount, setUnreadCount] = useState(
+    warmEntry?.data?.arenaUnreadCount ?? 0
+  );
   const [arenaNotifications, setArenaNotifications] = useState<
     ArenaNotificationItem[]
-  >([]);
+  >(warmEntry?.data?.arenaNotifications ?? []);
   const [systemNotifications, setSystemNotifications] = useState<
     LocalSystemNotificationItem[]
-  >([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [hasMore, setHasMore] = useState(false);
+  >(warmEntry?.data?.systemNotifications ?? []);
+  const [nextCursor, setNextCursor] = useState<string | null>(
+    warmEntry?.data?.meta?.nextCursor ?? null
+  );
+  const [hasMore, setHasMore] = useState(
+    Boolean(warmEntry?.data?.meta?.hasMore)
+  );
 
   const requestKey = `${filter}|${authenticated}|${reloadTick}`;
+  const [prevRouteKey, setPrevRouteKey] = useState(routeKey);
+  if (prevRouteKey !== routeKey) {
+    setPrevRouteKey(routeKey);
+    const cached = getCachedRoute<NotificationsResponse>(routeKey, {
+      touch: false,
+    });
+    if (cached?.data) {
+      setConnected(Boolean(cached.data.connected));
+      setReadOnlyNotice(cached.data.readOnlyNotice ?? null);
+      setNotice(cached.data.notice ?? null);
+      setUnreadCount(cached.data.arenaUnreadCount ?? 0);
+      setSystemNotifications(cached.data.systemNotifications ?? []);
+      setNextCursor(cached.data.meta?.nextCursor ?? null);
+      setHasMore(Boolean(cached.data.meta?.hasMore));
+      setArenaNotifications(cached.data.arenaNotifications ?? []);
+      setHasLoadedOnce(true);
+      setLoadedKey(requestKey);
+      setError(null);
+    }
+  }
+
+  const activeKeyRef = useRef(requestKey);
+  useEffect(() => {
+    activeKeyRef.current = requestKey;
+  }, [requestKey]);
+
   const loading = authLoading || (authenticated && loadedKey !== requestKey);
+  const isInitialLoading =
+    authLoading || (authenticated && !hasLoadedOnce && loadedKey !== requestKey);
+  const isRefreshing = authenticated && hasLoadedOnce && loadedKey !== requestKey;
+
+  const prefetchNotifications = useCallback(
+    (onlyUnread: boolean) => {
+      if (!authenticated) return;
+      const key = notificationsRouteKey(buildQueryString(onlyUnread));
+      scheduleRoutePrefetch(key, () =>
+        fetchJsonRoute<NotificationsResponse>(key)
+      );
+    },
+    [authenticated, buildQueryString]
+  );
 
   useEffect(() => {
     if (authLoading || !authenticated) return;
     let cancelled = false;
-    const currentKey = `${filter}|${authenticated}|${reloadTick}`;
-
-    const params = new URLSearchParams({ limit: "24" });
-    if (filter === "unread") {
-      params.set("unread", "true");
+    const currentKey = requestKey;
+    const force = reloadTick > 0;
+    if (force) {
+      invalidateRouteCache("/api/arena/notifications");
     }
 
-    fetch(`/api/arena/notifications?${params.toString()}`, {
-      cache: "no-store",
-    })
-      .then(async (res) => {
-        const data = (await res.json()) as NotificationsResponse & {
-          error?: string;
-        };
-        if (cancelled) return;
-        if (!res.ok) {
-          setError(data.error ?? "Unable to load notifications.");
-          return;
-        }
-        setError(null);
-        setConnected(Boolean(data.connected));
-        setReadOnlyNotice(data.readOnlyNotice ?? null);
-        setNotice(data.notice ?? null);
-        setUnreadCount(data.arenaUnreadCount ?? 0);
-        setSystemNotifications(data.systemNotifications ?? []);
-        setNextCursor(data.meta?.nextCursor ?? null);
-        setHasMore(Boolean(data.meta?.hasMore));
-        setArenaNotifications(data.arenaNotifications ?? []);
+    const applyPayload = (data: NotificationsResponse) => {
+      if (cancelled || activeKeyRef.current !== currentKey) return;
+      setError(null);
+      setConnected(Boolean(data.connected));
+      setReadOnlyNotice(data.readOnlyNotice ?? null);
+      setNotice(data.notice ?? null);
+      setUnreadCount(data.arenaUnreadCount ?? 0);
+      setSystemNotifications(data.systemNotifications ?? []);
+      setNextCursor(data.meta?.nextCursor ?? null);
+      setHasMore(Boolean(data.meta?.hasMore));
+      setArenaNotifications(data.arenaNotifications ?? []);
+      setHasLoadedOnce(true);
+    };
+
+    void fetchRouteSWR<NotificationsResponse>(
+      routeKey,
+      () => fetchJsonRoute<NotificationsResponse>(routeKey),
+      { force, onUpdate: applyPayload }
+    )
+      .then((data) => {
+        applyPayload(data);
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (!cancelled) {
-          setError("Unable to reach notifications route.");
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Unable to reach notifications route."
+          );
         }
       })
       .finally(() => {
@@ -112,7 +193,7 @@ export function NotificationsWorkspace() {
     return () => {
       cancelled = true;
     };
-  }, [authLoading, authenticated, filter, reloadTick]);
+  }, [authLoading, authenticated, reloadTick, requestKey, routeKey]);
 
   const handleLoadMore = async () => {
     if (!nextCursor || loadingMore) return;
@@ -178,6 +259,7 @@ export function NotificationsWorkspace() {
       setArenaNotifications((prev) =>
         prev.map((item) => ({ ...item, isRead: true }))
       );
+      invalidateRouteCache("/api/arena/notifications");
     } finally {
       setMarkingAll(false);
     }
@@ -208,6 +290,7 @@ export function NotificationsWorkspace() {
           ? data.unreadCount
           : Math.max(0, prev - 1)
       );
+      invalidateRouteCache("/api/arena/notifications");
     } finally {
       setMarkingId(null);
     }
@@ -315,39 +398,42 @@ export function NotificationsWorkspace() {
           </section>
         ) : (
           <div className="space-y-6 pt-6">
-            {/* Filter bar */}
-            <div
-              role="tablist"
-              aria-label="Filter notifications"
-              className="inline-flex flex-wrap items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-1"
-            >
-              {(
-                [
-                  { id: "all", label: "All" },
-                  { id: "unread", label: "Unread" },
-                  { id: "arena", label: "Are.na" },
-                  { id: "system", label: "Sync & Archive" },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={filter === tab.id}
-                  onClick={() => setFilter(tab.id)}
-                  className={cn(
-                    "cursor-pointer whitespace-nowrap rounded-[2px] px-3 py-1 text-xs font-medium transition-colors",
-                    filter === tab.id
-                      ? "border border-arena-border bg-arena-bg text-arena-fg"
-                      : "border border-transparent text-arena-fg-muted hover:text-arena-fg"
-                  )}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
+            {/* Are.na Underlined Filter Rail */}
+            <ArenaFilterRail<NotificationFilter>
+              label="Filter"
+              ariaLabel="Filter notifications"
+              value={filter}
+              onChange={setFilter}
+              options={[
+                {
+                  id: "all",
+                  label: "All",
+                  onPrefetch: () => prefetchNotifications(false),
+                },
+                {
+                  id: "unread",
+                  label: "Unread",
+                  count: unreadCount > 0 ? unreadCount : undefined,
+                  onPrefetch: () => prefetchNotifications(true),
+                },
+                {
+                  id: "arena",
+                  label: "Are.na",
+                  onPrefetch: () => prefetchNotifications(false),
+                },
+                {
+                  id: "system",
+                  label: "Sync & Archive",
+                  onPrefetch: () => prefetchNotifications(false),
+                },
+              ]}
+              className="min-[521px]:max-w-[220px]"
+            />
 
-            {readOnlyNotice && (
+            <SmoothBanner
+              show={Boolean(readOnlyNotice)}
+              bannerKey={readOnlyNotice ?? "readonly"}
+            >
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-4 py-3 text-xs text-arena-fg-secondary">
                 <p className="arena-wrap-anywhere min-w-0 flex-1">
                   <span className="font-medium text-arena-alert">
@@ -362,35 +448,40 @@ export function NotificationsWorkspace() {
                   Update token
                 </Link>
               </div>
-            )}
+            </SmoothBanner>
 
-            {error && (
+            <SmoothBanner show={Boolean(error)} bannerKey={error ?? "error"}>
               <div className="rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-4 py-3 text-xs text-arena-private-fg">
                 {error}
               </div>
-            )}
+            </SmoothBanner>
 
-            {notice && !error && (
+            <SmoothBanner
+              show={Boolean(notice && !error)}
+              bannerKey={notice ?? "notice"}
+            >
               <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-4 py-3 text-xs text-arena-fg-muted">
                 {notice}
               </div>
-            )}
+            </SmoothBanner>
 
-            {loading ? (
+            {isInitialLoading ? (
               <p className="py-12 text-center text-sm text-arena-fg-muted">
                 Loading notifications...
               </p>
-            ) : visibleArena.length === 0 && visibleSystem.length === 0 ? (
-              <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-6 py-12 text-center">
-                <p className="text-sm font-medium text-arena-fg">
-                  All caught up
-                </p>
-                <p className="mt-1 text-xs text-arena-fg-muted">
-                  No notifications match this filter right now.
-                </p>
-              </div>
             ) : (
-              <div className="space-y-8">
+              <SmoothViewStage viewKey={filter} dimmed={isRefreshing}>
+                {visibleArena.length === 0 && visibleSystem.length === 0 ? (
+                  <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-6 py-12 text-center">
+                    <p className="text-sm font-medium text-arena-fg">
+                      All caught up
+                    </p>
+                    <p className="mt-1 text-xs text-arena-fg-muted">
+                      No notifications match this filter right now.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-8">
                 {/* Live Are.na Notifications */}
                 {visibleArena.length > 0 && (
                   <section aria-label="Are.na notifications" className="space-y-3">
@@ -573,7 +664,9 @@ export function NotificationsWorkspace() {
                     </div>
                   </section>
                 )}
-              </div>
+                  </div>
+                )}
+              </SmoothViewStage>
             )}
           </div>
         )}

@@ -121,7 +121,7 @@ describe("Pass 38 — Borderless Are.na Canvas, Underlined Filter Rails & Profil
     assert.match(profile, />\s*Followers\s*<\/dt>/);
     assert.match(profile, /label="View"/);
     assert.match(profile, /label="Order"/);
-    assert.match(profile, /label="Visibility"/);
+    assert.match(profile, /subAriaLabel:\s*"Filter channels by visibility"/);
     assert.match(profile, /label="Origin"/);
   });
 

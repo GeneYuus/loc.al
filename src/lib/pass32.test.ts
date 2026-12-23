@@ -90,7 +90,7 @@ describe("Pass 32 — Duplicate-Button Purge & Smooth Expanding EditToggleModal"
 
     assert.match(header, /<EditToggleModal/);
     assert.match(header, /layer="workspace"/);
-    assert.match(header, /viewMode !== "table"/);
+    assert.match(header, /id:\s*"grid"[\s\S]*?subAriaLabel:\s*"Sort blocks in channel"/);
     assert.match(header, /<span>Edit<\/span>/);
     assert.match(header, /<span>Manage<\/span>/);
     assert.doesNotMatch(header, /exportOpen/);

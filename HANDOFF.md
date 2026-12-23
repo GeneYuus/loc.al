@@ -1691,9 +1691,39 @@
   - **ESLint (`lint_applet` / `npm run lint`)**: `Linting completed successfully` (`0 errors, 0 warnings`).
   - **Production Build (`compile_applet` / `npm run build`)**: `Build succeeded - the applet is compiled` (`0 errors`).
 
+---
 
+## Pass 71 — Smooth View Sliders, Inline Slide-Down Nested Options, Unified Profile & Fluid Transitions
 
+### Summary of Changes
+1. **Calibrated Stationary Opacity Motion & Reusable Transition Primitives**:
+   - `src/lib/motion.ts`: Recalibrated stationary opacity-only motion tokens from snappy 80–140ms cuts to calm, natural deceleration (`FADE_EASE = [0.22, 1, 0.36, 1]`, `FADE_INSTANT = 0.14s`, `FADE_FAST = 0.19s`, `FADE_SURFACE = 0.22s`, `FADE_EXIT = 0.16s`), updated exit transitions on `lightboxCrossfadeVariants` and `settingsPanelVariants`, and added `viewCrossfadeVariants` and `bannerPresenceVariants`.
+   - `src/components/SmoothTransitions.tsx` (NEW): Added `SmoothCollapse` (stateless CSS `grid-template-rows: 0fr <-> 1fr` + opacity reveal), `SmoothBanner` (clean enter/exit for status and error notices), `SmoothViewStage` (overlapping non-blocking cross-fade using `useIsPresent()` + gentle `opacity-65` dimmed refresh without blanking), and `syncUrlInPlace` (instant `history.pushState`/`replaceState` without Next.js route teardown).
+2. **Upgraded `ArenaFilterRail` (`src/components/ArenaFilterRail.tsx`)**:
+   - Replaced jumping active dots with a GPU-composited gliding active indicator (`translate3d` measured via `useLayoutEffect` + `ResizeObserver` with zero extra React renders).
+   - Added inline slide-down `subOptions` (`DesktopSubRail` with its own gliding 4px mini indicator dot + responsive mobile slide-down sub-pill row via `SmoothCollapse`), `onPrefetch` hover/focus hooks, and `ArrowUp`/`ArrowDown`/`ArrowLeft`/`ArrowRight` keyboard navigation.
+3. **Unified Profile & Following Experience**:
+   - `src/app/[username]/following/page.tsx`: Mounts `<ProfileWorkspace initialTab="following" />` directly so visiting `/[username]/following` or `/[username]/following?tab=followers` opens smoothly inside the unified profile view.
+   - `src/components/FollowingWorkspace.tsx`: Added `embedded`, `controlledRelation`, `controlledType`, and `onCountsLoaded` props, SWR `route-cache.ts` caching with hover prefetching, `SmoothBanner`, and non-blanking `SmoothViewStage`.
+   - `src/components/ProfileWorkspace.tsx`: Nested `Visibility` (`All`/`Open`/`Closed`/`Private`) inline under `Channels` and `Type` (`All`/`Users`/`Channels`/`Groups`) inline under `Following`; hosted `Following` and `Followers` in-place via `SmoothViewStage`, smoothly collapsed `Order`/`Origin` rails on social tabs via `SmoothCollapse`, and wired Info-column `Following`/`Followers` links for instant in-place switching while preserving deep-link `href`s.
+4. **App-Wide Lagless Switching, Inline Nested Options & SWR Caching**:
+   - `src/lib/route-cache.ts`: Expanded hot-route `sessionStorage` persistence to `/api/arena/following`, `/api/arena/groups`, and `/api/search?` (keeping `/api/auth*` and `/api/arena/notifications*` strictly out of storage) and added `followingRouteKey`, `groupDetailRouteKey`, `searchRouteKey`, and `notificationsRouteKey`.
+   - `src/components/HomeWorkspace.tsx` & `src/components/DiscoveryFeedPanel.tsx`: Instant optimistic state + `syncUrlInPlace` + `popstate`, removed destructive `key` remount on `<DiscoveryFeedPanel />`, added `SmoothBanner` and `SmoothViewStage`.
+   - `src/components/ChannelHeader.tsx` & `src/components/ChannelWorkspace.tsx`: Nested `Sort` (`Position`/`Newest`/`Oldest`) inline under `Grid` inside the `View` rail; wrapped Grid/Table switching in `SmoothViewStage` with non-blanking dimmed refresh.
+   - `src/components/SearchWorkspace.tsx`, `src/components/OfflineVaultWorkspace.tsx`, `src/components/GroupDetailWorkspace.tsx`, `src/components/NotificationsWorkspace.tsx`, `src/components/SettingsWorkspace.tsx`: Upgraded all view/filter bars to `ArenaFilterRail` (including inline `All`/`Channels`/`Blocks` sub-options under Group `Contents`), added SWR route caching + hover prefetching + instant URL sync, and wrapped dynamic banners, views, and Sync sub-tabs in `SmoothBanner` and `SmoothViewStage`.
 
+### Files Created / Modified
+- **Created**:
+  - `src/components/SmoothTransitions.tsx`
+  - `src/lib/pass71.test.ts` (6 `node:test` cases)
+- **Modified**:
+  - `src/lib/motion.ts`, `src/lib/route-cache.ts`
+  - `src/components/ArenaFilterRail.tsx`, `src/components/ProfileWorkspace.tsx`, `src/components/FollowingWorkspace.tsx`, `src/app/[username]/following/page.tsx`
+  - `src/components/HomeWorkspace.tsx`, `src/components/DiscoveryFeedPanel.tsx`, `src/components/ChannelHeader.tsx`, `src/components/ChannelWorkspace.tsx`, `src/components/SearchWorkspace.tsx`, `src/components/OfflineVaultWorkspace.tsx`, `src/components/GroupDetailWorkspace.tsx`, `src/components/NotificationsWorkspace.tsx`, `src/components/SettingsWorkspace.tsx`
+  - Updated superseded legacy assertions in `src/lib/pass32.test.ts`, `src/lib/pass38.test.ts`, `src/lib/pass45.test.ts`, `HANDOFF.md`
 
-
-
+### Exact Verification Outputs (Pass 71)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **436 pass, 0 fail** across 69 files in `7.87s` (all prior tests + 6 new tests in `src/lib/pass71.test.ts`).
+- **ESLint (`npm run lint` / `lint_applet`)**: `0 errors, 0 warnings`.
+- **Production Build (`compile_applet` / `npm run build`)**: Clean compile (`0 errors`).

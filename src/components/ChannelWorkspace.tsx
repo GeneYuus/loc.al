@@ -22,6 +22,10 @@ import {
 } from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import {
+  SmoothViewStage,
+  syncUrlInPlace,
+} from "@/components/SmoothTransitions";
+import {
   useDismissFloatingLayersOnOpen,
   useIsClient,
 } from "@/hooks/use-floating-layer";
@@ -127,10 +131,32 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
   const { openBlockModal } = useLightboxNav();
   const { authenticated, preferences, promptSignIn } = useAuth();
 
-  const viewMode = parseViewMode(
+  const urlViewMode = parseViewMode(
     searchParams.get("view") ?? preferences.defaultChannelView
   );
-  const sortMode = parseSortMode(searchParams.get("sort"));
+  const urlSortMode = parseSortMode(searchParams.get("sort"));
+  const [viewMode, setViewMode] = useState<ChannelViewMode>(urlViewMode);
+  const [sortMode, setSortMode] = useState<ChannelSortMode>(urlSortMode);
+  const urlViewSortSig = `${urlViewMode}|${urlSortMode}`;
+  const [prevUrlViewSortSig, setPrevUrlViewSortSig] = useState(urlViewSortSig);
+  if (prevUrlViewSortSig !== urlViewSortSig) {
+    setPrevUrlViewSortSig(urlViewSortSig);
+    setViewMode(urlViewMode);
+    setSortMode(urlSortMode);
+  }
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const params = new URLSearchParams(window.location.search);
+      setViewMode(
+        parseViewMode(params.get("view") ?? preferences.defaultChannelView)
+      );
+      setSortMode(parseSortMode(params.get("sort")));
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, [preferences.defaultChannelView]);
+
   const lastNonPresentViewRef = useRef<"grid" | "table">(
     preferences.defaultChannelView
   );
@@ -318,24 +344,28 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
       if (nextMode === "grid" || nextMode === "table") {
         lastNonPresentViewRef.current = nextMode;
       }
-      const nextUrl = buildUrlWithParams(pathname, searchParams, {
-        view: nextMode === "grid" ? null : nextMode,
+      setViewMode(nextMode);
+      const nextUrl = buildUrlWithParams(pathname, {
+        view: nextMode === "grid" ? undefined : nextMode,
+        sort: sortMode === "manual" ? undefined : sortMode,
       });
-      router.push(nextUrl, { scroll: false });
+      syncUrlInPlace(nextUrl, "replace");
     },
-    [pathname, router, searchParams, viewMode]
+    [pathname, sortMode, viewMode]
   );
 
   const handleSortModeChange = useCallback(
     (nextSort: ChannelSortMode) => {
       setTableSortField("manual");
       setTableSortDir("asc");
-      const nextUrl = buildUrlWithParams(pathname, searchParams, {
-        sort: nextSort === "manual" ? null : nextSort,
+      setSortMode(nextSort);
+      const nextUrl = buildUrlWithParams(pathname, {
+        view: viewMode === "grid" ? undefined : viewMode,
+        sort: nextSort === "manual" ? undefined : nextSort,
       });
-      router.push(nextUrl, { scroll: false });
+      syncUrlInPlace(nextUrl, "replace");
     },
-    [pathname, router, searchParams]
+    [pathname, viewMode]
   );
 
   const handleTableSortChange = useCallback(
@@ -343,13 +373,15 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
       setTableSortField(field);
       setTableSortDir(dir);
       if (field === "manual" && sortMode !== "manual") {
-        const nextUrl = buildUrlWithParams(pathname, searchParams, {
-          sort: null,
+        setSortMode("manual");
+        const nextUrl = buildUrlWithParams(pathname, {
+          view: viewMode === "grid" ? undefined : viewMode,
+          sort: undefined,
         });
-        router.push(nextUrl, { scroll: false });
+        syncUrlInPlace(nextUrl, "replace");
       }
     },
-    [pathname, router, searchParams, sortMode]
+    [pathname, sortMode, viewMode]
   );
 
   const loadChannel = useCallback(() => {
@@ -1569,108 +1601,107 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
               }}
             />
 
-            {/* VIEW 1: GRID */}
-            {viewMode === "grid" && (
-              <section
-                className={cn(
-                  "pt-8 transition-opacity",
-                  isRefreshing && "opacity-65"
-                )}
-                aria-label="Channel block grid"
-                aria-busy={isRefreshing || undefined}
+            {/* VIEW 1 & 2: GRID / TABLE */}
+            {viewMode !== "present" && (
+              <SmoothViewStage
+                viewKey={viewMode}
+                dimmed={isRefreshing}
+                className={cn(isRefreshing && "opacity-65")}
               >
-                <div className="arena-block-grid">
-                  {isOwnChannel && (
-                    <AddBlockCard
-                      channelId={channel.id}
-                      onBlockAdded={handleBlockAdded}
-                      onUploadFiles={(files) => void handleUploadFiles(files)}
-                    />
-                  )}
+                {viewMode === "grid" ? (
+                  <section
+                    className="pt-8"
+                    aria-label="Channel block grid"
+                    aria-busy={isRefreshing || undefined}
+                  >
+                    <div className="arena-block-grid">
+                      {isOwnChannel && (
+                        <AddBlockCard
+                          channelId={channel.id}
+                          onBlockAdded={handleBlockAdded}
+                          onUploadFiles={(files) => void handleUploadFiles(files)}
+                        />
+                      )}
 
-                  {visibleConnections.map((conn, idx) => {
-                    const linkedChannel =
-                      conn.block.type === "Channel"
-                        ? conn.block.linkedChannel
-                        : null;
-                    const linkedPrefetchKey = linkedChannel
-                      ? `${channelRouteKey(linkedChannel.slug)}?page=1&per=${CHANNEL_PAGE_SIZE}&sort=manual&dir=asc&owner=${encodeURIComponent(linkedChannel.ownerUsername)}`
-                      : null;
+                      {visibleConnections.map((conn, idx) => {
+                        const linkedChannel =
+                          conn.block.type === "Channel"
+                            ? conn.block.linkedChannel
+                            : null;
+                        const linkedPrefetchKey = linkedChannel
+                          ? `${channelRouteKey(linkedChannel.slug)}?page=1&per=${CHANNEL_PAGE_SIZE}&sort=manual&dir=asc&owner=${encodeURIComponent(linkedChannel.ownerUsername)}`
+                          : null;
 
-                    return (
-                      <BlockCard
-                        key={conn.connectionId}
-                        connectionId={conn.connectionId}
-                        block={conn.block}
-                        connectedAt={conn.connectedAt}
-                        priority={idx < 12}
-                        isPinned={conn.isPinned}
-                        draggable={isOwnChannel && effectiveSort === "manual"}
-                        isDragTarget={dragOverConnectionId === conn.connectionId}
-                        onOpen={handleOpenBlock}
-                        onNavigateChannel={handleNavigateChannel}
-                        channelPrefetchHandlers={
-                          linkedPrefetchKey
-                            ? createRoutePrefetchHandlers(linkedPrefetchKey)
-                            : undefined
-                        }
-                        onTogglePin={
-                          isOwnChannel ? handleCardTogglePin : undefined
-                        }
-                        onDisconnect={
-                          isOwnChannel ? handleCardDisconnect : undefined
-                        }
-                        onConnectionsChanged={loadChannel}
-                        onDragStart={handleCardDragStart}
-                        onDragOver={handleCardDragOver}
-                        onDragLeave={handleCardDragLeave}
-                        onDrop={handleCardDrop}
+                        return (
+                          <BlockCard
+                            key={conn.connectionId}
+                            connectionId={conn.connectionId}
+                            block={conn.block}
+                            connectedAt={conn.connectedAt}
+                            priority={idx < 12}
+                            isPinned={conn.isPinned}
+                            draggable={isOwnChannel && effectiveSort === "manual"}
+                            isDragTarget={dragOverConnectionId === conn.connectionId}
+                            onOpen={handleOpenBlock}
+                            onNavigateChannel={handleNavigateChannel}
+                            channelPrefetchHandlers={
+                              linkedPrefetchKey
+                                ? createRoutePrefetchHandlers(linkedPrefetchKey)
+                                : undefined
+                            }
+                            onTogglePin={
+                              isOwnChannel ? handleCardTogglePin : undefined
+                            }
+                            onDisconnect={
+                              isOwnChannel ? handleCardDisconnect : undefined
+                            }
+                            onConnectionsChanged={loadChannel}
+                            onDragStart={handleCardDragStart}
+                            onDragOver={handleCardDragOver}
+                            onDragLeave={handleCardDragLeave}
+                            onDrop={handleCardDrop}
+                          />
+                        );
+                      })}
+                    </div>
+
+                    {hasMoreConnections && (
+                      <InfiniteScrollSentinel
+                        className="mt-6"
+                        onIntersect={handleLoadMoreConnections}
+                        disabled={loadingMore}
+                        triggerKey={`${connectionsBatch.visibleCount}|${connections.length}|${loadedPage}|${effectiveSort}|${effectiveDir}`}
                       />
-                    );
-                  })}
-                </div>
-
-                {hasMoreConnections && (
-                  <InfiniteScrollSentinel
-                    className="mt-6"
-                    onIntersect={handleLoadMoreConnections}
-                    disabled={loadingMore}
-                    triggerKey={`${connectionsBatch.visibleCount}|${connections.length}|${loadedPage}|${effectiveSort}|${effectiveDir}`}
-                  />
+                    )}
+                  </section>
+                ) : (
+                  <div
+                    className="space-y-6"
+                    aria-busy={isRefreshing || undefined}
+                  >
+                    <ChannelTableView
+                      connections={visibleConnections}
+                      readOnly={!isOwnChannel}
+                      sortField={activeTableSortField}
+                      sortDir={activeTableSortDir}
+                      onSortChange={handleTableSortChange}
+                      onOpenBlock={handleOpenBlock}
+                      onTogglePin={(conn) => void handleTogglePin(conn)}
+                      onDisconnect={(connectionId) =>
+                        void handleDisconnect(connectionId)
+                      }
+                      onConnectionsChanged={loadChannel}
+                    />
+                    {hasMoreConnections && (
+                      <InfiniteScrollSentinel
+                        onIntersect={handleLoadMoreConnections}
+                        disabled={loadingMore}
+                        triggerKey={`${connectionsBatch.visibleCount}|${connections.length}|${loadedPage}|${effectiveSort}|${effectiveDir}`}
+                      />
+                    )}
+                  </div>
                 )}
-              </section>
-            )}
-
-            {/* VIEW 2: TABLE */}
-            {viewMode === "table" && (
-              <div
-                className={cn(
-                  "space-y-6 transition-opacity",
-                  isRefreshing && "opacity-65"
-                )}
-                aria-busy={isRefreshing || undefined}
-              >
-                <ChannelTableView
-                  connections={visibleConnections}
-                  readOnly={!isOwnChannel}
-                  sortField={activeTableSortField}
-                  sortDir={activeTableSortDir}
-                  onSortChange={handleTableSortChange}
-                  onOpenBlock={handleOpenBlock}
-                  onTogglePin={(conn) => void handleTogglePin(conn)}
-                  onDisconnect={(connectionId) =>
-                    void handleDisconnect(connectionId)
-                  }
-                  onConnectionsChanged={loadChannel}
-                />
-                {hasMoreConnections && (
-                  <InfiniteScrollSentinel
-                    onIntersect={handleLoadMoreConnections}
-                    disabled={loadingMore}
-                    triggerKey={`${connectionsBatch.visibleCount}|${connections.length}|${loadedPage}|${effectiveSort}|${effectiveDir}`}
-                  />
-                )}
-              </div>
+              </SmoothViewStage>
             )}
 
             {/* VIEW 3: FULLSCREEN PRESENTATION MODE */}

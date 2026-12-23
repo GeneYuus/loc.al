@@ -25,6 +25,11 @@ import {
 } from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { QuietInfoPopover } from "@/components/QuietInfoPopover";
+import {
+  SmoothBanner,
+  SmoothViewStage,
+  syncUrlInPlace,
+} from "@/components/SmoothTransitions";
 import { useVaultOverlay } from "@/components/VaultOverlayProvider";
 import { toMediaUrl } from "@/lib/media-url";
 import {
@@ -85,9 +90,24 @@ export function OfflineVaultWorkspace() {
   } = useVaultOverlay();
   const [manageOpen, setManageOpen] = useState(false);
 
-  const activeTab: OfflineViewTab = normalizeOfflineView(
+  const urlTab: OfflineViewTab = normalizeOfflineView(
     searchParams.get("view")
   );
+  const [activeTab, setActiveTab] = useState<OfflineViewTab>(urlTab);
+  const [prevUrlTab, setPrevUrlTab] = useState<OfflineViewTab>(urlTab);
+  if (prevUrlTab !== urlTab) {
+    setPrevUrlTab(urlTab);
+    setActiveTab(urlTab);
+  }
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const params = new URLSearchParams(window.location.search);
+      setActiveTab(normalizeOfflineView(params.get("view")));
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
 
   interface ChannelsPayload {
     channels?: ChannelSummary[];
@@ -256,13 +276,11 @@ export function OfflineVaultWorkspace() {
     });
   }, [loadOfflineVault]);
 
-  const setTab = useCallback(
-    (next: OfflineViewTab) => {
-      const href = next === "all" ? "/offline" : `/offline?view=${next}`;
-      router.push(href, { scroll: false });
-    },
-    [router]
-  );
+  const setTab = useCallback((next: OfflineViewTab) => {
+    setActiveTab(next);
+    const href = next === "all" ? "/offline" : `/offline?view=${next}`;
+    syncUrlInPlace(href, "push");
+  }, []);
 
   const handleRestorePruned = useCallback(
     async (item: ArchivedConnectionItem) => {
@@ -557,11 +575,11 @@ export function OfflineVaultWorkspace() {
           </div>
         </section>
 
-        {restoreNotice && (
+        <SmoothBanner show={Boolean(restoreNotice)} bannerKey={restoreNotice ?? "notice"}>
           <div className="mt-5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-4 py-2.5 text-xs text-arena-fg">
             {restoreNotice}
           </div>
-        )}
+        </SmoothBanner>
 
         {errorMessage ? (
           <section className="mt-8 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg p-5 text-xs text-arena-private-fg">
@@ -575,12 +593,17 @@ export function OfflineVaultWorkspace() {
               <span>Retry</span>
             </button>
           </section>
-        ) : loading ? (
+        ) : loading && channels.length === 0 && blocks.length === 0 && prunedFiles.length === 0 ? (
           <section className="py-16 text-center text-sm text-arena-fg-muted">
             Loading local vault...
           </section>
         ) : (
-          <div className="mt-8 space-y-12">
+          <SmoothViewStage
+            viewKey={activeTab}
+            dimmed={loading}
+            className="mt-8"
+          >
+            <div className="space-y-12">
             {/* PRUNED FILES SECTION (shown in Pruned Files tab, or at top of All when pruned files exist) */}
             {(activeTab === "pruned" ||
               (activeTab === "all" && filteredPruned.length > 0)) && (
@@ -828,7 +851,8 @@ export function OfflineVaultWorkspace() {
                 )}
               </section>
             )}
-          </div>
+            </div>
+          </SmoothViewStage>
         )}
       </main>
 

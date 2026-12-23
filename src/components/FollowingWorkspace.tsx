@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -18,9 +18,24 @@ import {
   InfiniteScrollSentinel,
   useInfiniteScrollBatch,
 } from "@/components/InfiniteScrollSentinel";
+import {
+  SmoothBanner,
+  SmoothViewStage,
+  syncUrlInPlace,
+} from "@/components/SmoothTransitions";
 import { formatRelativeTime } from "@/components/settings/settings-types";
 import { buildUrlWithParams } from "@/lib/pagination";
-import { safeReadJson } from "@/lib/route-cache";
+import {
+  fetchJsonRoute,
+  fetchRouteSWR,
+  followingRouteKey,
+  getCachedRoute,
+  invalidateRouteCache,
+  ROUTE_CACHE_DEFAULT_STALE_MS,
+  RouteFetchError,
+  safeReadJson,
+  scheduleRoutePrefetch,
+} from "@/lib/route-cache";
 import type {
   ArenaFollowingResponse,
   ArenaGroupSummary,
@@ -32,7 +47,7 @@ import type {
 import { cn } from "@/lib/utils";
 import { subscribeVaultMutation } from "@/lib/vault-events";
 
-type FollowingFilter = "all" | "User" | "Channel" | "Group";
+export type FollowingFilter = "all" | "User" | "Channel" | "Group";
 
 const PAGE_SIZE = 24;
 
@@ -54,11 +69,43 @@ function appendUniqueByKey<T>(
   return additions.length > 0 ? [...prev, ...additions] : prev;
 }
 
-export interface FollowingWorkspaceProps {
-  username: string;
+function parseRelationFromParams(
+  searchParams: { get(name: string): string | null }
+): ArenaSocialRelation {
+  const rawTab = searchParams.get("tab")?.trim().toLowerCase();
+  const rawRelation = searchParams.get("relation")?.trim().toLowerCase();
+  return rawTab === "followers" || rawRelation === "followers"
+    ? "followers"
+    : "following";
 }
 
-export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
+function parseTypeFromParams(
+  searchParams: { get(name: string): string | null },
+  relation: ArenaSocialRelation
+): FollowingFilter {
+  if (relation === "followers") return "User";
+  const rawType = searchParams.get("type");
+  return rawType === "User" || rawType === "Channel" || rawType === "Group"
+    ? rawType
+    : "all";
+}
+
+export interface FollowingWorkspaceProps {
+  username: string;
+  /** When true, omits outer page shell/header/rail so ProfileWorkspace hosts Following & Followers inline. */
+  embedded?: boolean;
+  controlledRelation?: ArenaSocialRelation;
+  controlledType?: FollowingFilter;
+  onCountsLoaded?: (counts: { following: number; followers: number }) => void;
+}
+
+export function FollowingWorkspace({
+  username,
+  embedded = false,
+  controlledRelation,
+  controlledType,
+  onCountsLoaded,
+}: FollowingWorkspaceProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const {
@@ -69,20 +116,35 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
     loading: authLoading,
   } = useAuth();
 
-  const rawTab = searchParams.get("tab")?.trim().toLowerCase();
-  const rawRelation = searchParams.get("relation")?.trim().toLowerCase();
-  const relation: ArenaSocialRelation =
-    rawTab === "followers" || rawRelation === "followers"
-      ? "followers"
-      : "following";
+  const urlRelation = parseRelationFromParams(searchParams);
+  const urlFilter = parseTypeFromParams(searchParams, urlRelation);
 
-  const rawType = searchParams.get("type");
+  const [localRelation, setLocalRelation] =
+    useState<ArenaSocialRelation>(urlRelation);
+  const [localFilter, setLocalFilter] = useState<FollowingFilter>(urlFilter);
+
+  const relation: ArenaSocialRelation = embedded
+    ? (controlledRelation ?? "following")
+    : localRelation;
   const filter: FollowingFilter =
     relation === "followers"
       ? "User"
-      : rawType === "User" || rawType === "Channel" || rawType === "Group"
-        ? rawType
-        : "all";
+      : embedded
+        ? (controlledType ?? "all")
+        : localFilter;
+
+  // Keep standalone local state synchronized with Back/Forward browser history
+  useEffect(() => {
+    if (embedded) return;
+    const handlePopState = () => {
+      const params = new URLSearchParams(window.location.search);
+      const nextRel = parseRelationFromParams(params);
+      setLocalRelation(nextRel);
+      setLocalFilter(parseTypeFromParams(params, nextRel));
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, [embedded]);
 
   const buildFollowingHref = useCallback(
     (overrides: { relation?: ArenaSocialRelation; type?: FollowingFilter }) => {
@@ -99,29 +161,6 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
     [filter, relation, username]
   );
 
-  const [loadedPage, setLoadedPage] = useState(1);
-  const [hasMoreRemote, setHasMoreRemote] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [loadedKey, setLoadedKey] = useState<string | null>(null);
-  const [reloadTick, setReloadTick] = useState(0);
-  const [syncingGraph, setSyncingGraph] = useState(false);
-  const [syncedAt, setSyncedAt] = useState<string | null>(null);
-  const [socialCounts, setSocialCounts] = useState<{
-    following: number;
-    followers: number;
-  } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [banner, setBanner] = useState<string | null>(null);
-
-  const [targetArenaUsername, setTargetArenaUsername] = useState<string | null>(
-    null
-  );
-  const [users, setUsers] = useState<ArenaRemoteUserProfile[]>([]);
-  const [channels, setChannels] = useState<BridgeRemoteChannelPreview[]>([]);
-  const [groups, setGroups] = useState<ArenaGroupSummary[]>([]);
-  const [mirroringSlug, setMirroringSlug] = useState<string | null>(null);
-
   const arenaConnected = Boolean(arenaConnection?.connected);
   const isOwnLocalProfile = Boolean(
     authenticated &&
@@ -129,26 +168,19 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
       authUser.username.toLowerCase() === username.toLowerCase()
   );
 
-  const requestKey = `${username}|${relation}|${filter}|${isOwnLocalProfile}|${arenaConnected}|${reloadTick}`;
-  const loading = authLoading || loadedKey !== requestKey;
-
-  const activeKeyRef = useRef(requestKey);
-  const loadingMoreRef = useRef(false);
-  const moreControllerRef = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    activeKeyRef.current = requestKey;
-  }, [requestKey]);
-
   const buildApiParams = useCallback(
-    (page: number) => {
+    (
+      page: number,
+      targetRelation: ArenaSocialRelation = relation,
+      targetFilter: FollowingFilter = filter
+    ) => {
       const params = new URLSearchParams({
         page: String(page),
         per: String(PAGE_SIZE),
-        relation,
+        relation: targetRelation,
       });
-      if (relation === "following" && filter !== "all") {
-        params.set("type", filter);
+      if (targetRelation === "following" && targetFilter !== "all") {
+        params.set("type", targetFilter);
       }
       if (!isOwnLocalProfile || !arenaConnected) {
         params.set("username", username);
@@ -157,6 +189,107 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
     },
     [arenaConnected, filter, isOwnLocalProfile, relation, username]
   );
+
+  const routeKey = useMemo(
+    () => followingRouteKey(buildApiParams(1).toString()),
+    [buildApiParams]
+  );
+
+  const initialCached = getCachedRoute<ArenaFollowingResponse>(routeKey, {
+    touch: false,
+  })?.data;
+
+  const [loadedPage, setLoadedPage] = useState(1);
+  const [hasMoreRemote, setHasMoreRemote] = useState(
+    Boolean(initialCached?.meta?.hasMorePages)
+  );
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadedKey, setLoadedKey] = useState<string | null>(
+    initialCached ? `${routeKey}|0` : null
+  );
+  const [reloadTick, setReloadTick] = useState(0);
+  const [syncingGraph, setSyncingGraph] = useState(false);
+  const [syncedAt, setSyncedAt] = useState<string | null>(
+    initialCached?.syncedAt ?? null
+  );
+  const [socialCounts, setSocialCounts] = useState<{
+    following: number;
+    followers: number;
+  } | null>(initialCached?.counts ?? null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(
+    initialCached?.notice ?? null
+  );
+  const [banner, setBanner] = useState<string | null>(null);
+
+  const [targetArenaUsername, setTargetArenaUsername] = useState<string | null>(
+    initialCached?.targetArenaUsername ?? null
+  );
+  const [users, setUsers] = useState<ArenaRemoteUserProfile[]>(
+    initialCached?.users ?? []
+  );
+  const [channels, setChannels] = useState<BridgeRemoteChannelPreview[]>(
+    initialCached?.channels ?? []
+  );
+  const [groups, setGroups] = useState<ArenaGroupSummary[]>(
+    initialCached?.groups ?? []
+  );
+  const [mirroringSlug, setMirroringSlug] = useState<string | null>(null);
+
+  const requestKey = `${routeKey}|${reloadTick}`;
+  const loading = authLoading || loadedKey !== requestKey;
+  const totalLoaded = channels.length + users.length + groups.length;
+  const isRefreshing = loading && totalLoaded > 0;
+
+  const activeKeyRef = useRef(requestKey);
+  const loadingMoreRef = useRef(false);
+  const moreControllerRef = useRef<AbortController | null>(null);
+  const onCountsLoadedRef = useRef(onCountsLoaded);
+
+  useEffect(() => {
+    activeKeyRef.current = requestKey;
+  }, [requestKey]);
+
+  useEffect(() => {
+    onCountsLoadedRef.current = onCountsLoaded;
+  }, [onCountsLoaded]);
+
+  const prefetchFollowingView = useCallback(
+    (targetRelation: ArenaSocialRelation, targetFilter: FollowingFilter = "all") => {
+      const key = followingRouteKey(
+        buildApiParams(1, targetRelation, targetFilter).toString()
+      );
+      scheduleRoutePrefetch(key, () => fetchJsonRoute<ArenaFollowingResponse>(key));
+    },
+    [buildApiParams]
+  );
+
+  const [prevRouteKey, setPrevRouteKey] = useState(routeKey);
+  if (prevRouteKey !== routeKey) {
+    setPrevRouteKey(routeKey);
+    const nextCached = getCachedRoute<ArenaFollowingResponse>(routeKey, {
+      touch: false,
+    })?.data;
+    if (nextCached) {
+      const nextUsers = nextCached.users ?? [];
+      const nextChannels = nextCached.channels ?? [];
+      const nextGroups = nextCached.groups ?? [];
+      const pageCount =
+        nextUsers.length + nextChannels.length + nextGroups.length;
+      setError(null);
+      setTargetArenaUsername(nextCached.targetArenaUsername ?? null);
+      setNotice(nextCached.notice ?? null);
+      setSyncedAt(nextCached.syncedAt ?? null);
+      setSocialCounts(nextCached.counts ?? null);
+      setLoadedPage(1);
+      setHasMoreRemote(Boolean(nextCached.meta?.hasMorePages) && pageCount > 0);
+      setUsers(nextUsers);
+      setChannels(nextChannels);
+      setGroups(nextGroups);
+      setLoadingMore(false);
+      setLoadedKey(`${routeKey}|${reloadTick}`);
+    }
+  }
 
   useEffect(() => {
     if (authLoading) return;
@@ -167,59 +300,81 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
     loadingMoreRef.current = false;
 
     const currentKey = requestKey;
-    const params = buildApiParams(1);
 
-    fetch(`/api/arena/following?${params.toString()}`, {
-      cache: "no-store",
+    const applyPayload = (data: ArenaFollowingResponse) => {
+      if (cancelled) return;
+      setError(null);
+      setTargetArenaUsername(data.targetArenaUsername ?? null);
+      setNotice(data.notice ?? null);
+      setSyncedAt(data.syncedAt ?? null);
+      setSocialCounts(data.counts ?? null);
+      if (data.counts) {
+        onCountsLoadedRef.current?.(data.counts);
+      }
+      const nextUsers = data.users ?? [];
+      const nextChannels = data.channels ?? [];
+      const nextGroups = data.groups ?? [];
+      const hasNext = Boolean(data.meta?.hasMorePages);
+      const pageCount =
+        nextUsers.length + nextChannels.length + nextGroups.length;
+      setLoadedPage(1);
+      setHasMoreRemote(hasNext && pageCount > 0);
+      setUsers(nextUsers);
+      setChannels(nextChannels);
+      setGroups(nextGroups);
+      setLoadingMore(false);
+      setLoadedKey(currentKey);
+    };
+
+    const fetcher = () =>
+      fetchJsonRoute<ArenaFollowingResponse>(routeKey, {
+        signal: controller.signal,
+      });
+
+    const cached = getCachedRoute<ArenaFollowingResponse>(routeKey, {
+      touch: true,
+    });
+    if (cached?.data && reloadTick === 0) {
+      if (cached.data.counts) {
+        onCountsLoadedRef.current?.(cached.data.counts);
+      }
+      if (Date.now() - cached.fetchedAt >= ROUTE_CACHE_DEFAULT_STALE_MS) {
+        void fetchRouteSWR<ArenaFollowingResponse>(routeKey, fetcher, {
+          signal: controller.signal,
+          onUpdate: applyPayload,
+        }).catch(() => undefined);
+      }
+      return () => {
+        cancelled = true;
+        controller.abort();
+      };
+    }
+
+    fetchRouteSWR<ArenaFollowingResponse>(routeKey, fetcher, {
+      force: reloadTick > 0,
       signal: controller.signal,
+      onUpdate: applyPayload,
     })
-      .then(async (res) => {
-        const data = await safeReadJson<
-          ArenaFollowingResponse & {
-            error?: string;
-          }
-        >(res);
-        if (cancelled) return;
-        if (!res.ok || !data) {
-          setError(data?.error ?? "Unable to load Are.na following list.");
-          setHasMoreRemote(false);
-          return;
-        }
-        setError(null);
-        setTargetArenaUsername(data.targetArenaUsername ?? null);
-        setNotice(data.notice ?? null);
-        setSyncedAt(data.syncedAt ?? null);
-        setSocialCounts(data.counts ?? null);
-        const nextUsers = data.users ?? [];
-        const nextChannels = data.channels ?? [];
-        const nextGroups = data.groups ?? [];
-        const hasNext = Boolean(data.meta?.hasMorePages);
-        const pageCount =
-          nextUsers.length + nextChannels.length + nextGroups.length;
-        setLoadedPage(1);
-        setHasMoreRemote(hasNext && pageCount > 0);
-        setUsers(nextUsers);
-        setChannels(nextChannels);
-        setGroups(nextGroups);
+      .then((data) => {
+        applyPayload(data);
       })
-      .catch(() => {
-        if (!cancelled && !controller.signal.aborted) {
+      .catch((err: unknown) => {
+        if (cancelled || controller.signal.aborted) return;
+        if (err instanceof RouteFetchError) {
+          setError(err.message || "Unable to load Are.na following list.");
+        } else {
           setError("Unable to reach /api/arena/following.");
-          setHasMoreRemote(false);
         }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoadingMore(false);
-          setLoadedKey(currentKey);
-        }
+        setHasMoreRemote(false);
+        setLoadingMore(false);
+        setLoadedKey(currentKey);
       });
 
     return () => {
       cancelled = true;
       controller.abort();
     };
-  }, [authLoading, buildApiParams, requestKey]);
+  }, [authLoading, reloadTick, requestKey, routeKey]);
 
   useEffect(() => {
     return subscribeVaultMutation((event) => {
@@ -229,12 +384,12 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
         event.kind === "channel-deleted" ||
         event.kind === "sync-completed"
       ) {
+        invalidateRouteCache("/api/arena/following");
         setReloadTick((t) => t + 1);
       }
     });
   }, []);
 
-  const totalLoaded = channels.length + users.length + groups.length;
   const itemsBatch = useInfiniteScrollBatch(
     totalLoaded,
     PAGE_SIZE,
@@ -322,6 +477,7 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
   const handleSyncOrRefresh = async () => {
     if (loading || syncingGraph) return;
     if (!isOwnLocalProfile || !arenaConnected) {
+      invalidateRouteCache("/api/arena/following");
       setReloadTick((t) => t + 1);
       return;
     }
@@ -345,6 +501,8 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
       if (data?.syncedAt) {
         setSyncedAt(data.syncedAt);
       }
+      invalidateRouteCache("/api/arena/following");
+      invalidateRouteCache("/api/users");
       setBanner(
         `Synced ${data?.followingCount ?? 0} following and ${data?.followersCount ?? 0} followers locally.`
       );
@@ -390,6 +548,33 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
     }
   };
 
+  const handleStandaloneRelationChange = (nextRelation: ArenaSocialRelation) => {
+    setLocalRelation(nextRelation);
+    if (nextRelation === "followers") {
+      setLocalFilter("User");
+    } else if (localRelation === "followers") {
+      setLocalFilter("all");
+    }
+    const nextHref = buildFollowingHref({ relation: nextRelation });
+    syncUrlInPlace(nextHref, "replace");
+    if (typeof window === "undefined") {
+      router.replace(nextHref, { scroll: false });
+    }
+  };
+
+  const handleStandaloneFilterChange = (nextType: string) => {
+    const typed: FollowingFilter =
+      nextType === "User" || nextType === "Channel" || nextType === "Group"
+        ? nextType
+        : "all";
+    setLocalFilter(typed);
+    const nextHref = buildFollowingHref({ type: typed });
+    syncUrlInPlace(nextHref, "replace");
+    if (typeof window === "undefined") {
+      router.replace(nextHref, { scroll: false });
+    }
+  };
+
   let remainingSlots = itemsBatch.visibleCount;
   const visibleChannels = channels.slice(0, remainingSlots);
   remainingSlots = Math.max(0, remainingSlots - visibleChannels.length);
@@ -398,120 +583,53 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
   const visibleGroups = groups.slice(0, remainingSlots);
 
   const totalShown = totalLoaded;
+  const viewKey = `${relation}:${filter}`;
 
-  return (
-    <div className="min-h-screen bg-arena-bg text-arena-fg">
-      <main className="arena-page-shell">
-        <div className="mb-5">
-          <Link
-            href={`/${encodeURIComponent(username)}`}
-            className="inline-flex items-center gap-1.5 text-[13px] text-arena-fg-muted hover:text-arena-fg hover:underline"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Back to @{username}</span>
-          </Link>
-        </div>
-
-        <header className="pb-4">
-          <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
-            <div className="min-w-0 space-y-1">
-              <p className="arena-mono-axis text-sm text-arena-fg-muted">
-                @{targetArenaUsername || username}
-                {syncedAt ? ` · Synced ${formatRelativeTime(syncedAt)}` : ""}
-              </p>
-              <h1 className="text-2xl font-medium tracking-tight text-arena-fg md:text-4xl">
-                {relation === "followers" ? "Followers" : "Following"}
-              </h1>
-            </div>
-
-            <div className="flex shrink-0 flex-wrap items-center gap-2.5">
-              <Link
-                href="/groups"
-                className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 text-[13px] font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:bg-arena-surface hover:text-arena-fg"
-              >
-                <ArenaIcon name="Team" size={14} />
-                <span>Are.na Groups</span>
-              </Link>
-              <button
-                type="button"
-                disabled={loading || syncingGraph}
-                onClick={() => void handleSyncOrRefresh()}
-                className="inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 text-[13px] font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
-              >
-                <RefreshCw
-                  className={cn(
-                    "h-3.5 w-3.5",
-                    (loading || syncingGraph) &&
-                      "animate-spin motion-reduce:animate-none"
-                  )}
-                  aria-hidden="true"
-                />
-                <span>
-                  {syncingGraph
-                    ? "Syncing..."
-                    : isOwnLocalProfile && arenaConnected
-                      ? "Sync People"
-                      : "Refresh"}
-                </span>
-              </button>
-            </div>
-          </div>
-
-          <div
-            className={cn(
-              "mt-5 grid grid-cols-1 gap-5",
-              relation === "following"
-                ? "min-[521px]:grid-cols-[minmax(160px,220px)_minmax(140px,220px)]"
-                : "min-[521px]:grid-cols-[minmax(160px,220px)]"
-            )}
-          >
-            <ArenaFilterRail<ArenaSocialRelation>
-              label="Graph"
-              ariaLabel="Switch between following and followers"
-              value={relation}
-              onChange={(nextRelation) =>
-                router.replace(buildFollowingHref({ relation: nextRelation }), {
-                  scroll: false,
-                })
-              }
-              options={[
-                {
-                  id: "following",
-                  label: socialCounts
-                    ? `Following (${socialCounts.following})`
-                    : "Following",
-                },
-                {
-                  id: "followers",
-                  label: socialCounts
-                    ? `Followers (${socialCounts.followers})`
-                    : "Followers",
-                },
-              ]}
-            />
-            {relation === "following" && (
-              <ArenaFilterRail<FollowingFilter>
-                label="Type"
-                ariaLabel="Filter following by type"
-                value={filter}
-                onChange={(nextType) =>
-                  router.replace(buildFollowingHref({ type: nextType }), {
-                    scroll: false,
-                  })
-                }
-                options={[
-                  { id: "all", label: "All" },
-                  { id: "User", label: "Users" },
-                  { id: "Channel", label: "Channels" },
-                  { id: "Group", label: "Groups" },
-                ]}
+  const bodyContent = (
+    <>
+      {embedded && (
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-arena-border pb-3">
+          <p className="arena-mono-axis text-xs text-arena-fg-muted">
+            {relation === "followers" ? "Followers" : "Following"}
+            {syncedAt ? ` · Synced ${formatRelativeTime(syncedAt)}` : ""}
+          </p>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <Link
+              href="/groups"
+              className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 text-[13px] font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:bg-arena-surface hover:text-arena-fg"
+            >
+              <ArenaIcon name="Team" size={14} />
+              <span>Are.na Groups</span>
+            </Link>
+            <button
+              type="button"
+              disabled={loading || syncingGraph}
+              onClick={() => void handleSyncOrRefresh()}
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 text-[13px] font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
+            >
+              <RefreshCw
+                className={cn(
+                  "h-3.5 w-3.5",
+                  (loading || syncingGraph) &&
+                    "animate-spin motion-reduce:animate-none"
+                )}
+                aria-hidden="true"
               />
-            )}
+              <span>
+                {syncingGraph
+                  ? "Syncing..."
+                  : isOwnLocalProfile && arenaConnected
+                    ? "Sync People"
+                    : "Refresh"}
+              </span>
+            </button>
           </div>
-        </header>
+        </div>
+      )}
 
+      <SmoothBanner show={Boolean(banner)} bannerKey="following-banner">
         {banner && (
-          <div className="mt-5 flex items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border border-arena-open-border bg-arena-open-bg px-4 py-2.5 text-xs text-arena-open-fg">
+          <div className="mt-4 flex items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border border-arena-open-border bg-arena-open-bg px-4 py-2.5 text-xs text-arena-open-fg">
             <span className="arena-wrap-anywhere">{banner}</span>
             <Link
               href="/bridge"
@@ -521,19 +639,29 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
             </Link>
           </div>
         )}
+      </SmoothBanner>
 
+      <SmoothBanner show={Boolean(error)} bannerKey="following-error">
         {error && (
-          <div className="mt-5 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-4 py-3 text-xs text-arena-private-fg">
+          <div className="mt-4 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-4 py-3 text-xs text-arena-private-fg">
             {error}
           </div>
         )}
+      </SmoothBanner>
 
+      <SmoothBanner show={Boolean(notice && !error)} bannerKey="following-notice">
         {notice && !error && (
-          <div className="mt-5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-4 py-3 text-xs text-arena-fg-muted">
+          <div className="mt-4 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-4 py-3 text-xs text-arena-fg-muted">
             {notice}
           </div>
         )}
+      </SmoothBanner>
 
+      <SmoothViewStage
+        viewKey={viewKey}
+        dimmed={isRefreshing}
+        className={embedded ? "pt-2" : "pt-6"}
+      >
         {loading && totalShown === 0 ? (
           <p className="py-16 text-center text-sm text-arena-fg-muted">
             {relation === "followers"
@@ -541,7 +669,7 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
               : "Loading following..."}
           </p>
         ) : totalShown === 0 ? (
-          <div className="my-12 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-6 py-12 text-center">
+          <div className="my-8 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-6 py-12 text-center">
             <p className="text-sm font-medium text-arena-fg">
               Nothing found for this filter
             </p>
@@ -551,7 +679,7 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
             </p>
           </div>
         ) : (
-          <div className="space-y-12 pt-8">
+          <div className="space-y-12 pt-2">
             {/* Followed Channels — quiet 1:1 archival tiles */}
             {visibleChannels.length > 0 && (
               <section aria-label="Followed channels" className="space-y-4">
@@ -726,7 +854,7 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
                           >
                             {g.name}
                           </Link>
-                          <span className="arena-mono-axis inline-flex items-center gap-1 text-[11px] text-arena-fg-muted">
+                          <span className="arena-mono-axis inline-flex items-center gap-1 text-xs text-arena-fg-muted">
                             <ArenaIcon name="Team" size={11} />
                             <span>@{g.ownerSlug}</span>
                           </span>
@@ -774,6 +902,128 @@ export function FollowingWorkspace({ username }: FollowingWorkspaceProps) {
             )}
           </div>
         )}
+      </SmoothViewStage>
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <section aria-label={relation === "followers" ? "Profile followers" : "Profile following"} className="pt-4">
+        {bodyContent}
+      </section>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-arena-bg text-arena-fg">
+      <main className="arena-page-shell">
+        <div className="mb-5">
+          <Link
+            href={`/${encodeURIComponent(username)}`}
+            className="inline-flex items-center gap-1.5 text-[13px] text-arena-fg-muted hover:text-arena-fg hover:underline"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Back to @{username}</span>
+          </Link>
+        </div>
+
+        <header className="pb-4">
+          <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
+            <div className="min-w-0 space-y-1">
+              <p className="arena-mono-axis text-sm text-arena-fg-muted">
+                @{targetArenaUsername || username}
+                {syncedAt ? ` · Synced ${formatRelativeTime(syncedAt)}` : ""}
+              </p>
+              <h1 className="text-2xl font-medium tracking-tight text-arena-fg md:text-4xl">
+                {relation === "followers" ? "Followers" : "Following"}
+              </h1>
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+              <Link
+                href="/groups"
+                className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 text-[13px] font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:bg-arena-surface hover:text-arena-fg"
+              >
+                <ArenaIcon name="Team" size={14} />
+                <span>Are.na Groups</span>
+              </Link>
+              <button
+                type="button"
+                disabled={loading || syncingGraph}
+                onClick={() => void handleSyncOrRefresh()}
+                className="inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 text-[13px] font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={cn(
+                    "h-3.5 w-3.5",
+                    (loading || syncingGraph) &&
+                      "animate-spin motion-reduce:animate-none"
+                  )}
+                  aria-hidden="true"
+                />
+                <span>
+                  {syncingGraph
+                    ? "Syncing..."
+                    : isOwnLocalProfile && arenaConnected
+                      ? "Sync People"
+                      : "Refresh"}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-5 grid grid-cols-1 gap-5 min-[521px]:grid-cols-[minmax(180px,240px)]">
+            <ArenaFilterRail<ArenaSocialRelation>
+              label="Graph"
+              ariaLabel="Switch between following and followers"
+              value={relation}
+              onChange={handleStandaloneRelationChange}
+              options={[
+                {
+                  id: "following",
+                  label: socialCounts
+                    ? `Following (${socialCounts.following})`
+                    : "Following",
+                  onPrefetch: () => prefetchFollowingView("following", "all"),
+                  subAriaLabel: "Filter following by type",
+                  subValue: filter,
+                  onSubChange: handleStandaloneFilterChange,
+                  subOptions: [
+                    {
+                      id: "all",
+                      label: "All",
+                      onPrefetch: () => prefetchFollowingView("following", "all"),
+                    },
+                    {
+                      id: "User",
+                      label: "Users",
+                      onPrefetch: () => prefetchFollowingView("following", "User"),
+                    },
+                    {
+                      id: "Channel",
+                      label: "Channels",
+                      onPrefetch: () => prefetchFollowingView("following", "Channel"),
+                    },
+                    {
+                      id: "Group",
+                      label: "Groups",
+                      onPrefetch: () => prefetchFollowingView("following", "Group"),
+                    },
+                  ],
+                },
+                {
+                  id: "followers",
+                  label: socialCounts
+                    ? `Followers (${socialCounts.followers})`
+                    : "Followers",
+                  onPrefetch: () => prefetchFollowingView("followers", "User"),
+                },
+              ]}
+            />
+          </div>
+        </header>
+
+        {bodyContent}
       </main>
     </div>
   );

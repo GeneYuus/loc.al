@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
   Check,
@@ -15,6 +15,10 @@ import {
   Users,
 } from "lucide-react";
 import { ArenaChannelTile } from "@/components/ArenaChannelTile";
+import {
+  ArenaFilterRail,
+  type ArenaFilterRailOption,
+} from "@/components/ArenaFilterRail";
 import { ArenaIcon } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { BridgeConnectPopover } from "@/components/BridgeConnectPopover";
@@ -24,8 +28,23 @@ import {
 } from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { MarkdownProse } from "@/components/MarkdownProse";
+import {
+  SmoothBanner,
+  SmoothViewStage,
+  syncUrlInPlace,
+} from "@/components/SmoothTransitions";
 import { buildCanonicalBlockId, buildUrlWithParams } from "@/lib/pagination";
-import { safeReadJson } from "@/lib/route-cache";
+import {
+  channelRouteKey,
+  createRoutePrefetchHandlers,
+  fetchJsonRoute,
+  fetchRouteSWR,
+  getCachedRoute,
+  groupDetailRouteKey,
+  invalidateRouteCache,
+  safeReadJson,
+  scheduleRoutePrefetch,
+} from "@/lib/route-cache";
 import type {
   ArenaGroupDetailResponse,
   ArenaGroupInviteSummary,
@@ -63,17 +82,46 @@ export interface GroupDetailWorkspaceProps {
 }
 
 export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const { openBlockModal } = useLightboxNav();
   const { authenticated, promptSignIn } = useAuth();
 
   const rawTab = searchParams.get("tab");
-  const activeTab: GroupTab =
+  const urlTab: GroupTab =
     rawTab === "members" || rawTab === "invite" ? rawTab : "contents";
   const rawType = searchParams.get("type");
-  const contentFilter: ContentFilter =
+  const urlType: ContentFilter =
     rawType === "Channel" || rawType === "Block" ? rawType : "all";
+
+  const [activeTab, setActiveTab] = useState<GroupTab>(urlTab);
+  const [contentFilter, setContentFilter] = useState<ContentFilter>(urlType);
+  const urlStateKey = `${urlTab}|${urlType}`;
+  const [prevUrlStateKey, setPrevUrlStateKey] = useState(urlStateKey);
+  if (prevUrlStateKey !== urlStateKey) {
+    setPrevUrlStateKey(urlStateKey);
+    setActiveTab(urlTab);
+    setContentFilter(urlType);
+  }
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const params = new URLSearchParams(window.location.search);
+      const nextRawTab = params.get("tab");
+      const nextRawType = params.get("type");
+      setActiveTab(
+        nextRawTab === "members" || nextRawTab === "invite"
+          ? nextRawTab
+          : "contents"
+      );
+      setContentFilter(
+        nextRawType === "Channel" || nextRawType === "Block"
+          ? nextRawType
+          : "all"
+      );
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
 
   const buildGroupHref = useCallback(
     (overrides: { tab?: GroupTab; type?: ContentFilter }) => {
@@ -90,21 +138,54 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
 
   const navigateGroup = useCallback(
     (overrides: { tab?: GroupTab; type?: ContentFilter }) => {
-      router.push(buildGroupHref(overrides), { scroll: false });
+      const nextTab = overrides.tab ?? activeTab;
+      const nextType = overrides.type ?? contentFilter;
+      setActiveTab(nextTab);
+      setContentFilter(nextType);
+      syncUrlInPlace(buildGroupHref({ tab: nextTab, type: nextType }), "push");
     },
-    [buildGroupHref, router]
+    [activeTab, buildGroupHref, contentFilter]
   );
 
-  const [data, setData] = useState<ArenaGroupDetailResponse | null>(null);
-  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const buildApiParams = useCallback(
+    (page: number, filterOverride: ContentFilter = contentFilter) => {
+      const params = new URLSearchParams({
+        page: String(page),
+        per: String(PAGE_SIZE),
+      });
+      if (filterOverride !== "all") {
+        params.set("type", filterOverride);
+      }
+      return params;
+    },
+    [contentFilter]
+  );
+
+  const routeKey = groupDetailRouteKey(slug, buildApiParams(1).toString());
+  const warmEntry = getCachedRoute<ArenaGroupDetailResponse>(routeKey, {
+    touch: false,
+  });
+
+  const [data, setData] = useState<ArenaGroupDetailResponse | null>(
+    warmEntry?.data ?? null
+  );
+  const [loadedKey, setLoadedKey] = useState<string | null>(
+    warmEntry?.data ? `${slug}|${contentFilter}|0` : null
+  );
   const [reloadTick, setReloadTick] = useState(0);
   const [loadedPage, setLoadedPage] = useState(1);
-  const [hasMoreRemote, setHasMoreRemote] = useState(false);
+  const [hasMoreRemote, setHasMoreRemote] = useState(() => {
+    const d = warmEntry?.data;
+    if (!d) return false;
+    return Boolean(d.meta?.hasMorePages) && d.channels.length + d.blocks.length > 0;
+  });
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
 
-  const [invite, setInvite] = useState<ArenaGroupInviteSummary | null>(null);
+  const [invite, setInvite] = useState<ArenaGroupInviteSummary | null>(
+    warmEntry?.data?.invite ?? null
+  );
   const [inviteBusy, setInviteBusy] = useState(false);
   const [inviteCopied, setInviteCopied] = useState(false);
 
@@ -117,7 +198,27 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
   );
 
   const requestKey = `${slug}|${contentFilter}|${reloadTick}`;
+  const [prevRouteKey, setPrevRouteKey] = useState(routeKey);
+  if (prevRouteKey !== routeKey) {
+    setPrevRouteKey(routeKey);
+    const cached = getCachedRoute<ArenaGroupDetailResponse>(routeKey, {
+      touch: false,
+    });
+    if (cached?.data) {
+      setData(cached.data);
+      setInvite(cached.data.invite ?? null);
+      setLoadedPage(1);
+      setHasMoreRemote(
+        Boolean(cached.data.meta?.hasMorePages) &&
+          cached.data.channels.length + cached.data.blocks.length > 0
+      );
+      setLoadedKey(requestKey);
+      setError(null);
+    }
+  }
+
   const loading = loadedKey !== requestKey;
+  const isRefreshing = Boolean(data) && loading;
 
   const activeKeyRef = useRef(requestKey);
   const loadingMoreRef = useRef(false);
@@ -127,60 +228,65 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
     activeKeyRef.current = requestKey;
   }, [requestKey]);
 
-  const buildApiParams = useCallback(
-    (page: number) => {
-      const params = new URLSearchParams({
-        page: String(page),
-        per: String(PAGE_SIZE),
-      });
-      if (contentFilter !== "all") {
-        params.set("type", contentFilter);
-      }
-      return params;
+  const prefetchContentFilter = useCallback(
+    (nextFilter: ContentFilter) => {
+      const key = groupDetailRouteKey(
+        slug,
+        buildApiParams(1, nextFilter).toString()
+      );
+      scheduleRoutePrefetch(key, () =>
+        fetchJsonRoute<ArenaGroupDetailResponse>(key)
+      );
     },
-    [contentFilter]
+    [buildApiParams, slug]
   );
 
   useEffect(() => {
     let cancelled = false;
-    const controller = new AbortController();
     moreControllerRef.current?.abort();
     moreControllerRef.current = null;
     loadingMoreRef.current = false;
 
     const currentKey = requestKey;
-    const params = buildApiParams(1);
+    const force = reloadTick > 0;
+    if (force) {
+      invalidateRouteCache(`/api/arena/groups/${encodeURIComponent(slug)}`);
+    }
 
-    fetch(`/api/arena/groups/${encodeURIComponent(slug)}?${params.toString()}`, {
-      cache: "no-store",
-      signal: controller.signal,
-    })
-      .then(async (res) => {
-        const json = await safeReadJson<
-          ArenaGroupDetailResponse & {
-            error?: string;
-          }
-        >(res);
-        if (cancelled) return;
-        if (!res.ok || !json?.group) {
-          setError(json?.error ?? "Unable to load Are.na group.");
-          setData(null);
-          setHasMoreRemote(false);
-          return;
-        }
-        setError(null);
-        const detail = json as ArenaGroupDetailResponse;
-        setData(detail);
-        setInvite(detail.invite ?? null);
-        setLoadedPage(1);
-        const pageCount = detail.channels.length + detail.blocks.length;
-        setHasMoreRemote(Boolean(detail.meta?.hasMorePages) && pageCount > 0);
+    const applyDetail = (detail: ArenaGroupDetailResponse) => {
+      if (cancelled || activeKeyRef.current !== currentKey) return;
+      if (!detail?.group) {
+        setError("Unable to load Are.na group.");
+        setHasMoreRemote(false);
+        return;
+      }
+      setError(null);
+      setData(detail);
+      setInvite(detail.invite ?? null);
+      setLoadedPage(1);
+      const pageCount = detail.channels.length + detail.blocks.length;
+      setHasMoreRemote(Boolean(detail.meta?.hasMorePages) && pageCount > 0);
+    };
+
+    void fetchRouteSWR<ArenaGroupDetailResponse>(
+      routeKey,
+      () => fetchJsonRoute<ArenaGroupDetailResponse>(routeKey),
+      {
+        force,
+        onUpdate: applyDetail,
+      }
+    )
+      .then((detail) => {
+        applyDetail(detail);
       })
-      .catch(() => {
-        if (!cancelled && !controller.signal.aborted) {
-          setError("Unable to reach Are.na group API.");
-          setHasMoreRemote(false);
-        }
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Unable to reach Are.na group API."
+        );
+        setHasMoreRemote(false);
       })
       .finally(() => {
         if (!cancelled) {
@@ -191,9 +297,52 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
 
     return () => {
       cancelled = true;
-      controller.abort();
     };
-  }, [buildApiParams, requestKey, slug]);
+  }, [reloadTick, requestKey, routeKey, slug]);
+
+  const groupTabOptions = useMemo<Array<ArenaFilterRailOption<GroupTab>>>(
+    () => [
+      {
+        id: "contents",
+        label: "Contents",
+        count: data ? data.channels.length + data.blocks.length : undefined,
+        subOptions: [
+          {
+            id: "all",
+            label: "All",
+            onPrefetch: () => prefetchContentFilter("all"),
+          },
+          {
+            id: "Channel",
+            label: "Channels",
+            onPrefetch: () => prefetchContentFilter("Channel"),
+          },
+          {
+            id: "Block",
+            label: "Blocks",
+            onPrefetch: () => prefetchContentFilter("Block"),
+          },
+        ],
+        subValue: contentFilter,
+        onSubChange: (nextType) =>
+          navigateGroup({
+            tab: "contents",
+            type: nextType as ContentFilter,
+          }),
+        subAriaLabel: "Filter group contents",
+      },
+      {
+        id: "members",
+        label: "Members",
+        count: data ? data.members.length : undefined,
+      },
+      {
+        id: "invite",
+        label: "Invite Link",
+      },
+    ],
+    [contentFilter, data, navigateGroup, prefetchContentFilter]
+  );
 
   const totalLoadedContents =
     (data?.channels.length ?? 0) + (data?.blocks.length ?? 0);
@@ -490,77 +639,20 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                 </div>
               </div>
 
-              {/* Group Tabs */}
-              <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
-                <div
-                  role="tablist"
-                  aria-label="Group sections"
-                  className="inline-flex items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-1"
-                >
-                  {(
-                    [
-                      {
-                        id: "contents",
-                        label: `Contents (${data.channels.length + data.blocks.length})`,
-                      },
-                      {
-                        id: "members",
-                        label: `Members (${data.members.length})`,
-                      },
-                      { id: "invite", label: "Invite Link" },
-                    ] as const
-                  ).map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={activeTab === tab.id}
-                      onClick={() => navigateGroup({ tab: tab.id })}
-                      className={cn(
-                        "inline-flex h-8 cursor-pointer items-center whitespace-nowrap rounded-[2px] px-3 text-[13px] font-medium transition-colors",
-                        activeTab === tab.id
-                          ? "border border-arena-border bg-arena-bg text-arena-fg"
-                          : "border border-transparent text-arena-fg-muted hover:text-arena-fg"
-                      )}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
-
-                {activeTab === "contents" && (
-                  <div
-                    role="group"
-                    aria-label="Filter group contents"
-                    className="inline-flex items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-1"
-                  >
-                    {(
-                      [
-                        { id: "all", label: "All" },
-                        { id: "Channel", label: "Channels" },
-                        { id: "Block", label: "Blocks" },
-                      ] as const
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => navigateGroup({ type: opt.id })}
-                        className={cn(
-                          "inline-flex h-8 cursor-pointer items-center whitespace-nowrap rounded-[2px] px-3 text-[13px] transition-colors",
-                          contentFilter === opt.id
-                            ? "border border-arena-border bg-arena-bg font-medium text-arena-fg"
-                            : "border border-transparent text-arena-fg-muted hover:text-arena-fg"
-                        )}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
+              {/* Group View Rail with Inline Slide-Down Content Filter */}
+              <div className="mt-7">
+                <ArenaFilterRail<GroupTab>
+                  label="View"
+                  ariaLabel="Group sections"
+                  options={groupTabOptions}
+                  value={activeTab}
+                  onChange={(nextTab) => navigateGroup({ tab: nextTab })}
+                  className="min-[521px]:max-w-[260px]"
+                />
               </div>
             </header>
 
-            {banner && (
+            <SmoothBanner show={Boolean(banner)} bannerKey={banner ?? "banner"}>
               <div className="mt-5 flex items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border border-arena-open-border bg-arena-open-bg px-4 py-2.5 text-xs text-arena-open-fg">
                 <span className="arena-wrap-anywhere">{banner}</span>
                 <Link
@@ -570,17 +662,21 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                   Bridge Jobs
                 </Link>
               </div>
-            )}
+            </SmoothBanner>
 
-            {error && (
+            <SmoothBanner show={Boolean(error)} bannerKey={error ?? "error"}>
               <div className="mt-5 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-4 py-2.5 text-xs text-arena-private-fg">
                 {error}
               </div>
-            )}
+            </SmoothBanner>
 
-            {/* TAB 1: CONTENTS */}
-            {activeTab === "contents" && (
-              <div className="space-y-10 pt-8">
+            <SmoothViewStage
+              viewKey={`${activeTab}:${activeTab === "contents" ? contentFilter : ""}`}
+              dimmed={activeTab === "contents" && isRefreshing}
+            >
+              {/* TAB 1: CONTENTS */}
+              {activeTab === "contents" && (
+                <div className="space-y-10 pt-8">
                 {data.channels.length === 0 && data.blocks.length === 0 ? (
                   <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-6 py-12 text-center text-xs text-arena-fg-muted">
                     No group contents match this filter.
@@ -614,6 +710,9 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                                   visibility={ch.visibility}
                                   subtitle={ch.descriptionMd || undefined}
                                   href={`/${encodeURIComponent(ownerSlug)}/${encodeURIComponent(ch.slug)}`}
+                                  prefetchHandlers={createRoutePrefetchHandlers(
+                                    channelRouteKey(ch.slug)
+                                  )}
                                 />
                                 <div className="mt-[10px] flex min-h-[36px] items-center justify-center px-1">
                                   <button
@@ -985,6 +1084,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                 </div>
               </section>
             )}
+            </SmoothViewStage>
           </>
         ) : null}
       </main>

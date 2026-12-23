@@ -57,11 +57,11 @@ function makeMediaMatcher(overrides: Record<string, boolean>): SpecularMediaMatc
 
 describe("Pass 45 — Stationary Opacity-Only Motion, Glass Restraint & Specular FX Library", () => {
   it("enforces 100% stationary opacity-only motion across every exported variant in src/lib/motion.ts", () => {
-    assert.deepEqual(motionCore.FADE_EASE, [0.2, 0, 0, 1]);
-    assert.deepEqual(motionCore.FADE_INSTANT, { duration: 0.08, ease: [0.2, 0, 0, 1] });
-    assert.deepEqual(motionCore.FADE_FAST, { duration: 0.11, ease: [0.2, 0, 0, 1] });
-    assert.deepEqual(motionCore.FADE_SURFACE, { duration: 0.14, ease: [0.2, 0, 0, 1] });
-    assert.deepEqual(motionCore.FADE_EXIT, { duration: 0.1, ease: [0.2, 0, 0, 1] });
+    assert.deepEqual(motionCore.FADE_EASE, [0.22, 1, 0.36, 1]);
+    assert.deepEqual(motionCore.FADE_INSTANT, { duration: 0.14, ease: [0.22, 1, 0.36, 1] });
+    assert.deepEqual(motionCore.FADE_FAST, { duration: 0.19, ease: [0.22, 1, 0.36, 1] });
+    assert.deepEqual(motionCore.FADE_SURFACE, { duration: 0.22, ease: [0.22, 1, 0.36, 1] });
+    assert.deepEqual(motionCore.FADE_EXIT, { duration: 0.16, ease: [0.22, 1, 0.36, 1] });
 
     const forbiddenKeys = new Set([
       "x",
@@ -103,8 +103,8 @@ describe("Pass 45 — Stationary Opacity-Only Motion, Glass Restraint & Specular
         if (key === "duration") {
           assert.equal(typeof value, "number");
           assert.ok(
-            (value as number) <= 0.16,
-            `${label}.duration (${value}) exceeds 0.16s micro-fade ceiling`
+            (value as number) <= 0.24,
+            `${label}.duration (${value}) exceeds 0.24s stationary fade ceiling`
           );
         }
         if (value && typeof value === "object" && !Array.isArray(value)) {
