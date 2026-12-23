@@ -111,6 +111,13 @@ interface ChannelPayload {
   per?: number;
   error?: string;
   dbUnavailable?: boolean;
+  refreshSummary?: {
+    syncedBlocks?: number;
+    updatedPositions?: number;
+    partialSync?: boolean;
+    lastSyncedAt?: string;
+    message?: string;
+  };
 }
 
 export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
@@ -209,6 +216,10 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
   const [reloadTick, setReloadTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [dbUnavailable, setDbUnavailable] = useState(false);
+  const [refreshingFromArena, setRefreshingFromArena] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const refreshingFromArenaRef = useRef(false);
+  const suppressSelfVaultReloadRef = useRef(false);
   const channelRef = useRef<ChannelDetail | null>(channel);
 
   if (prevNavState.cacheKey !== cacheKey || prevNavState.slug !== slug) {
@@ -239,6 +250,7 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
       setLoadedSlug(slug);
       setLoadedRequestKey(`${cacheKey}|${reloadTick}`);
       setError(null);
+      setRefreshError(null);
       setDbUnavailable(false);
     } else if (slugChanged) {
       setChannel(null);
@@ -248,6 +260,7 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
       setServerExhausted(false);
       setLoadingMore(false);
       setError(null);
+      setRefreshError(null);
       setDbUnavailable(false);
     }
   }
@@ -292,7 +305,8 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
   const requestKey = `${cacheKey}|${reloadTick}`;
   const loading = loadedSlug !== slug && !channel && !error;
   const isRefreshing =
-    Boolean(channel) && loadedRequestKey !== requestKey && !error;
+    refreshingFromArena ||
+    (Boolean(channel) && loadedRequestKey !== requestKey && !error);
 
   useChromeChannelContext(channel?.id ?? null);
 
@@ -342,6 +356,117 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
     invalidateRouteCache(channelRouteKey(slug));
     setReloadTick((t) => t + 1);
   }, [slug]);
+
+  const handleRefreshFromArena = useCallback(async () => {
+    if (refreshingFromArenaRef.current) return;
+    refreshingFromArenaRef.current = true;
+    setRefreshingFromArena(true);
+    setRefreshError(null);
+
+    try {
+      const res = await fetch(
+        `/api/channels/${encodeURIComponent(slug)}/refresh`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          cache: "no-store",
+          body: JSON.stringify({
+            sort: effectiveSort,
+            dir: effectiveDir,
+            per: CHANNEL_PAGE_SIZE,
+            ownerHint: username || undefined,
+          }),
+        }
+      );
+
+      if (res.status === 401) {
+        promptSignIn("refresh this board from Are.na");
+        return;
+      }
+
+      const payload = (await res.json().catch(() => null)) as
+        | ChannelPayload
+        | null;
+
+      if (!res.ok || !payload?.channel) {
+        const message =
+          payload?.error ?? "Unable to refresh this board from Are.na.";
+        setRefreshError(message);
+        emitArenaSyncToast({
+          status: "error",
+          action: "updated",
+          channelTitle: channelRef.current?.title,
+          reason: message,
+        });
+        return;
+      }
+
+      const nextChannel = payload.channel;
+      const nextTotal =
+        typeof payload.totalConnections === "number"
+          ? payload.totalConnections
+          : Math.max(nextChannel.blockCount, nextChannel.connections.length);
+      const nextPage = typeof payload.page === "number" ? payload.page : 1;
+      const nextExhausted =
+        nextChannel.source === "arena_remote"
+          ? !nextChannel.hasMoreRemotePages
+          : nextChannel.connections.length >= nextTotal;
+
+      setDbUnavailable(false);
+      setError(null);
+      setRefreshError(null);
+      setChannel(nextChannel);
+      setTotalConnections(nextTotal);
+      totalConnectionsRef.current = nextTotal;
+      setLoadedPage(nextPage);
+      loadedPageRef.current = nextPage;
+      setServerExhausted(nextExhausted);
+      serverExhaustedRef.current = nextExhausted;
+      setLoadingMore(false);
+      loadingMoreRef.current = false;
+      setLoadedSlug(slug);
+      setLoadedRequestKey(`${activeCacheKeyRef.current}|${reloadTick}`);
+
+      // Notify sibling views/tabs while suppressing redundant reload of this workspace
+      suppressSelfVaultReloadRef.current = true;
+      try {
+        emitVaultMutation({
+          kind: "sync-completed",
+          channelId: nextChannel.id,
+          channelSlug: nextChannel.slug,
+        });
+      } finally {
+        suppressSelfVaultReloadRef.current = false;
+      }
+
+      setCachedRoute(activeCacheKeyRef.current, {
+        channel: nextChannel,
+        totalConnections: nextTotal,
+        page: nextPage,
+        per: payload.per ?? CHANNEL_PAGE_SIZE,
+      });
+
+      emitArenaSyncToast({
+        status: "synced",
+        action: "updated",
+        channelTitle: nextChannel.title,
+        reason:
+          payload.refreshSummary?.message ?? "Board refreshed from Are.na.",
+      });
+    } catch {
+      const message = "Network error while refreshing from Are.na.";
+      setRefreshError(message);
+      emitArenaSyncToast({
+        status: "error",
+        action: "updated",
+        channelTitle: channelRef.current?.title,
+        reason: message,
+      });
+    } finally {
+      refreshingFromArenaRef.current = false;
+      setRefreshingFromArena(false);
+    }
+  }, [effectiveDir, effectiveSort, promptSignIn, reloadTick, slug, username]);
 
   useEffect(() => {
     activeCacheKeyRef.current = cacheKey;
@@ -498,6 +623,9 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
 
     const unsubVault = subscribeVaultMutation((event) => {
       if (event.kind === "block-created") return;
+      if (suppressSelfVaultReloadRef.current && event.kind === "sync-completed") {
+        return;
+      }
       if (
         (event.kind === "channel-deleted" || event.kind === "mirror-removed") &&
         ((event.channelId && event.channelId === channel?.id) ||
@@ -1427,6 +1555,9 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
               onSortModeChange={handleSortModeChange}
               onChannelUpdated={handleChannelUpdated}
               onChannelMirrored={loadChannel}
+              onRefreshFromArena={handleRefreshFromArena}
+              refreshingFromArena={refreshingFromArena}
+              refreshError={refreshError}
               onChannelDeleted={() => {
                 invalidateRouteCache(channelRouteKey(slug));
                 invalidateRouteCache("/api/channels");

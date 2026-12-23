@@ -143,6 +143,7 @@ async function processArenaBridgeJob(job: Job) {
         targetLocalChannelId: data.targetLocalChannelId ?? null,
         syncMode: data.syncMode,
         actorUserId: data.actorUserId ?? null,
+        bypassCache: data.bypassCache ?? true,
         onProgress: async (progress) => {
           await job.updateProgress(progress);
         },
@@ -167,6 +168,7 @@ async function processArenaBridgeJob(job: Job) {
         userId: data.userId,
         syncRunId: data.syncRunId ?? null,
         forceFull: Boolean(data.forceFull),
+        bypassCache: data.bypassCache ?? true,
         onProgress: async (progress) => {
           await job.updateProgress(progress);
         },
@@ -222,6 +224,7 @@ async function processArenaBridgeJob(job: Job) {
         userId: data.userId,
         syncRunId: data.syncRunId ?? null,
         forceFull: Boolean(data.forceFull),
+        bypassCache: data.bypassCache ?? true,
         onProgress: async (progress) => {
           await job.updateProgress(progress);
         },

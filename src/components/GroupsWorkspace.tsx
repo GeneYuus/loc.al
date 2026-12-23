@@ -10,6 +10,7 @@ import {
   InfiniteScrollSentinel,
   useInfiniteScrollBatch,
 } from "@/components/InfiniteScrollSentinel";
+import { ProgressiveBlockImage } from "@/components/ProgressiveBlockImage";
 import { safeReadJson } from "@/lib/route-cache";
 import type { ArenaGroupsListResponse, ArenaGroupSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -310,12 +311,10 @@ export function GroupsWorkspace() {
                       <div className="flex min-w-0 items-center gap-3">
                         <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-arena-border bg-arena-surface text-xs font-medium text-arena-fg-muted">
                           {group.avatarUrl ? (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img
+                            <ProgressiveBlockImage
                               src={group.avatarUrl}
                               alt={group.name}
-                              referrerPolicy="no-referrer"
-                              className="h-full w-full object-cover"
+                              objectFit="cover"
                             />
                           ) : (
                             group.initials

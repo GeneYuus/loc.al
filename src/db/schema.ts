@@ -242,6 +242,7 @@ export const channels = pgTable(
       .notNull()
       .default("none"),
     protectFromPrune: boolean("protect_from_prune").notNull().default(false),
+    positionOrderVersion: integer("position_order_version").notNull().default(2),
     lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
     localAddedAt: timestamp("local_added_at", { withTimezone: true })
       .notNull()

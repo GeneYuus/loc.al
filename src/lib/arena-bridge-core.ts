@@ -57,8 +57,10 @@ import {
   verifyMediaFileSha256,
 } from "@/lib/storage";
 import {
+  CANONICAL_POSITION_ORDER_VERSION,
   isBlockSyncUpToDate,
   isChannelSyncUpToDate,
+  mapArenaPositionToLocalPosition,
   parseIsoTimestampMs,
 } from "@/lib/sync-dedupe";
 import type {
@@ -1171,6 +1173,7 @@ export async function inspectArenaTarget(
     options?.clientOverride ??
     (await createArenaV3ClientForUser(options?.actorUserId ?? null, {
       mode: "interactive",
+      bypassCache: Boolean(options?.refresh),
     }));
   const writeEnabled = client.writeEnabled;
 
@@ -2309,6 +2312,12 @@ export interface SyncArenaChannelParams {
   syncMode?: Exclude<BridgeSyncMode, "none">;
   actorUserId?: string | null;
   forceFull?: boolean;
+  /** Always fetch channel contents from Are.na (bypassing channel updated_at skip) without re-downloading unchanged block media. */
+  forceChannelRefresh?: boolean;
+  bypassCache?: boolean;
+  /** Optional page limit for fast interactive top-of-board refreshes on huge channels. */
+  maxPages?: number;
+  mode?: "interactive" | "background";
   onProgress?: (progress: BridgeJobProgress) => Promise<void> | void;
 }
 
@@ -2322,6 +2331,7 @@ export interface SyncArenaChannelResult {
   syncedBlocks: number;
   skippedItems: number;
   skippedUnchanged?: boolean;
+  partialSync?: boolean;
   lastSyncedAt: string;
 }
 
@@ -2333,7 +2343,10 @@ export interface SyncArenaChannelResult {
 export async function syncArenaChannel(
   params: SyncArenaChannelParams
 ): Promise<SyncArenaChannelResult> {
-  const client = await createArenaV3ClientForUser(params.actorUserId ?? null);
+  const client = await createArenaV3ClientForUser(params.actorUserId ?? null, {
+    mode: params.mode ?? "background",
+    bypassCache: params.bypassCache ?? true,
+  });
   const fallbackOwner = await ensureDefaultLocalOwner();
   const actorRow = params.actorUserId
     ? (
@@ -2451,15 +2464,37 @@ export async function syncArenaChannel(
       localChannel!.id,
       localChannel!.lastSyncedAt
     ));
+  const needsPositionRepair =
+    Boolean(localChannel) &&
+    (localChannel!.positionOrderVersion ?? 1) < CANONICAL_POSITION_ORDER_VERSION;
+  const remoteBlockCount =
+    typeof remoteChannel.counts?.blocks === "number"
+      ? remoteChannel.counts.blocks
+      : typeof remoteChannel.counts?.contents === "number"
+        ? remoteChannel.counts.contents
+        : null;
+  let localActiveBlockCount: number | null = null;
+  if (localChannel && remoteBlockCount !== null) {
+    const [countRow] = await db
+      .select({
+        count: sql<number>`count(*) filter (where ${connections.syncState} <> 'archived_local_only')::int`,
+      })
+      .from(connections)
+      .where(eq(connections.channelId, localChannel.id));
+    localActiveBlockCount = Number(countRow?.count ?? 0);
+  }
 
   if (
     localChannel &&
     isChannelSyncUpToDate({
       remoteUpdatedAt: remoteChannel.updated_at,
       localLastSyncedAt: localChannel.lastSyncedAt,
-      forceFull: params.forceFull,
+      forceFull: Boolean(params.forceFull || params.forceChannelRefresh),
       needsOwnerRepair,
       needsTimestampRepair,
+      needsPositionRepair,
+      remoteBlockCount,
+      localBlockCount: localActiveBlockCount,
     })
   ) {
     if (localChannel.bridgeSyncMode !== effectiveSyncMode) {
@@ -2516,6 +2551,7 @@ export async function syncArenaChannel(
         arenaChannelId: remoteChannel.id,
         arenaSlug: remoteChannel.slug,
         bridgeSyncMode: effectiveSyncMode,
+        positionOrderVersion: CANONICAL_POSITION_ORDER_VERSION,
         createdAt: canonicalChannelTimes.createdAt,
         updatedAt: canonicalChannelTimes.updatedAt,
       })
@@ -2535,6 +2571,7 @@ export async function syncArenaChannel(
         arenaChannelId: remoteChannel.id,
         arenaSlug: remoteChannel.slug,
         bridgeSyncMode: effectiveSyncMode,
+        positionOrderVersion: CANONICAL_POSITION_ORDER_VERSION,
         localAddedAt: now,
         createdAt: canonicalChannelTimes.createdAt,
         updatedAt: canonicalChannelTimes.updatedAt,
@@ -2552,6 +2589,11 @@ export async function syncArenaChannel(
   let hasMore = true;
 
   let channelDeletedMidSync = false;
+  let partialSync = false;
+  const maxPageLimit =
+    typeof params.maxPages === "number" && params.maxPages > 0
+      ? Math.min(Math.floor(params.maxPages), 200)
+      : 200;
 
   while (hasMore) {
     if (page > 1) {
@@ -2569,7 +2611,7 @@ export async function syncArenaChannel(
     const pageData = await client.channels.contents(remoteChannel.slug, {
       page,
       per,
-      sort: "position_asc",
+      sort: "position_desc",
     });
 
     const items = pageData.data ?? [];
@@ -2580,7 +2622,10 @@ export async function syncArenaChannel(
         continue;
       }
 
-      const remotePosition = item.connection?.position ?? processed;
+      const remotePosition = mapArenaPositionToLocalPosition(
+        item.connection?.position,
+        processed
+      );
       const remotePinned = Boolean(item.connection?.pinned);
       const remoteConnId = item.connection?.id ?? null;
 
@@ -2618,7 +2663,10 @@ export async function syncArenaChannel(
 
     hasMore = Boolean(pageData.meta?.has_more_pages && items.length > 0);
     page = pageData.meta?.next_page ?? page + 1;
-    if (page > 200) break; // Defensive pagination ceiling (10,000 blocks)
+    if (hasMore && page > maxPageLimit) {
+      partialSync = true;
+      break;
+    }
   }
 
   const remoteUpdatedMs = parseIsoTimestampMs(remoteChannel.updated_at);
@@ -2655,6 +2703,7 @@ export async function syncArenaChannel(
     syncMode: effectiveSyncMode,
     syncedBlocks,
     skippedItems,
+    ...(partialSync ? { partialSync: true } : {}),
     lastSyncedAt: syncedAt.toISOString(),
   };
 }

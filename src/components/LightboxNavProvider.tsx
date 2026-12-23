@@ -17,14 +17,20 @@ import {
   invalidateCachedBlockDetail,
   setCachedBlockPreview,
 } from "@/lib/block-cache";
+import { resolveBlockPresentation } from "@/lib/block-media";
+import { preloadImageUrl } from "@/lib/image-decode-cache";
+import { toMediaUrl } from "@/lib/media-url";
 import { buildCanonicalBlockId, buildLightboxHashUrl } from "@/lib/pagination";
 import { subscribeVaultMutation } from "@/lib/vault-events";
 import type { BlockSummary, DiscoveryFeedItem } from "@/lib/types";
 
-const BlockLightbox = dynamic(
-  () => import("@/components/BlockLightbox").then((m) => m.BlockLightbox),
-  { ssr: false, loading: () => null }
-);
+const loadBlockLightbox = () =>
+  import("@/components/BlockLightbox").then((m) => m.BlockLightbox);
+
+const BlockLightbox = dynamic(loadBlockLightbox, {
+  ssr: false,
+  loading: () => null,
+});
 
 export interface OpenDiscoveryModalOptions {
   onMutated?: () => void;
@@ -74,13 +80,53 @@ interface LightboxHistoryState {
 
 const LightboxNavContext = createContext<LightboxNavContextValue | null>(null);
 
+function warmBlockImageUrls(block: BlockSummary | null | undefined): void {
+  if (!block) return;
+  const presentation = resolveBlockPresentation(block);
+  preloadImageUrl(presentation.previewImageUrl);
+  if (
+    presentation.lightboxImageUrl &&
+    presentation.lightboxImageUrl !== presentation.previewImageUrl
+  ) {
+    preloadImageUrl(presentation.lightboxImageUrl);
+  }
+}
+
 function prefetchNeighbors(blockId: string, siblingIds: string[]): void {
   const idx = siblingIds.indexOf(blockId);
   if (idx === -1) return;
   const prevId = idx > 0 ? siblingIds[idx - 1] : null;
   const nextId = idx < siblingIds.length - 1 ? siblingIds[idx + 1] : null;
-  if (prevId) void fetchAndCacheBlockDetail(prevId);
-  if (nextId) void fetchAndCacheBlockDetail(nextId);
+  if (prevId) {
+    void fetchAndCacheBlockDetail(prevId)
+      .then((detail) => warmBlockImageUrls(detail))
+      .catch(() => undefined);
+  }
+  if (nextId) {
+    void fetchAndCacheBlockDetail(nextId)
+      .then((detail) => warmBlockImageUrls(detail))
+      .catch(() => undefined);
+  }
+}
+
+function warmDiscoveryNeighbors(
+  items: DiscoveryFeedItem[],
+  index: number
+): void {
+  const candidates = [items[index - 1], items[index + 1]];
+  for (const item of candidates) {
+    if (!item) continue;
+    const previewUrl =
+      toMediaUrl(item.thumbPath) || item.remoteThumbUrl || null;
+    const fullUrl =
+      toMediaUrl(item.localFilePath) ||
+      item.originalImageUrl ||
+      previewUrl;
+    preloadImageUrl(previewUrl);
+    if (fullUrl && fullUrl !== previewUrl) {
+      preloadImageUrl(fullUrl);
+    }
+  }
 }
 
 function pushOrReplaceLightboxHistory(
@@ -156,6 +202,24 @@ export function LightboxNavProvider({
       lastDiscoverySessionRef.current = modalSession;
     }
   }, [modalSession]);
+
+  // Warm the BlockLightbox client chunk once while idle so the first block tap opens smoothly
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const warm = () => {
+      void loadBlockLightbox().catch(() => undefined);
+    };
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === "function") {
+      const id = w.requestIdleCallback(warm, { timeout: 1800 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(warm, 900);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   // Keep modal visible while on the originating pathname; clicking an internal
   // <Link> inside the lightbox to another route hides it immediately.
@@ -346,6 +410,7 @@ export function LightboxNavProvider({
           canonicalId
         );
       }
+      warmDiscoveryNeighbors(items, safeIndex);
     },
     [pathname]
   );
@@ -414,6 +479,7 @@ export function LightboxNavProvider({
           )
         );
       }
+      warmDiscoveryNeighbors(prev.items, nextIdx);
       return { ...prev, index: nextIdx };
     });
   }, []);

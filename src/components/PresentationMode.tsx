@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { ArenaOriginMark } from "@/components/ArenaOriginMark";
+import { ProgressiveBlockImage } from "@/components/ProgressiveBlockImage";
 import {
   useDismissFloatingLayersOnOpen,
   useFullscreenOverlayRegistration,
@@ -24,8 +25,12 @@ import {
 } from "@/hooks/use-floating-layer";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import { resolveBlockPresentation } from "@/lib/block-media";
+import { preloadImageUrl } from "@/lib/image-decode-cache";
 import { isSafeHttpUrl } from "@/lib/media-url";
-import { glassPopoverVariants } from "@/lib/motion";
+import {
+  glassPopoverVariants,
+  lightboxCrossfadeVariants,
+} from "@/lib/motion";
 import type { BlockSummary, ConnectionWithBlock } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -46,6 +51,9 @@ export function PresentationMode({
 }: PresentationModeProps) {
   const [index, setIndex] = useState(initialIndex);
   const [showInfo, setShowInfo] = useState(true);
+  const [videoReadyBlockId, setVideoReadyBlockId] = useState<string | null>(
+    null
+  );
   const containerRef = useRef<HTMLDivElement>(null);
   const isClient = useIsClient();
 
@@ -103,12 +111,40 @@ export function PresentationMode({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [connections.length, onExit]);
 
+  // Preload adjacent slides into the browser + decode cache so stepping is instant and smooth
+  useEffect(() => {
+    if (connections.length <= 1) return;
+    const neighborIndices = [
+      (safeIndex + 1) % connections.length,
+      (safeIndex - 1 + connections.length) % connections.length,
+    ];
+    for (const idx of neighborIndices) {
+      const neighborBlock = connections[idx]?.block;
+      if (!neighborBlock) continue;
+      const neighborPres = resolveBlockPresentation(neighborBlock);
+      if (neighborPres.lightboxImageUrl) {
+        preloadImageUrl(neighborPres.lightboxImageUrl);
+      }
+      if (
+        neighborPres.previewImageUrl &&
+        neighborPres.previewImageUrl !== neighborPres.lightboxImageUrl
+      ) {
+        preloadImageUrl(neighborPres.previewImageUrl);
+      }
+    }
+  }, [connections, safeIndex]);
+
   const presentation = activeBlock
     ? resolveBlockPresentation(activeBlock)
     : null;
   const mediaUrl =
     presentation?.originalMediaUrl || presentation?.previewImageUrl || null;
   const previewImageUrl = presentation?.previewImageUrl || null;
+  const lightboxImageUrl =
+    presentation?.lightboxImageUrl || previewImageUrl || null;
+  const hasDistinctPreview = Boolean(
+    previewImageUrl && lightboxImageUrl && previewImageUrl !== lightboxImageUrl
+  );
   const safeSourceUrl = presentation?.safeSourceUrl || null;
   const safeArenaUrl =
     activeBlock && isSafeHttpUrl(activeBlock.arenaSourceUrl)
@@ -121,11 +157,12 @@ export function PresentationMode({
   const isAudio = Boolean(presentation?.isAudioFile && presentation?.originalMediaUrl);
   const isPdf = Boolean(presentation?.isPdfFile && presentation?.originalMediaUrl);
   const isVisualImage =
-    Boolean(previewImageUrl) &&
+    Boolean(lightboxImageUrl) &&
     effectiveType !== null &&
     (effectiveType === "Image" ||
       (effectiveType === "Media" && !safeIframe) ||
       Boolean(presentation?.isImageFile));
+  const isVideoReady = Boolean(activeBlock && videoReadyBlockId === activeBlock.id);
 
   if (!isClient) return null;
 
@@ -225,177 +262,236 @@ export function PresentationMode({
               </button>
             )}
 
-            {/* Centered Asset Canvas */}
-            <div className="flex h-full w-full max-w-5xl items-center justify-center">
-              {isVideo && presentation?.originalMediaUrl ? (
-                <video
-                  key={activeBlock.id}
-                  src={presentation.originalMediaUrl}
-                  controls
-                  className="max-h-full max-w-full rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface"
-                />
-              ) : isAudio && presentation?.originalMediaUrl ? (
-                <div className="w-full max-w-lg rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-8 text-center">
-                  <p className="text-xs uppercase tracking-wider text-arena-fg-muted">
-                    Audio Attachment
-                  </p>
-                  <h2 className="mt-2 text-lg font-medium text-arena-fg">
-                    {presentation.displayTitle}
-                  </h2>
-                  <audio
-                    key={activeBlock.id}
-                    src={presentation.originalMediaUrl}
-                    controls
-                    className="mt-5 w-full"
-                  />
-                </div>
-              ) : isPdf && presentation?.originalMediaUrl ? (
-                <iframe
-                  key={activeBlock.id}
-                  src={presentation.originalMediaUrl}
-                  title={presentation.displayTitle}
-                  className="h-full max-h-[78dvh] w-full max-w-4xl rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg"
-                />
-              ) : effectiveType === "Media" && safeIframe ? (
-                <div className="aspect-video w-full max-w-4xl overflow-hidden rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg">
-                  <iframe
-                    key={activeBlock.id}
-                    src={safeIframe.src}
-                    title={safeIframe.title}
-                    className="h-full w-full border-0"
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                    allowFullScreen
-                    referrerPolicy="no-referrer"
-                    loading="lazy"
-                  />
-                </div>
-              ) : effectiveType === "Link" ? (
-                <div className="flex max-h-full w-full max-w-2xl flex-col items-center gap-5 overflow-y-auto px-2 text-center">
-                  {previewImageUrl && (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      key={activeBlock.id}
-                      src={previewImageUrl}
-                      alt={activeBlock.altText || presentation?.displayTitle || "Link preview"}
-                      referrerPolicy="no-referrer"
-                      className="max-h-[48dvh] max-w-full rounded-[2px] object-contain"
-                    />
-                  )}
-                  <div className="w-full rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg p-6 text-left">
-                    <div className="flex items-center gap-2 text-xs text-arena-fg-muted">
-                      <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span className="arena-mono-axis truncate">
-                        {presentation?.hostname || "Link"}
-                      </span>
+            {/* Centered Asset Canvas — overlapping stationary cross-fade */}
+            <AnimatePresence initial={false}>
+              <motion.div
+                key={activeBlock.id}
+                variants={lightboxCrossfadeVariants}
+                initial="enter"
+                animate="center"
+                exit="exit"
+                className="absolute inset-0 flex items-center justify-center px-12 py-8"
+              >
+                <div className="flex h-full w-full max-w-5xl items-center justify-center">
+                  {isVideo && presentation?.originalMediaUrl ? (
+                    <div className="relative flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface">
+                      {previewImageUrl && (
+                        <div
+                          aria-hidden="true"
+                          className={cn(
+                            "pointer-events-none absolute inset-0 flex items-center justify-center transition-opacity duration-[260ms] ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none",
+                            isVideoReady ? "opacity-0" : "opacity-100"
+                          )}
+                        >
+                          <ProgressiveBlockImage
+                            src={previewImageUrl}
+                            alt=""
+                            priority
+                            className="max-h-full max-w-full object-contain"
+                          />
+                        </div>
+                      )}
+                      <video
+                        key={activeBlock.id}
+                        src={presentation.originalMediaUrl}
+                        poster={previewImageUrl ?? undefined}
+                        controls
+                        onLoadedData={() => setVideoReadyBlockId(activeBlock.id)}
+                        onCanPlay={() => setVideoReadyBlockId(activeBlock.id)}
+                        onError={() => setVideoReadyBlockId(activeBlock.id)}
+                        className={cn(
+                          "relative z-[1] max-h-full max-w-full transition-opacity duration-[240ms] ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none",
+                          isVideoReady ? "opacity-100" : "opacity-0"
+                        )}
+                      />
                     </div>
-                    <h2 className="mt-2 text-lg font-medium text-arena-fg">
-                      {presentation?.displayTitle}
-                    </h2>
-                    {presentation?.webSnippet && (
-                      <p className="mt-2.5 whitespace-pre-wrap text-sm leading-relaxed text-arena-fg-secondary">
-                        {presentation.webSnippet.slice(0, 600)}
+                  ) : isAudio && presentation?.originalMediaUrl ? (
+                    <div className="w-full max-w-lg rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-8 text-center">
+                      <p className="text-xs uppercase tracking-wider text-arena-fg-muted">
+                        Audio Attachment
                       </p>
-                    )}
-                    {safeSourceUrl && (
-                      <a
-                        href={safeSourceUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="mt-4 inline-flex items-center gap-1.5 border-b border-arena-border pb-0.5 text-xs font-medium text-arena-fg hover:border-arena-fg"
+                      <h2 className="mt-2 text-lg font-medium text-arena-fg">
+                        {presentation.displayTitle}
+                      </h2>
+                      <audio
+                        key={activeBlock.id}
+                        src={presentation.originalMediaUrl}
+                        controls
+                        className="mt-5 w-full"
+                      />
+                    </div>
+                  ) : isPdf && presentation?.originalMediaUrl ? (
+                    <iframe
+                      key={activeBlock.id}
+                      src={presentation.originalMediaUrl}
+                      title={presentation.displayTitle}
+                      className="h-full max-h-[78dvh] w-full max-w-4xl rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg"
+                    />
+                  ) : effectiveType === "Media" && safeIframe ? (
+                    <div className="aspect-video w-full max-w-4xl overflow-hidden rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg">
+                      <iframe
+                        key={activeBlock.id}
+                        src={safeIframe.src}
+                        title={safeIframe.title}
+                        className="h-full w-full border-0"
+                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                        allowFullScreen
+                        referrerPolicy="no-referrer"
+                        loading="lazy"
+                      />
+                    </div>
+                  ) : effectiveType === "Link" ? (
+                    <div className="flex max-h-full w-full max-w-2xl flex-col items-center gap-5 overflow-y-auto px-2 text-center">
+                      {previewImageUrl && (
+                        <ProgressiveBlockImage
+                          key={activeBlock.id}
+                          src={lightboxImageUrl || previewImageUrl}
+                          blurSrc={
+                            hasDistinctPreview
+                              ? previewImageUrl
+                              : presentation?.lowResPreviewUrl
+                          }
+                          blurPreview={!hasDistinctPreview}
+                          alt={
+                            activeBlock.altText ||
+                            presentation?.displayTitle ||
+                            "Link preview"
+                          }
+                          width={activeBlock.width ?? undefined}
+                          height={activeBlock.height ?? undefined}
+                          priority
+                          containerClassName="h-auto w-full"
+                          className="max-h-[48dvh] max-w-full rounded-[2px] object-contain"
+                        />
+                      )}
+                      <div className="w-full rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg p-6 text-left">
+                        <div className="flex items-center gap-2 text-xs text-arena-fg-muted">
+                          <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span className="arena-mono-axis truncate">
+                            {presentation?.hostname || "Link"}
+                          </span>
+                        </div>
+                        <h2 className="mt-2 text-lg font-medium text-arena-fg">
+                          {presentation?.displayTitle}
+                        </h2>
+                        {presentation?.webSnippet && (
+                          <p className="mt-2.5 whitespace-pre-wrap text-sm leading-relaxed text-arena-fg-secondary">
+                            {presentation.webSnippet.slice(0, 600)}
+                          </p>
+                        )}
+                        {safeSourceUrl && (
+                          <a
+                            href={safeSourceUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="mt-4 inline-flex items-center gap-1.5 border-b border-arena-border pb-0.5 text-xs font-medium text-arena-fg hover:border-arena-fg"
+                          >
+                            <span>Open source</span>
+                            <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  ) : isVisualImage && lightboxImageUrl ? (
+                    <ProgressiveBlockImage
+                      key={activeBlock.id}
+                      src={lightboxImageUrl}
+                      blurSrc={
+                        hasDistinctPreview
+                          ? previewImageUrl
+                          : presentation?.lowResPreviewUrl
+                      }
+                      blurPreview={!hasDistinctPreview}
+                      alt={
+                        activeBlock.altText ||
+                        presentation?.displayTitle ||
+                        activeBlock.type
+                      }
+                      width={activeBlock.width ?? undefined}
+                      height={activeBlock.height ?? undefined}
+                      priority
+                      className="max-h-full max-w-full rounded-[2px] object-contain"
+                    />
+                  ) : effectiveType === "Text" ? (
+                    <article className="max-h-full w-full max-w-2xl overflow-y-auto rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-10">
+                      {activeBlock.title && (
+                        <h2 className="mb-4 text-xl font-medium tracking-tight text-arena-fg">
+                          {activeBlock.title}
+                        </h2>
+                      )}
+                      <div className="prose prose-sm max-w-none text-arena-fg">
+                        <Markdown>{activeBlock.contentMd || ""}</Markdown>
+                      </div>
+                    </article>
+                  ) : effectiveType === "Channel" && activeBlock.linkedChannel ? (
+                    <div className="w-full max-w-lg rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-10 text-center">
+                      <p className="text-xs uppercase tracking-wider text-arena-fg-muted">
+                        Linked Channel
+                      </p>
+                      <h2 className="mt-2 text-2xl font-medium text-arena-fg">
+                        {activeBlock.linkedChannel.title}
+                      </h2>
+                      <p className="arena-mono-axis mt-2 text-xs text-arena-fg-muted">
+                        {activeBlock.linkedChannel.blockCount} blocks ·{" "}
+                        {activeBlock.linkedChannel.visibility}
+                      </p>
+                      <Link
+                        href={`/${encodeURIComponent(activeBlock.linkedChannel.ownerUsername)}/${encodeURIComponent(activeBlock.linkedChannel.slug)}`}
+                        className="mt-6 inline-flex items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
                       >
-                        <span>Open source</span>
-                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                      </a>
-                    )}
-                  </div>
-                </div>
-              ) : isVisualImage && previewImageUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  key={activeBlock.id}
-                  src={previewImageUrl}
-                  alt={activeBlock.altText || presentation?.displayTitle || activeBlock.type}
-                  referrerPolicy="no-referrer"
-                  className="max-h-full max-w-full rounded-[2px] object-contain"
-                />
-              ) : effectiveType === "Text" ? (
-                <article className="max-h-full w-full max-w-2xl overflow-y-auto rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-10">
-                  {activeBlock.title && (
-                    <h2 className="mb-4 text-xl font-medium tracking-tight text-arena-fg">
-                      {activeBlock.title}
-                    </h2>
+                        <span>Open channel</span>
+                      </Link>
+                    </div>
+                  ) : (
+                    <div className="w-full max-w-xl rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-10 text-center">
+                      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg text-arena-fg-muted">
+                        {effectiveType === "Attachment" ? (
+                          <Paperclip className="h-5 w-5" aria-hidden="true" />
+                        ) : (
+                          <FileText className="h-5 w-5" aria-hidden="true" />
+                        )}
+                      </div>
+                      <p className="mt-4 text-xs text-arena-fg-muted">
+                        {effectiveType}
+                        {activeBlock.mimeType ? ` · ${activeBlock.mimeType}` : ""}
+                      </p>
+                      <h2 className="mt-2 text-xl font-medium text-arena-fg">
+                        {presentation?.displayTitle || `Untitled ${activeBlock.type}`}
+                      </h2>
+                      {presentation?.webSnippet && (
+                        <p className="mt-3 whitespace-pre-wrap text-sm leading-relaxed text-arena-fg-secondary">
+                          {presentation.webSnippet.slice(0, 600)}
+                        </p>
+                      )}
+                      <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                        {mediaUrl && (
+                          <a
+                            href={mediaUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3.5 py-1.5 text-xs font-medium text-arena-bg"
+                          >
+                            <span>Open local file</span>
+                            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                          </a>
+                        )}
+                        {safeSourceUrl && (
+                          <a
+                            href={safeSourceUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 py-1.5 text-xs font-medium text-arena-fg"
+                          >
+                            <span>Open source</span>
+                            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
                   )}
-                  <div className="prose prose-sm max-w-none text-arena-fg">
-                    <Markdown>{activeBlock.contentMd || ""}</Markdown>
-                  </div>
-                </article>
-              ) : effectiveType === "Channel" && activeBlock.linkedChannel ? (
-                <div className="w-full max-w-lg rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-10 text-center">
-                  <p className="text-xs uppercase tracking-wider text-arena-fg-muted">
-                    Linked Channel
-                  </p>
-                  <h2 className="mt-2 text-2xl font-medium text-arena-fg">
-                    {activeBlock.linkedChannel.title}
-                  </h2>
-                  <p className="arena-mono-axis mt-2 text-xs text-arena-fg-muted">
-                    {activeBlock.linkedChannel.blockCount} blocks ·{" "}
-                    {activeBlock.linkedChannel.visibility}
-                  </p>
-                  <Link
-                    href={`/${encodeURIComponent(activeBlock.linkedChannel.ownerUsername)}/${encodeURIComponent(activeBlock.linkedChannel.slug)}`}
-                    className="mt-6 inline-flex items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-4 py-2 text-xs font-medium text-arena-bg"
-                  >
-                    <span>Open channel</span>
-                  </Link>
                 </div>
-              ) : (
-                <div className="w-full max-w-xl rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-10 text-center">
-                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg text-arena-fg-muted">
-                    {effectiveType === "Attachment" ? (
-                      <Paperclip className="h-5 w-5" aria-hidden="true" />
-                    ) : (
-                      <FileText className="h-5 w-5" aria-hidden="true" />
-                    )}
-                  </div>
-                  <p className="mt-4 text-xs text-arena-fg-muted">
-                    {effectiveType}
-                    {activeBlock.mimeType ? ` · ${activeBlock.mimeType}` : ""}
-                  </p>
-                  <h2 className="mt-2 text-xl font-medium text-arena-fg">
-                    {presentation?.displayTitle || `Untitled ${activeBlock.type}`}
-                  </h2>
-                  {presentation?.webSnippet && (
-                    <p className="mt-3 whitespace-pre-wrap text-sm leading-relaxed text-arena-fg-secondary">
-                      {presentation.webSnippet.slice(0, 600)}
-                    </p>
-                  )}
-                  <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-                    {mediaUrl && (
-                      <a
-                        href={mediaUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3.5 py-1.5 text-xs font-medium text-arena-bg"
-                      >
-                        <span>Open local file</span>
-                        <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                      </a>
-                    )}
-                    {safeSourceUrl && (
-                      <a
-                        href={safeSourceUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 py-1.5 text-xs font-medium text-arena-fg"
-                      >
-                        <span>Open source</span>
-                        <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                      </a>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
+              </motion.div>
+            </AnimatePresence>
 
             {/* Right Step Hit Target */}
             {connections.length > 1 && (

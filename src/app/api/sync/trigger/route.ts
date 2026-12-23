@@ -4,6 +4,7 @@ import { z } from "zod";
 import { db } from "@/db";
 import { arenaCredentials, syncRuns } from "@/db/schema";
 import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
+import { invalidateArenaHttpCacheForScope } from "@/lib/arena-http-cache";
 import { getOptionalSession, isAllowedCookieOrigin } from "@/lib/auth";
 import { getDemoArenaConnectionSummary } from "@/lib/demo-arena-cred";
 import { runDemoArenaSync } from "@/lib/demo-arena-sync";
@@ -22,6 +23,7 @@ export const dynamic = "force-dynamic";
 const triggerSyncSchema = z.object({
   direction: z.enum(["pull", "push", "bidirectional"]).default("bidirectional"),
   forceFull: z.boolean().optional().default(false),
+  bypassCache: z.boolean().optional().default(true),
 });
 
 function serializeSyncRun(row: typeof syncRuns.$inferSelect): SyncRunSummary {
@@ -138,7 +140,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { direction, forceFull } = parsed.data;
+    const { direction, forceFull, bypassCache } = parsed.data;
     const scopeCheck = canRunPushSyncForScope(cred.scope);
 
     if (direction === "push" && !scopeCheck.allowed) {
@@ -154,6 +156,13 @@ export async function POST(request: NextRequest) {
       direction === "bidirectional" && !scopeCheck.allowed
         ? (scopeCheck.notice ?? READ_ONLY_PUSH_SKIP_NOTICE)
         : null;
+
+    if (bypassCache) {
+      await invalidateArenaHttpCacheForScope(session.user.id, [
+        "/v3/users/",
+        "/v3/channels/",
+      ]).catch(() => {});
+    }
 
     // Single-flight guard: reuse any active/queued sync run instead of double syncing
     const activeRun = await findActiveSyncRunForUser(session.user.id);
@@ -184,6 +193,7 @@ export async function POST(request: NextRequest) {
         userId: session.user.id,
         syncRunId: runRow.id,
         forceFull,
+        bypassCache,
       });
 
       if (job.coalesced) {

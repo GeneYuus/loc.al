@@ -442,6 +442,17 @@ const STARTUP_DDL_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS blocks_author_type_updated_idx ON blocks(author_id, type, updated_at DESC);`,
   `CREATE INDEX IF NOT EXISTS channels_owner_visibility_updated_idx ON channels(owner_id, visibility, updated_at DESC);`,
   `CREATE INDEX IF NOT EXISTS discovery_items_source_conn_pub_idx ON discovery_items(source, connections_count DESC, published_at DESC);`,
+  `ALTER TABLE channels ADD COLUMN IF NOT EXISTS position_order_version integer NOT NULL DEFAULT 1;`,
+  `UPDATE connections AS c
+   SET position = -c.position
+   FROM channels AS ch
+   WHERE c.channel_id = ch.id
+     AND ch.arena_channel_id IS NOT NULL
+     AND ch.position_order_version < 2
+     AND c.position > 0
+     AND (c.arena_connection_id IS NOT NULL OR c.sync_state IN ('synced', 'archived_local_only'));`,
+  `UPDATE channels SET position_order_version = 2 WHERE position_order_version < 2;`,
+  `ALTER TABLE channels ALTER COLUMN position_order_version SET DEFAULT 2;`,
 ];
 
 /**

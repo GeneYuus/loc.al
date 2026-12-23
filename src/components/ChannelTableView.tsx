@@ -19,6 +19,7 @@ import {
 import { ArenaIcon } from "@/components/ArenaIcon";
 import { ArenaOriginMark } from "@/components/ArenaOriginMark";
 import { ConnectPopover } from "@/components/ConnectPopover";
+import { ProgressiveBlockImage } from "@/components/ProgressiveBlockImage";
 import { resolveBlockPresentation } from "@/lib/block-media";
 import type {
   BlockSummary,
@@ -61,14 +62,12 @@ function ThumbnailCell({ block }: { block: BlockSummary }) {
   if (showThumb && thumbUrl) {
     return (
       <div className="h-10 w-10 shrink-0 overflow-hidden rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
+        <ProgressiveBlockImage
           src={thumbUrl}
+          blurSrc={presentation.lowResPreviewUrl}
           alt={block.altText || presentation.displayTitle}
-          referrerPolicy="no-referrer"
-          loading="lazy"
+          objectFit="cover"
           onError={() => setFailedUrl(thumbUrl)}
-          className="h-full w-full object-cover"
         />
       </div>
     );

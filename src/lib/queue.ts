@@ -33,6 +33,7 @@ export interface SyncChannelJobData {
   targetLocalChannelId?: string | null;
   syncMode: "pull_mirror" | "bidirectional";
   actorUserId?: string | null;
+  bypassCache?: boolean;
 }
 
 export interface PushToArenaJobData {
@@ -45,6 +46,7 @@ export interface SyncUserJobData {
   userId: string;
   syncRunId?: string | null;
   forceFull?: boolean;
+  bypassCache?: boolean;
 }
 
 export interface SyncPeriodicSweepJobData {

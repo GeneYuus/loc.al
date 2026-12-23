@@ -6,6 +6,39 @@
 
 export const ACTIVE_SYNC_STALE_TTL_MS = 15 * 60 * 1000;
 
+/**
+ * Schema watermark indicating a channel's Are.na-synced connection positions
+ * have been normalized to canonical ascending top-to-bottom visual order
+ * (`localPosition = -remoteArenaPosition`).
+ */
+export const CANONICAL_POSITION_ORDER_VERSION = 2;
+
+/**
+ * Maps an Are.na v3 `connection.position` (where higher positive integers sit
+ * visually at the TOP of a board and `1` sits at the bottom) into `loc.al`'s
+ * canonical ascending `connections.position` order (where smaller numbers sit
+ * visually at the TOP).
+ *
+ * - Positive Are.na positions `N` map to `-N` so `ORDER BY position ASC` renders
+ *   exact Are.na top-to-bottom order (`-50, -49, ..., -1`) and new Are.na blocks
+ *   (`51 -> -51`) prepend O(1) without shifting deeper pages.
+ * - Already-negative positions are preserved idempotently.
+ * - When `remotePosition` is missing/null, falls back to `fallbackVisualRank`
+ *   (1-based visual index from a `position_desc` sweep).
+ */
+export function mapArenaPositionToLocalPosition(
+  remotePosition: number | null | undefined,
+  fallbackVisualRank: number
+): number {
+  if (typeof remotePosition === "number" && Number.isFinite(remotePosition)) {
+    if (remotePosition > 0) {
+      return -remotePosition;
+    }
+    return remotePosition;
+  }
+  return Number.isFinite(fallbackVisualRank) ? fallbackVisualRank : 0;
+}
+
 export function parseIsoTimestampMs(
   value: string | Date | null | undefined
 ): number {
@@ -28,11 +61,24 @@ export function isChannelSyncUpToDate(params: {
   forceFull?: boolean;
   needsOwnerRepair?: boolean;
   needsTimestampRepair?: boolean;
+  needsPositionRepair?: boolean;
+  remoteBlockCount?: number | null;
+  localBlockCount?: number | null;
 }): boolean {
   if (
     params.forceFull ||
     params.needsOwnerRepair ||
-    params.needsTimestampRepair
+    params.needsTimestampRepair ||
+    params.needsPositionRepair
+  ) {
+    return false;
+  }
+  if (
+    typeof params.remoteBlockCount === "number" &&
+    Number.isFinite(params.remoteBlockCount) &&
+    typeof params.localBlockCount === "number" &&
+    Number.isFinite(params.localBlockCount) &&
+    params.remoteBlockCount !== params.localBlockCount
   ) {
     return false;
   }

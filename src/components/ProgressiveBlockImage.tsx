@@ -1,35 +1,23 @@
 "use client";
 
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  decodeImageElement,
+  hasDecodedImage,
+  markDecodedImage,
+} from "@/lib/image-decode-cache";
 import { cn } from "@/lib/utils";
-
-const MAX_DECODED_IMAGE_CACHE = 800;
-const decodedImageUrls = new Set<string>();
-
-function hasDecodedImage(url: string): boolean {
-  return decodedImageUrls.has(url);
-}
-
-function markDecodedImage(url: string): void {
-  if (!url) return;
-  if (decodedImageUrls.has(url)) {
-    decodedImageUrls.delete(url);
-  }
-  decodedImageUrls.add(url);
-  while (decodedImageUrls.size > MAX_DECODED_IMAGE_CACHE) {
-    const oldest = decodedImageUrls.keys().next().value;
-    if (oldest === undefined) break;
-    decodedImageUrls.delete(oldest);
-  }
-}
 
 export interface ProgressiveBlockImageProps {
   src: string;
   blurSrc?: string | null;
+  blurPreview?: boolean;
   alt: string;
   width?: number;
   height?: number;
   priority?: boolean;
+  objectFit?: "contain" | "cover";
+  containerClassName?: string;
   className?: string;
   onError?: () => void;
 }
@@ -39,20 +27,35 @@ type RevealStatus = "loading" | "instant" | "revealed";
 function ProgressiveBlockImageInner({
   src,
   blurSrc,
+  blurPreview = true,
   alt,
   width,
   height,
   priority = false,
+  objectFit = "contain",
+  containerClassName,
   className,
   onError,
 }: ProgressiveBlockImageProps) {
   const initiallyCached = hasDecodedImage(src);
+  const isInlineBlur = Boolean(blurSrc && blurSrc.startsWith("data:"));
   const [status, setStatus] = useState<RevealStatus>(
     initiallyCached ? "instant" : "loading"
   );
   const [backdropMounted, setBackdropMounted] = useState(!initiallyCached);
   const [blurFailed, setBlurFailed] = useState(false);
+  const [remoteBlurLoaded, setRemoteBlurLoaded] = useState(
+    () => isInlineBlur || hasDecodedImage(blurSrc)
+  );
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const activeRef = useRef(true);
+
+  useEffect(() => {
+    activeRef.current = true;
+    return () => {
+      activeRef.current = false;
+    };
+  }, []);
 
   // Skip fade-in completely if the browser already has this image decoded in HTTP/memory cache
   useLayoutEffect(() => {
@@ -69,20 +72,32 @@ function ProgressiveBlockImageInner({
     if (status !== "revealed" || !backdropMounted) return;
     const timer = window.setTimeout(() => {
       setBackdropMounted(false);
-    }, 260);
+    }, 300);
     return () => window.clearTimeout(timer);
   }, [status, backdropMounted]);
 
   const handleLoad = () => {
-    markDecodedImage(src);
-    setStatus((prev) => (prev === "instant" ? "instant" : "revealed"));
+    const img = imgRef.current;
+    void decodeImageElement(img, src).then(() => {
+      if (!activeRef.current) return;
+      setStatus((prev) => (prev === "instant" ? "instant" : "revealed"));
+    });
   };
 
   const showBlurImage = Boolean(blurSrc && !blurFailed);
   const isRevealed = status === "revealed" || status === "instant";
+  const fitClass =
+    objectFit === "cover"
+      ? "h-full w-full object-cover"
+      : "max-h-full max-w-full object-contain";
 
   return (
-    <div className="relative flex h-full w-full items-center justify-center overflow-hidden">
+    <div
+      className={cn(
+        "relative flex h-full w-full items-center justify-center overflow-hidden",
+        containerClassName
+      )}
+    >
       {backdropMounted && (
         <div
           aria-hidden="true"
@@ -92,8 +107,12 @@ function ProgressiveBlockImageInner({
             }
           }}
           className={cn(
-            "pointer-events-none absolute inset-0 flex items-center justify-center transition-opacity duration-[220ms] ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none",
-            showBlurImage ? "bg-arena-surface/40" : "bg-arena-surface/75",
+            "pointer-events-none absolute inset-0 flex items-center justify-center transition-opacity duration-[260ms] ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none",
+            showBlurImage
+              ? blurPreview
+                ? "bg-arena-surface/40"
+                : "bg-transparent"
+              : "bg-arena-surface/75",
             isRevealed ? "opacity-0" : "opacity-100"
           )}
         >
@@ -103,10 +122,32 @@ function ProgressiveBlockImageInner({
               src={blurSrc}
               alt=""
               aria-hidden="true"
-              decoding="sync"
+              decoding={isInlineBlur ? "sync" : "async"}
               referrerPolicy="no-referrer"
+              onLoad={() => {
+                if (!isInlineBlur) {
+                  markDecodedImage(blurSrc);
+                  setRemoteBlurLoaded(true);
+                }
+              }}
               onError={() => setBlurFailed(true)}
-              className="pointer-events-none h-full w-full object-contain blur-[14px] saturate-[1.05] opacity-95"
+              className={cn(
+                "pointer-events-none h-full w-full",
+                blurPreview ? "blur-[14px] saturate-[1.05]" : "",
+                objectFit === "cover" ? "object-cover" : "object-contain",
+                isInlineBlur
+                  ? blurPreview
+                    ? "opacity-95"
+                    : "opacity-100"
+                  : cn(
+                      "transition-opacity duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none",
+                      remoteBlurLoaded
+                        ? blurPreview
+                          ? "opacity-95"
+                          : "opacity-100"
+                        : "opacity-0"
+                    )
+              )}
             />
           ) : null}
         </div>
@@ -126,11 +167,12 @@ function ProgressiveBlockImageInner({
         onLoad={handleLoad}
         onError={onError}
         className={cn(
-          "relative z-[1] max-h-full max-w-full object-contain",
+          "relative z-[1]",
+          fitClass,
           status === "instant"
             ? "opacity-100 transition-none"
             : cn(
-                "transition-opacity duration-[180ms] ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none",
+                "transition-opacity duration-[240ms] ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none",
                 status === "revealed" ? "opacity-100" : "opacity-0"
               ),
           className

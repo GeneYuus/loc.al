@@ -1,12 +1,28 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Download, ExternalLink, RefreshCw } from "lucide-react";
 import { ArenaIcon } from "@/components/ArenaIcon";
+import {
+  decodeImageElement,
+  hasDecodedImage,
+  markDecodedImage,
+} from "@/lib/image-decode-cache";
 import { cn } from "@/lib/utils";
 
 export interface ZoomPanImageStageProps {
   src: string;
+  /** Already-cached grid preview URL shown instantly on Frame 0 while HD loads */
+  previewSrc?: string | null;
+  /** Tiny inline blurDataUrl or low-res fallback shown if previewSrc is absent */
+  blurSrc?: string | null;
   fallbackSrc?: string | null;
   fallbackSrcs?: string[];
   downloadUrl?: string | null;
@@ -68,6 +84,8 @@ function formatFileSize(bytes: number | null | undefined): string | null {
 
 export function ZoomPanImageStage({
   src,
+  previewSrc,
+  blurSrc,
   fallbackSrc,
   fallbackSrcs,
   downloadUrl,
@@ -105,12 +123,14 @@ export function ZoomPanImageStage({
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
   const [pinching, setPinching] = useState(false);
+  const [previewFailed, setPreviewFailed] = useState(false);
 
   if (prevSrc !== src) {
     setPrevSrc(src);
     setFailedSrcs([]);
     setHealedUrls([]);
     setHealing(false);
+    setPreviewFailed(false);
     setNaturalSize(
       knownWidth && knownHeight ? { w: knownWidth, h: knownHeight } : null
     );
@@ -197,6 +217,57 @@ export function ZoomPanImageStage({
 
   const activeSrc =
     candidates.find((candidate) => !failedSrcs.includes(candidate)) ?? null;
+
+  // Track decode-gated HD reveal per active candidate URL
+  const [revealState, setRevealState] = useState<{
+    url: string | null;
+    status: "instant" | "loading" | "revealed";
+    previewMounted: boolean;
+  }>(() => {
+    const cached = hasDecodedImage(activeSrc);
+    return {
+      url: activeSrc,
+      status: cached ? "instant" : "loading",
+      previewMounted: !cached,
+    };
+  });
+
+  if (revealState.url !== activeSrc) {
+    const cached = hasDecodedImage(activeSrc);
+    setRevealState({
+      url: activeSrc,
+      status: cached ? "instant" : "loading",
+      previewMounted: !cached,
+    });
+  }
+
+  const activeSrcRef = useRef<string | null>(activeSrc);
+  useEffect(() => {
+    activeSrcRef.current = activeSrc;
+  }, [activeSrc]);
+
+  useLayoutEffect(() => {
+    if (!activeSrc) return;
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      markDecodedImage(activeSrc);
+      setRevealState((prev) =>
+        prev.url === activeSrc && prev.status === "instant" && !prev.previewMounted
+          ? prev
+          : { url: activeSrc, status: "instant", previewMounted: false }
+      );
+    }
+  }, [activeSrc]);
+
+  useEffect(() => {
+    if (revealState.status !== "revealed" || !revealState.previewMounted) return;
+    const timer = window.setTimeout(() => {
+      setRevealState((prev) =>
+        prev.url === activeSrc ? { ...prev, previewMounted: false } : prev
+      );
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [activeSrc, revealState.previewMounted, revealState.status]);
 
   const triggerHeal = useCallback(async () => {
     if (!onRequestHeal || healAttemptedRef.current) return;
@@ -667,6 +738,27 @@ export function ZoomPanImageStage({
     formattedSize,
   ].filter((part): part is string => Boolean(part));
 
+  const hdStatus = revealState.status;
+  const isHdRevealed = hdStatus === "instant" || hdStatus === "revealed";
+  const hasKnownDimensions = Boolean(effectiveWidth && effectiveHeight);
+  const distinctPreviewSrc =
+    !previewFailed && previewSrc && previewSrc !== activeSrc ? previewSrc : null;
+  const fallbackBlurSrc =
+    !distinctPreviewSrc && !previewFailed && blurSrc && blurSrc !== activeSrc
+      ? blurSrc
+      : null;
+  const activePreviewLayerSrc = distinctPreviewSrc ?? fallbackBlurSrc;
+  const isBlurOnlyPreview = Boolean(fallbackBlurSrc && !distinctPreviewSrc);
+  const showPreviewLayer =
+    revealState.previewMounted &&
+    !isZoomed &&
+    (Boolean(activePreviewLayerSrc) || hasKnownDimensions);
+  const previewDrivesFlow =
+    !hasKnownDimensions &&
+    hdStatus === "loading" &&
+    Boolean(activePreviewLayerSrc) &&
+    !isZoomed;
+
   return (
     <div className="flex w-full min-w-0 flex-col items-center gap-2.5">
       {/* Borderless Gesture-Driven Image Stage (scroll to zoom on desktop, pinch to zoom on mobile) */}
@@ -692,42 +784,117 @@ export function ZoomPanImageStage({
             : "touch-pan-y max-[520px]:max-h-[calc(50dvh-4.5rem)] min-[521px]:max-h-[calc(100dvh-13rem)] cursor-zoom-in"
         )}
       >
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          ref={imgRef}
-          src={activeSrc}
-          alt={alt}
-          draggable={false}
-          decoding="async"
-          fetchPriority="high"
-          referrerPolicy="no-referrer"
-          onLoad={(e) => {
-            const img = e.currentTarget;
-            if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-              setNaturalSize({
-                w: img.naturalWidth,
-                h: img.naturalHeight,
-              });
-            }
-          }}
-          onError={() => {
-            setFailedSrcs((prev) =>
-              prev.includes(activeSrc) ? prev : [...prev, activeSrc]
-            );
-          }}
-          style={
-            isZoomed
-              ? {
-                  transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoomRatio})`,
-                  transformOrigin: "center center",
-                }
-              : undefined
-          }
+        <div
           className={cn(
-            "max-[520px]:max-h-[calc(50dvh-4.5rem)] w-auto max-w-full object-contain min-[521px]:max-h-[calc(100dvh-13rem)]",
-            isZoomed && "will-change-transform"
+            "relative flex items-center justify-center",
+            isZoomed
+              ? "h-full w-full"
+              : "max-w-full max-[520px]:max-h-[calc(50dvh-4.5rem)] min-[521px]:max-h-[calc(100dvh-13rem)]"
           )}
-        />
+        >
+          {/* Cached preview / frosted blur layer shown on Frame 0 while HD decodes */}
+          {showPreviewLayer && (
+            <div
+              aria-hidden="true"
+              onTransitionEnd={() => {
+                if (isHdRevealed) {
+                  setRevealState((prev) =>
+                    prev.url === activeSrc
+                      ? { ...prev, previewMounted: false }
+                      : prev
+                  );
+                }
+              }}
+              className={cn(
+                "pointer-events-none flex items-center justify-center overflow-hidden transition-opacity duration-[260ms] ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none",
+                previewDrivesFlow ? "relative" : "absolute inset-0",
+                !activePreviewLayerSrc && "bg-arena-surface/55",
+                isHdRevealed ? "opacity-0" : "opacity-100"
+              )}
+            >
+              {activePreviewLayerSrc ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={activePreviewLayerSrc}
+                  alt=""
+                  aria-hidden="true"
+                  draggable={false}
+                  decoding={
+                    activePreviewLayerSrc.startsWith("data:") ? "sync" : "async"
+                  }
+                  referrerPolicy="no-referrer"
+                  onError={() => setPreviewFailed(true)}
+                  className={cn(
+                    "pointer-events-none object-contain",
+                    previewDrivesFlow
+                      ? "max-[520px]:max-h-[calc(50dvh-4.5rem)] w-auto max-w-full min-[521px]:max-h-[calc(100dvh-13rem)]"
+                      : "h-full w-full",
+                    isBlurOnlyPreview && "blur-[14px] saturate-[1.05] opacity-95"
+                  )}
+                />
+              ) : null}
+            </div>
+          )}
+
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            ref={imgRef}
+            src={activeSrc}
+            alt={alt}
+            width={!isZoomed && effectiveWidth ? effectiveWidth : undefined}
+            height={!isZoomed && effectiveHeight ? effectiveHeight : undefined}
+            draggable={false}
+            decoding="async"
+            fetchPriority="high"
+            referrerPolicy="no-referrer"
+            onLoad={(e) => {
+              const img = e.currentTarget;
+              const loadedUrl = activeSrc;
+              if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                setNaturalSize({
+                  w: img.naturalWidth,
+                  h: img.naturalHeight,
+                });
+              }
+              void decodeImageElement(img, loadedUrl).then(() => {
+                if (activeSrcRef.current !== loadedUrl) return;
+                setRevealState((prev) =>
+                  prev.url === loadedUrl
+                    ? {
+                        ...prev,
+                        status:
+                          prev.status === "instant" ? "instant" : "revealed",
+                      }
+                    : prev
+                );
+              });
+            }}
+            onError={() => {
+              setFailedSrcs((prev) =>
+                prev.includes(activeSrc) ? prev : [...prev, activeSrc]
+              );
+            }}
+            style={
+              isZoomed
+                ? {
+                    transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoomRatio})`,
+                    transformOrigin: "center center",
+                  }
+                : undefined
+            }
+            className={cn(
+              "relative z-[1] max-[520px]:max-h-[calc(50dvh-4.5rem)] h-auto w-auto max-w-full object-contain min-[521px]:max-h-[calc(100dvh-13rem)]",
+              previewDrivesFlow && "absolute inset-0 h-full w-full",
+              hdStatus === "instant"
+                ? "opacity-100 transition-none"
+                : cn(
+                    "transition-opacity duration-[240ms] ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none",
+                    hdStatus === "revealed" ? "opacity-100" : "opacity-0"
+                  ),
+              isZoomed && "will-change-transform"
+            )}
+          />
+        </div>
       </div>
 
       {/* Quiet Editorial Matte Metadata & Zoom Readout (click zoom level to reset to Fit) */}

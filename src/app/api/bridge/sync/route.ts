@@ -132,6 +132,7 @@ export async function POST(request: NextRequest) {
       const inspected = await inspectArenaTarget(parsed.data.channelInput, {
         page: 1,
         per: 24,
+        refresh: true,
       });
       if (!inspected.channel) {
         return NextResponse.json(
@@ -247,6 +248,7 @@ export async function POST(request: NextRequest) {
       targetLocalChannelId: parsed.data.targetLocalChannelId ?? null,
       syncMode: parsed.data.syncMode,
       actorUserId: writeAuth.actor.id,
+      bypassCache: true,
     });
 
     return NextResponse.json({ job }, { status: 202 });

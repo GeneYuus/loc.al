@@ -513,6 +513,25 @@ export function getSharedArenaHttpCacheStore(): ArenaHttpCacheStore {
 }
 
 /**
+ * Invalidates scope-partitioned L1/L2/L3 Are.na HTTP cache entries for explicit
+ * user-triggered refreshes so fresh upstream payloads are fetched immediately.
+ */
+export async function invalidateArenaHttpCacheForScope(
+  scope: string,
+  pathPrefixes: readonly string[] = ["/v3/channels", "/v3/users", "/v3/me"],
+  store: ArenaHttpCacheStore = getSharedArenaHttpCacheStore()
+): Promise<void> {
+  const safeScope =
+    scope.replace(/[^a-zA-Z0-9:_-]/g, "_").slice(0, 64) || "guest";
+  await Promise.all(
+    pathPrefixes.map((rawPrefix) => {
+      const cleanPath = rawPrefix.startsWith("/") ? rawPrefix : `/${rawPrefix}`;
+      return store.deleteByPrefix(`${safeScope}:GET:${cleanPath}`);
+    })
+  );
+}
+
+/**
  * Builds a synthetic HTTP JSON `Response` from a cached `arena_http_cache` entry.
  */
 export function buildCachedJsonResponse(

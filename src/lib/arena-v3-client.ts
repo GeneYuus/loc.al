@@ -172,6 +172,8 @@ export interface ArenaV3FetchMiddlewareOptions {
   maxRetries?: number;
   mode?: ArenaClientMode;
   timeoutMs?: number;
+  /** Skip L1/L2/L3 cache reads (HIT & STALE) and fetch live from Are.na, then update cache. */
+  bypassCache?: boolean;
 }
 
 interface MaterializedHttpResponse {
@@ -243,6 +245,7 @@ export function createArenaV3Fetch(
   const maxRetries =
     options.maxRetries ?? (mode === "interactive" ? 0 : MAX_429_RETRIES);
   const timeoutMs = options.timeoutMs ?? DEFAULT_ARENA_FETCH_TIMEOUT_MS;
+  const bypassCache = Boolean(options.bypassCache);
   const inflightMap = getInflightMapForStore(cacheStore);
 
   return async function arenaV3Fetch(
@@ -375,6 +378,18 @@ export function createArenaV3Fetch(
     };
 
     if (cacheKey) {
+      if (bypassCache) {
+        // Explicit live refresh / manual sync: bypass L1/L2/L3 cache reads and
+        // any stale in-flight requests, fetch fresh upstream, and repopulate cache.
+        headers.delete("If-None-Match");
+        const materialized = await executeUpstreamGet(
+          null,
+          headers,
+          init?.signal
+        );
+        return buildResponseFromMaterialized(materialized);
+      }
+
       const cachedRecord = await cacheStore.get(cacheKey);
       const nowMs = nowFn();
 
@@ -544,6 +559,7 @@ export interface ArenaV3ClientOptions {
   maxRetries?: number;
   mode?: ArenaClientMode;
   timeoutMs?: number;
+  bypassCache?: boolean;
 }
 
 export interface ArenaV3Client {
@@ -748,6 +764,7 @@ export function createArenaV3Client(
     maxRetries: options.maxRetries,
     mode: options.mode,
     timeoutMs: options.timeoutMs,
+    bypassCache: options.bypassCache,
   });
 
   const sdk = createArena({
@@ -1143,6 +1160,7 @@ export async function createArenaV3ClientForUser(
     mode?: ArenaClientMode;
     maxRetries?: number;
     timeoutMs?: number;
+    bypassCache?: boolean;
   }
 ): Promise<ArenaV3Client> {
   const resolved = await resolveArenaTokenForUser(actorUserId ?? null);
@@ -1151,5 +1169,6 @@ export async function createArenaV3ClientForUser(
     mode: options?.mode,
     maxRetries: options?.maxRetries,
     timeoutMs: options?.timeoutMs,
+    bypassCache: options?.bypassCache,
   });
 }

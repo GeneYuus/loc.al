@@ -67,7 +67,8 @@ describe("Container RAM-Safety, ESLint Isolation & Verification Lock Hardening",
       path.join(REPO_ROOT, "scripts/run-next-dev.mjs"),
       "utf8"
     );
-    assert.match(devScript, /applyHeapCap\(process\.env, '768'\)/);
+    assert.match(devScript, /applyHeapCap\(process\.env, '1536'\)/);
+    assert.match(devScript, /SIGTERM/);
 
     const nextConfig = fs.readFileSync(
       path.join(REPO_ROOT, "next.config.ts"),

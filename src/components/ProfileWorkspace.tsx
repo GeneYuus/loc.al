@@ -14,6 +14,7 @@ import {
   useInfiniteScrollBatch,
 } from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
+import { ProgressiveBlockImage } from "@/components/ProgressiveBlockImage";
 import { formatRelativeTime } from "@/components/settings/settings-types";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import { subscribeBlockCreatedEvent } from "@/lib/create-flow";
@@ -1400,14 +1401,11 @@ export function ProfileWorkspace({ username }: ProfileWorkspaceProps) {
                                         key={preview.id}
                                         className="flex aspect-square items-center justify-center overflow-hidden bg-transparent"
                                       >
-                                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                                        <img
+                                        <ProgressiveBlockImage
                                           src={thumbUrl}
+                                          blurSrc={preview.blurDataUrl}
                                           alt={preview.title || preview.type}
-                                          loading={channelIdx < 3 ? "eager" : "lazy"}
-                                          decoding="async"
-                                          referrerPolicy="no-referrer"
-                                          className="max-h-full max-w-full object-contain"
+                                          priority={channelIdx < 3}
                                         />
                                       </div>
                                     );

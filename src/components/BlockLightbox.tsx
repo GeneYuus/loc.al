@@ -36,6 +36,7 @@ import {
   type EditToggleModalSection,
 } from "@/components/EditToggleModal";
 import { MarkdownProse } from "@/components/MarkdownProse";
+import { ProgressiveBlockImage } from "@/components/ProgressiveBlockImage";
 import { ArchiveTreeViewer } from "@/components/viewers/ArchiveTreeViewer";
 import { DataDocumentViewer } from "@/components/viewers/DataDocumentViewer";
 import { EnhancedMediaPlayer } from "@/components/viewers/EnhancedMediaPlayer";
@@ -1500,6 +1501,12 @@ export function BlockLightbox({
               (lightboxImageUrl || previewImageUrl ? (
                 <ZoomPanImageStage
                   src={lightboxImageUrl || previewImageUrl!}
+                  previewSrc={previewImageUrl}
+                  blurSrc={
+                    blockPresentation?.lowResPreviewUrl ??
+                    discoveryItem?.blurDataUrl ??
+                    null
+                  }
                   fallbackSrc={
                     previewImageUrl && previewImageUrl !== lightboxImageUrl
                       ? previewImageUrl
@@ -1580,20 +1587,25 @@ export function BlockLightbox({
               return (
                 <div className="flex w-full max-w-2xl flex-col items-center gap-4 px-4 min-[521px]:px-0">
                   {linkPreviewSrc && (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
+                    <ProgressiveBlockImage
                       src={linkPreviewSrc}
+                      blurSrc={
+                        blockPresentation?.lowResPreviewUrl ??
+                        discoveryItem?.blurDataUrl ??
+                        null
+                      }
                       alt={block?.altText || displayTitle || "Link preview"}
-                      decoding="async"
-                      fetchPriority="high"
-                      referrerPolicy="no-referrer"
+                      width={resolvedWidth ?? undefined}
+                      height={resolvedHeight ?? undefined}
+                      priority
+                      containerClassName="h-auto w-auto max-w-full"
+                      className="max-[520px]:max-h-[38dvh] h-auto w-auto max-w-full object-contain min-[521px]:max-h-[58dvh]"
                       onError={() =>
                         setLinkPreviewIdx({
                           key: currentItemKey,
                           index: linkIdx + 1,
                         })
                       }
-                      className="max-[520px]:max-h-[38dvh] w-auto max-w-full object-contain min-[521px]:max-h-[58dvh]"
                     />
                   )}
                   {displayWebSnippet && (
@@ -1655,6 +1667,12 @@ export function BlockLightbox({
                 ) : previewImageUrl ? (
                   <ZoomPanImageStage
                     src={lightboxImageUrl || previewImageUrl}
+                    previewSrc={previewImageUrl}
+                    blurSrc={
+                      blockPresentation?.lowResPreviewUrl ??
+                      discoveryItem?.blurDataUrl ??
+                      null
+                    }
                     fallbackSrc={
                       previewImageUrl !== lightboxImageUrl ? previewImageUrl : null
                     }
@@ -1761,6 +1779,12 @@ export function BlockLightbox({
                 ) : previewImageUrl ? (
                   <ZoomPanImageStage
                     src={lightboxImageUrl || previewImageUrl}
+                    previewSrc={previewImageUrl}
+                    blurSrc={
+                      blockPresentation?.lowResPreviewUrl ??
+                      discoveryItem?.blurDataUrl ??
+                      null
+                    }
                     fallbackSrc={
                       previewImageUrl !== lightboxImageUrl ? previewImageUrl : null
                     }

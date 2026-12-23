@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Maximize2,
   Pause,
@@ -9,6 +9,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { ProgressiveBlockImage } from "@/components/ProgressiveBlockImage";
 import { cn } from "@/lib/utils";
 
 export interface EnhancedMediaPlayerProps {
@@ -57,6 +58,7 @@ export function EnhancedMediaPlayer({
   const [volume, setVolume] = useState(1);
   const [waveform, setWaveform] = useState<number[] | null>(null);
   const [mediaError, setMediaError] = useState(false);
+  const [videoReady, setVideoReady] = useState(false);
 
   const getMediaEl = (): HTMLMediaElement | null =>
     kind === "video" ? videoRef.current : audioRef.current;
@@ -71,7 +73,16 @@ export function EnhancedMediaPlayer({
     setBufferedEnd(0);
     setWaveform(null);
     setMediaError(false);
+    setVideoReady(false);
   }
+
+  useLayoutEffect(() => {
+    if (kind !== "video") return;
+    const el = videoRef.current;
+    if (el && el.readyState >= 2) {
+      setVideoReady(true);
+    }
+  }, [kind, url]);
 
   // Decode lightweight static waveform peaks for audio tracks <= 30 MB
   useEffect(() => {
@@ -209,7 +220,28 @@ export function EnhancedMediaPlayer({
     >
       {/* Media Viewport */}
       {kind === "video" ? (
-        <div className="relative flex w-full items-center justify-center bg-black">
+        <div
+          className={cn(
+            "relative flex w-full items-center justify-center overflow-hidden bg-black",
+            !videoReady && !mediaError ? "min-h-[220px]" : ""
+          )}
+        >
+          {posterUrl && !mediaError && (
+            <div
+              aria-hidden="true"
+              className={cn(
+                "pointer-events-none absolute inset-0 flex items-center justify-center transition-opacity duration-[260ms] ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none",
+                videoReady ? "opacity-0" : "opacity-100"
+              )}
+            >
+              <ProgressiveBlockImage
+                src={posterUrl}
+                alt=""
+                priority
+                className="max-h-[64dvh] w-full object-contain"
+              />
+            </div>
+          )}
           <video
             ref={videoRef}
             src={url}
@@ -223,16 +255,24 @@ export function EnhancedMediaPlayer({
               setDuration(e.currentTarget.duration || 0);
               e.currentTarget.playbackRate = SPEED_OPTIONS[speedIdx];
             }}
+            onLoadedData={() => setVideoReady(true)}
+            onCanPlay={() => setVideoReady(true)}
             onTimeUpdate={(e) => {
               setCurrentTime(e.currentTarget.currentTime);
               updateBuffered(e.currentTarget);
             }}
             onProgress={(e) => updateBuffered(e.currentTarget)}
-            onError={() => setMediaError(true)}
-            className="max-h-[64dvh] w-full cursor-pointer object-contain"
+            onError={() => {
+              setMediaError(true);
+              setVideoReady(true);
+            }}
+            className={cn(
+              "relative z-[1] max-h-[64dvh] w-full cursor-pointer object-contain transition-opacity duration-[240ms] ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none",
+              videoReady || mediaError ? "opacity-100" : "opacity-0"
+            )}
           />
           {mediaError && (
-            <div className="absolute inset-0 flex items-center justify-center bg-arena-bg/95 p-6 text-center text-xs text-arena-fg-muted">
+            <div className="absolute inset-0 z-[2] flex items-center justify-center bg-arena-bg/95 p-6 text-center text-xs text-arena-fg-muted">
               Browser cannot decode this video codec inline. Download the original file below.
             </div>
           )}

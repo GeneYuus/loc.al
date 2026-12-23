@@ -68,9 +68,11 @@ import {
   verifyMediaFileSha256,
 } from "@/lib/storage";
 import {
+  CANONICAL_POSITION_ORDER_VERSION,
   isActiveSyncRunFresh,
   isBlockSyncUpToDate,
   isChannelSyncUpToDate,
+  mapArenaPositionToLocalPosition,
   parseIsoTimestampMs,
 } from "@/lib/sync-dedupe";
 import type { ChannelVisibility } from "@/lib/tokens";
@@ -1559,6 +1561,7 @@ export async function runUserPullSync(params: {
   userId: string;
   syncRunId?: string | null;
   forceFull?: boolean;
+  bypassCache?: boolean;
   skipLifecycleFinalize?: boolean;
   onProgress?: (progress: BridgeJobProgress) => Promise<void> | void;
   /** Optional dependency injection for tests */
@@ -1594,7 +1597,11 @@ export async function runUserPullSync(params: {
     const hasWriteScope = canRunPushSyncForScope(cred?.scope).allowed;
     const resolved = await resolveArenaTokenForUser(params.userId);
     const client =
-      params.clientOverride ?? createArenaV3Client({ resolved });
+      params.clientOverride ??
+      createArenaV3Client({
+        resolved,
+        bypassCache: params.bypassCache ?? true,
+      });
 
     let arenaUsername = cred?.arenaUsername?.trim() || resolved.arenaUsername;
     let arenaFullName: string | null = null;
@@ -1813,6 +1820,26 @@ export async function runUserPullSync(params: {
           existingChannel.id,
           existingChannel.lastSyncedAt
         ));
+      const needsPositionRepair =
+        Boolean(existingChannel) &&
+        (existingChannel.positionOrderVersion ?? 1) <
+          CANONICAL_POSITION_ORDER_VERSION;
+      const remoteBlockCount =
+        typeof remoteChannel.counts?.blocks === "number"
+          ? remoteChannel.counts.blocks
+          : typeof remoteChannel.counts?.contents === "number"
+            ? remoteChannel.counts.contents
+            : null;
+      let localActiveBlockCount: number | null = null;
+      if (existingChannel && remoteBlockCount !== null) {
+        const [countRow] = await db
+          .select({
+            count: sql<number>`count(*) filter (where ${connections.syncState} <> 'archived_local_only')::int`,
+          })
+          .from(connections)
+          .where(eq(connections.channelId, existingChannel.id));
+        localActiveBlockCount = Number(countRow?.count ?? 0);
+      }
 
       if (
         existingChannel &&
@@ -1822,6 +1849,9 @@ export async function runUserPullSync(params: {
           forceFull: params.forceFull,
           needsOwnerRepair,
           needsTimestampRepair,
+          needsPositionRepair,
+          remoteBlockCount,
+          localBlockCount: localActiveBlockCount,
         })
       ) {
         // Still upgrade owned pull_mirror Are.na channels to bidirectional when write scope is active
@@ -1870,6 +1900,7 @@ export async function runUserPullSync(params: {
               remoteChannel.description?.markdown ?? localChannel.descriptionMd,
             visibility: mapArenaVisibility(remoteChannel.visibility),
             arenaSlug: remoteChannel.slug,
+            positionOrderVersion: CANONICAL_POSITION_ORDER_VERSION,
             ...(shouldUpdateBridgeMode
               ? { bridgeSyncMode: resolvedBridgeSyncMode }
               : {}),
@@ -1892,6 +1923,7 @@ export async function runUserPullSync(params: {
             arenaChannelId: remoteChannel.id,
             arenaSlug: remoteChannel.slug,
             bridgeSyncMode: resolvedBridgeSyncMode,
+            positionOrderVersion: CANONICAL_POSITION_ORDER_VERSION,
             localAddedAt: now,
             createdAt: canonicalChannelTimes.createdAt,
             updatedAt: canonicalChannelTimes.updatedAt,
@@ -1997,7 +2029,10 @@ export async function runUserPullSync(params: {
             myArenaUserId,
             myArenaSlug: arenaUsername,
             fallbackExternalAuthorId: isExternalChannel ? channelOwnerId : null,
-            position: item.connection?.position ?? fallbackPosition,
+            position: mapArenaPositionToLocalPosition(
+              item.connection?.position,
+              fallbackPosition
+            ),
             isPinned: Boolean(item.connection?.pinned),
             arenaConnectionId: remoteConnId,
             connectedAt: item.connection?.connected_at ?? null,
@@ -2897,6 +2932,7 @@ export async function runUserBidirectionalSync(params: {
   userId: string;
   syncRunId?: string | null;
   forceFull?: boolean;
+  bypassCache?: boolean;
   onProgress?: (progress: BridgeJobProgress) => Promise<void> | void;
 }): Promise<BidirectionalSyncResult> {
   const syncRunId = await createOrMarkRunRunning(
@@ -2917,6 +2953,7 @@ export async function runUserBidirectionalSync(params: {
       userId: params.userId,
       syncRunId,
       forceFull: params.forceFull,
+      bypassCache: params.bypassCache ?? true,
       skipLifecycleFinalize: true,
       onProgress: params.onProgress,
     });

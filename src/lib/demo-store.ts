@@ -38,6 +38,10 @@ import {
   reclaimUnreferencedMediaFiles,
   storeMediaBuffer,
 } from "@/lib/storage";
+import {
+  CANONICAL_POSITION_ORDER_VERSION,
+  mapArenaPositionToLocalPosition,
+} from "@/lib/sync-dedupe";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
   ArenaGroupSummary,
@@ -107,6 +111,7 @@ interface DemoChannelRecord {
   arenaChannelId?: number | null;
   arenaSlug?: string | null;
   bridgeSyncMode?: BridgeSyncMode;
+  positionOrderVersion?: number;
   lastSyncedAt?: string | null;
   localAddedAt?: string;
   createdAt: string;
@@ -1516,11 +1521,27 @@ export async function ensureDemoStoreLoaded(): Promise<DemoStoreData> {
           ...(parsed.preferences ?? {}),
         };
         const repair = runDemoOwnershipRepairOnStore(parsed);
+        let positionChannelsRepaired = 0;
+        for (const ch of parsed.channels) {
+          if (
+            typeof ch.arenaChannelId === "number" &&
+            (ch.positionOrderVersion ?? 1) < CANONICAL_POSITION_ORDER_VERSION
+          ) {
+            for (const conn of parsed.connections) {
+              if (conn.channelId === ch.id && conn.position > 0) {
+                conn.position = -conn.position;
+              }
+            }
+            ch.positionOrderVersion = CANONICAL_POSITION_ORDER_VERSION;
+            positionChannelsRepaired += 1;
+          }
+        }
         globalForDemo.__localDemoStoreCache = { storePath, data: parsed };
         if (
           repair.channelsRepaired > 0 ||
           repair.blocksRepaired > 0 ||
-          repair.remoteUsersCreated > 0
+          repair.remoteUsersCreated > 0 ||
+          positionChannelsRepaired > 0
         ) {
           await persistDemoStore(parsed);
         }
@@ -2539,7 +2560,7 @@ export async function updateDemoConnection(input: {
       conn.isPinned = input.isPinned;
     }
     if (typeof input.position === "number" && Number.isFinite(input.position)) {
-      conn.position = Math.max(0, Math.floor(input.position));
+      conn.position = input.position;
     }
     await persistDemoStore(store);
     return { updated: true };
@@ -3292,6 +3313,8 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
   channel: ChannelSummary;
   blocksUpserted: number;
   connectionsUpserted: number;
+  newConnectionsCount: number;
+  updatedPositionsCount: number;
 }> {
   const store = await ensureDemoStoreLoaded();
   const now = new Date();
@@ -3361,6 +3384,7 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
     demoChannel.bridgeSyncMode = isExternalChannel
       ? "pull_mirror"
       : input.syncMode ?? demoChannel.bridgeSyncMode ?? "pull_mirror";
+    demoChannel.positionOrderVersion = CANONICAL_POSITION_ORDER_VERSION;
     demoChannel.lastSyncedAt = syncedAtIso;
     demoChannel.localAddedAt = demoChannel.localAddedAt ?? nowIso;
     demoChannel.createdAt = canonicalChannelTimes.createdAt.toISOString();
@@ -3392,6 +3416,7 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
       arenaChannelId: input.channel.arenaChannelId,
       arenaSlug: input.channel.slug,
       bridgeSyncMode: effectiveSyncMode,
+      positionOrderVersion: CANONICAL_POSITION_ORDER_VERSION,
       lastSyncedAt: syncedAtIso,
       localAddedAt: nowIso,
       createdAt: canonicalChannelTimes.createdAt.toISOString(),
@@ -3402,6 +3427,8 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
 
   let blocksUpserted = 0;
   let connectionsUpserted = 0;
+  let newConnectionsCount = 0;
+  let updatedPositionsCount = 0;
 
   for (let idx = 0; idx < input.blocks.length; idx += 1) {
     const remote = input.blocks[idx];
@@ -3535,19 +3562,34 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
       fallbackNow: now,
     });
 
+    const mappedPosition = mapArenaPositionToLocalPosition(
+      remote.position,
+      idx + 1
+    );
+    const mappedPinned = Boolean(remote.pinned);
+
     if (!existingConn) {
       store.connections.push({
         id: randomUUID(),
         channelId: demoChannel.id,
         blockId: demoBlock.id,
         connectedById: channelOwner.id,
-        position: remote.position ?? idx,
-        isPinned: Boolean(remote.pinned),
+        position: mappedPosition,
+        isPinned: mappedPinned,
         localAddedAt: nowIso,
         connectedAt: canonicalConnAt.toISOString(),
       });
       connectionsUpserted += 1;
+      newConnectionsCount += 1;
     } else {
+      if (
+        existingConn.position !== mappedPosition ||
+        existingConn.isPinned !== mappedPinned
+      ) {
+        existingConn.position = mappedPosition;
+        existingConn.isPinned = mappedPinned;
+        updatedPositionsCount += 1;
+      }
       existingConn.localAddedAt = existingConn.localAddedAt ?? existingConn.connectedAt;
       if (parsedRemoteConnectedAt) {
         existingConn.connectedAt = parsedRemoteConnectedAt.toISOString();
@@ -3561,6 +3603,8 @@ export async function upsertDemoArenaChannelAndBlocks(input: {
     channel: toChannelSummary(store, demoChannel, false),
     blocksUpserted,
     connectionsUpserted,
+    newConnectionsCount,
+    updatedPositionsCount,
   };
 }
 
@@ -3612,7 +3656,9 @@ export async function getDemoChannelSyncMap(): Promise<
       arenaSlug: string | null;
       bridgeSyncMode: BridgeSyncMode;
       lastSyncedAt: string | null;
+      blockCount: number;
       needsTimestampRepair: boolean;
+      needsPositionRepair: boolean;
     }
   >
 > {
@@ -3625,26 +3671,31 @@ export async function getDemoChannelSyncMap(): Promise<
       arenaSlug: string | null;
       bridgeSyncMode: BridgeSyncMode;
       lastSyncedAt: string | null;
+      blockCount: number;
       needsTimestampRepair: boolean;
+      needsPositionRepair: boolean;
     }
   >();
   for (const ch of store.channels) {
     if (typeof ch.arenaChannelId === "number") {
+      const channelConns = store.connections.filter((c) => c.channelId === ch.id);
       const needsTimestampRepair = Boolean(
         ch.lastSyncedAt &&
-          store.connections.some(
-            (c) =>
-              c.channelId === ch.id &&
-              isLikelySyncStampedTimestamp(c.connectedAt, ch.lastSyncedAt)
+          channelConns.some((c) =>
+            isLikelySyncStampedTimestamp(c.connectedAt, ch.lastSyncedAt)
           )
       );
+      const needsPositionRepair =
+        (ch.positionOrderVersion ?? 1) < CANONICAL_POSITION_ORDER_VERSION;
       map.set(ch.arenaChannelId, {
         id: ch.id,
         ownerId: ch.ownerId,
         arenaSlug: ch.arenaSlug ?? null,
         bridgeSyncMode: ch.bridgeSyncMode ?? "none",
         lastSyncedAt: ch.lastSyncedAt ?? null,
+        blockCount: channelConns.length,
         needsTimestampRepair,
+        needsPositionRepair,
       });
     }
   }

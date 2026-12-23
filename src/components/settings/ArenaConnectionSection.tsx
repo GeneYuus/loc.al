@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ChevronDown,
@@ -13,9 +13,14 @@ import {
 import { ArenaIcon } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import { formatRelativeTime } from "@/components/settings/settings-types";
-import { safeReadJson } from "@/lib/route-cache";
-import type { SyncRunDirection, SyncStatusResponse } from "@/lib/types";
+import { invalidateRouteCache, safeReadJson } from "@/lib/route-cache";
+import type {
+  SyncRunDirection,
+  SyncRunSummary,
+  SyncStatusResponse,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { emitVaultMutation } from "@/lib/vault-events";
 
 export interface ArenaConnectionSectionProps {
   status: SyncStatusResponse | null;
@@ -62,36 +67,139 @@ export function ArenaConnectionSection({
     status?.autopilot?.lastAutoSyncAt ??
     null;
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const waitForSyncRunCompletion = async (
+    runId: string,
+    initialRun: SyncRunSummary
+  ): Promise<{ run: SyncRunSummary | null; timedOut: boolean }> => {
+    const deadline = Date.now() + 60_000;
+    let latestRun: SyncRunSummary = initialRun;
+
+    while (mountedRef.current && Date.now() < deadline) {
+      await new Promise((resolve) => window.setTimeout(resolve, 1_200));
+      if (!mountedRef.current) return { run: latestRun, timedOut: false };
+
+      try {
+        const statusRes = await fetch("/api/sync/status", { cache: "no-store" });
+        if (!statusRes.ok) continue;
+        const statusData = await safeReadJson<SyncStatusResponse>(statusRes);
+        const matched = statusData.runs?.find((r) => r.id === runId);
+        if (!matched) continue;
+        latestRun = matched;
+        if (matched.status === "running") {
+          setNotice("Syncing live from Are.na…");
+        }
+        if (matched.status === "completed" || matched.status === "failed") {
+          return { run: matched, timedOut: false };
+        }
+      } catch {
+        // Continue polling until deadline on transient network errors
+      }
+    }
+
+    return { run: latestRun, timedOut: true };
+  };
+
   const handleTriggerSync = async (direction: SyncRunDirection) => {
     setTriggerBusy(direction);
     setError(null);
-    setNotice(null);
+    setNotice("Syncing from Are.na…");
     try {
       const res = await fetch("/api/sync/trigger", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ direction, forceFull }),
+        body: JSON.stringify({ direction, forceFull, bypassCache: true }),
       });
       const data = await safeReadJson<{
-        run?: { id: string };
+        run?: SyncRunSummary | null;
+        notice?: string | null;
         error?: string;
       }>(res);
       if (!res.ok) {
+        setNotice(null);
         setError(data?.error ?? "Unable to trigger sync.");
         return;
       }
-      setNotice(
-        direction === "bidirectional"
-          ? "Full sync queued."
-          : direction === "pull"
-            ? "Pull sync queued."
-            : "Push sync queued."
-      );
+
+      let finalRun: SyncRunSummary | null = data.run ?? null;
+      let timedOut = false;
+
+      if (
+        finalRun &&
+        (res.status === 202 ||
+          finalRun.status === "queued" ||
+          finalRun.status === "running")
+      ) {
+        setNotice(
+          direction === "bidirectional"
+            ? "Syncing channels and blocks from Are.na…"
+            : direction === "pull"
+              ? "Pulling fresh changes from Are.na…"
+              : "Pushing local changes to Are.na…"
+        );
+        const waited = await waitForSyncRunCompletion(finalRun.id, finalRun);
+        if (!mountedRef.current) return;
+        finalRun = waited.run;
+        timedOut = waited.timedOut;
+      }
+
+      if (finalRun?.status === "failed") {
+        setNotice(null);
+        setError(
+          finalRun.errorSummary ?? "Sync failed while talking to Are.na."
+        );
+        await onRefreshStatus(true);
+        return;
+      }
+
+      if (timedOut) {
+        setNotice(
+          "Sync is still running in the background. New blocks will appear once it finishes."
+        );
+      } else if (finalRun && finalRun.status === "completed") {
+        const parts = [`${finalRun.channelsSynced} channels`];
+        if (finalRun.blocksPulled > 0 || direction !== "push") {
+          parts.push(`${finalRun.blocksPulled} pulled`);
+        }
+        if (finalRun.blocksPushed > 0 || direction === "push") {
+          parts.push(`${finalRun.blocksPushed} pushed`);
+        }
+        setNotice(`Synced ${parts.join(" · ")}.`);
+      } else {
+        setNotice(
+          data.notice ??
+            (direction === "bidirectional"
+              ? "Full sync completed."
+              : direction === "pull"
+                ? "Pull sync completed."
+                : "Push sync completed.")
+        );
+      }
+
+      invalidateRouteCache("/api/channels");
+      invalidateRouteCache("/api/feed");
+      invalidateRouteCache("/api/users");
+      invalidateRouteCache("/api/blocks");
+      invalidateRouteCache("/api/sync");
+      emitVaultMutation({ kind: "sync-completed" });
+
       await onRefreshStatus(true);
     } catch {
-      setError("Network error while triggering sync.");
+      if (mountedRef.current) {
+        setNotice(null);
+        setError("Network error while triggering sync.");
+      }
     } finally {
-      setTriggerBusy(null);
+      if (mountedRef.current) {
+        setTriggerBusy(null);
+      }
     }
   };
 

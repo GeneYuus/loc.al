@@ -59,8 +59,8 @@ export const glassToastVariants: Variants = {
 
 export const lightboxCrossfadeVariants: Variants = {
   enter: { opacity: 0 },
-  center: { opacity: 1, transition: FADE_INSTANT },
-  exit: { opacity: 0, transition: FADE_INSTANT },
+  center: { opacity: 1, transition: FADE_SURFACE },
+  exit: { opacity: 0, transition: FADE_SURFACE },
 };
 
 export const settingsPanelVariants: Variants = {

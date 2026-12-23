@@ -199,7 +199,7 @@ describe("Pass 48: 60/120fps render isolation, streaming sync I/O & split worker
     const lightbox = readRepoFile("src/components/BlockLightbox.tsx");
     assert.match(lightbox, /BlockLightboxEditModal/);
     assert.match(lightbox, /BlockLightboxCommentComposer/);
-    assert.match(lightbox, /fetchPriority="high"/);
+    assert.match(lightbox, /fetchPriority="high"|<ProgressiveBlockImage[\s\S]*?\bpriority\b/);
 
     const profileWs = readRepoFile("src/components/ProfileWorkspace.tsx");
     assert.match(profileWs, /ProfileEditModal/);

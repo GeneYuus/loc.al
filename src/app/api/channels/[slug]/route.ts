@@ -42,6 +42,7 @@ import {
   scheduleDebouncedUserPush,
 } from "@/lib/queue";
 import { BLOCK_SUMMARY_COLUMNS } from "@/lib/serializers";
+import { mapArenaPositionToLocalPosition } from "@/lib/sync-dedupe";
 import { writeThroughUpdateChannelToArena } from "@/lib/sync-engine";
 import type {
   ChannelApiSortField,
@@ -119,6 +120,7 @@ async function resolveRemoteArenaChannelFallback(params: {
   page: number;
   per: number | null;
   actorUserId: string | null;
+  refresh?: boolean;
 }): Promise<NextResponse | null> {
   const cleanedSlug = params.slug.trim();
   if (!cleanedSlug || isValidUuid(cleanedSlug)) {
@@ -136,6 +138,7 @@ async function resolveRemoteArenaChannelFallback(params: {
         page: params.page,
         per: effectivePer,
         actorUserId: params.actorUserId,
+        refresh: Boolean(params.refresh),
       }),
       new Promise<null>((resolve) => {
         timer = setTimeout(() => resolve(null), REMOTE_CHANNEL_TIMEOUT_MS);
@@ -158,7 +161,10 @@ async function resolveRemoteArenaChannelFallback(params: {
           connectionId: `arena-conn-${remoteCh.arenaChannelId}-${preview.arenaBlockId}`,
           channelId,
           blockId: block.id,
-          position: preview.position ?? (params.page - 1) * effectivePer + idx + 1,
+          position: mapArenaPositionToLocalPosition(
+            preview.position,
+            (params.page - 1) * effectivePer + idx + 1
+          ),
           isPinned: preview.pinned,
           syncState: "synced",
           localVerifiedSha256: null,
@@ -234,6 +240,8 @@ export async function GET(
       : null;
 
     const ownerHint = searchParams.get("owner");
+    const refreshParam = searchParams.get("refresh");
+    const refresh = refreshParam === "1" || refreshParam === "true";
 
     if (isDemoModeEnabled()) {
       await repairDemoBlocks().catch(() => undefined);
@@ -245,6 +253,7 @@ export async function GET(
           page,
           per,
           actorUserId: null,
+          refresh,
         });
         if (remoteFallback) {
           return remoteFallback;
@@ -285,6 +294,7 @@ export async function GET(
         page,
         per,
         actorUserId: viewerId,
+        refresh,
       });
       if (remoteFallback) {
         return remoteFallback;

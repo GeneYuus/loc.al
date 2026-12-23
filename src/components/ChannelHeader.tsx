@@ -8,6 +8,7 @@ import {
   Download,
   ExternalLink,
   Pencil,
+  RefreshCw,
   SlidersHorizontal,
 } from "lucide-react";
 import { ArenaFilterRail } from "@/components/ArenaFilterRail";
@@ -61,6 +62,9 @@ export interface ChannelHeaderProps {
   onChannelUpdated: (updated: ChannelSummary) => void;
   onChannelDeleted: () => void;
   onChannelMirrored?: () => void;
+  onRefreshFromArena?: () => Promise<void> | void;
+  refreshingFromArena?: boolean;
+  refreshError?: string | null;
 }
 
 export function ChannelHeader({
@@ -72,6 +76,9 @@ export function ChannelHeader({
   onChannelUpdated,
   onChannelDeleted,
   onChannelMirrored,
+  onRefreshFromArena,
+  refreshingFromArena = false,
+  refreshError = null,
 }: ChannelHeaderProps) {
   const [modalOpen, setModalOpen] = useState(false);
   const [title, setTitle] = useState(channel.title);
@@ -102,6 +109,10 @@ export function ChannelHeader({
 
   const isRemoteArenaChannel = channel.source === "arena_remote";
   const isOwnChannel = !isRemoteArenaChannel && channel.isOwnChannel !== false;
+  const canRefreshFromArena =
+    Boolean(onRefreshFromArena) &&
+    (isRemoteArenaChannel ||
+      Boolean(channel.arenaChannelId || channel.arenaSlug));
   const canRemoveLocalMirror =
     !isRemoteArenaChannel &&
     !isOwnChannel &&
@@ -584,10 +595,43 @@ export function ChannelHeader({
               {mirrorError}
             </p>
           )}
+          {refreshError && (
+            <p
+              role="alert"
+              className="mt-2 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-3 py-2 text-xs text-arena-private-fg"
+            >
+              {refreshError}
+            </p>
+          )}
         </div>
 
-        {/* Quiet Flat Resting Triggers: Mirror (remote) OR Connect Channel & Edit / Manage (local) */}
+        {/* Quiet Flat Resting Triggers: Refresh + Mirror (remote) OR Refresh + Connect Channel & Edit / Manage (local) */}
         <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {canRefreshFromArena && (
+            <button
+              type="button"
+              disabled={refreshingFromArena}
+              onClick={() => void onRefreshFromArena?.()}
+              title="Pull fresh changes directly from Are.na"
+              aria-label={
+                refreshingFromArena
+                  ? "Refreshing from Are.na"
+                  : "Refresh from Are.na"
+              }
+              className="inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] bg-arena-surface px-3.5 text-[13px] font-medium text-arena-fg-secondary transition-colors hover:bg-arena-surface-hover hover:text-arena-fg disabled:cursor-default disabled:opacity-65"
+            >
+              <RefreshCw
+                className={cn(
+                  "h-3.5 w-3.5",
+                  refreshingFromArena &&
+                    "animate-spin motion-reduce:animate-none"
+                )}
+                aria-hidden="true"
+              />
+              <span>{refreshingFromArena ? "Refreshing…" : "Refresh"}</span>
+            </button>
+          )}
+
           {isRemoteArenaChannel ? (
             <>
               <button

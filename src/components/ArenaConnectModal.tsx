@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { AnimatePresence, motion } from "motion/react";
@@ -13,7 +13,13 @@ import {
 } from "@/hooks/use-floating-layer";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import { backdropVariants, glassModalVariants } from "@/lib/motion";
-import type { ArenaConnectionSummary, SyncRunSummary } from "@/lib/types";
+import { invalidateRouteCache } from "@/lib/route-cache";
+import type {
+  ArenaConnectionSummary,
+  SyncRunSummary,
+  SyncStatusResponse,
+} from "@/lib/types";
+import { emitVaultMutation } from "@/lib/vault-events";
 
 export interface ArenaConnectModalProps {
   open: boolean;
@@ -34,7 +40,15 @@ export function ArenaConnectModal({
   const [warning, setWarning] = useState<string | null>(null);
   const [syncSocialGraph, setSyncSocialGraph] = useState(true);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
   const isClient = useIsClient();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const isBusy = phase !== "idle";
   const handleClose = useCallback(() => {
@@ -49,6 +63,40 @@ export function ArenaConnectModal({
     onClose: handleClose,
   });
 
+  const waitForSyncRunCompletion = async (
+    runId: string,
+    initialRun: SyncRunSummary
+  ): Promise<{ run: SyncRunSummary | null; timedOut: boolean }> => {
+    const deadline = Date.now() + 60_000;
+    let latestRun: SyncRunSummary = initialRun;
+
+    while (mountedRef.current && Date.now() < deadline) {
+      await new Promise((resolve) => window.setTimeout(resolve, 1_200));
+      if (!mountedRef.current) return { run: latestRun, timedOut: false };
+
+      try {
+        const statusRes = await fetch("/api/sync/status", { cache: "no-store" });
+        if (!statusRes.ok) continue;
+        const statusData = (await statusRes.json().catch(() => null)) as
+          | SyncStatusResponse
+          | null;
+        const matched = statusData?.runs?.find((r) => r.id === runId);
+        if (!matched) continue;
+        latestRun = matched;
+        if (matched.status === "running") {
+          setStatusMessage("Syncing channels from Are.na…");
+        }
+        if (matched.status === "completed" || matched.status === "failed") {
+          return { run: matched, timedOut: false };
+        }
+      } catch {
+        // Keep polling on transient network hiccups until deadline
+      }
+    }
+
+    return { run: latestRun, timedOut: true };
+  };
+
   const runLivePullSync = async (): Promise<boolean> => {
     setPhase("syncing");
     setError(null);
@@ -57,7 +105,7 @@ export function ArenaConnectModal({
       const syncRes = await fetch("/api/sync/trigger", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ direction: "pull" }),
+        body: JSON.stringify({ direction: "pull", bypassCache: true }),
       });
       const syncData = (await syncRes.json().catch(() => null)) as {
         notice?: string;
@@ -71,13 +119,37 @@ export function ArenaConnectModal({
         return false;
       }
 
-      let summaryText =
-        syncData?.notice ??
-        (syncData?.run
-          ? `Synced ${syncData.run.channelsSynced} channels · ${syncData.run.blocksPulled} blocks.`
-          : "Sync started.");
+      let finalRun: SyncRunSummary | null = syncData?.run ?? null;
+      let timedOut = false;
 
-      if (syncSocialGraph) {
+      if (
+        finalRun &&
+        (syncRes.status === 202 ||
+          finalRun.status === "queued" ||
+          finalRun.status === "running")
+      ) {
+        setStatusMessage("Syncing channels from Are.na…");
+        const waited = await waitForSyncRunCompletion(finalRun.id, finalRun);
+        if (!mountedRef.current) return false;
+        finalRun = waited.run;
+        timedOut = waited.timedOut;
+      }
+
+      if (finalRun?.status === "failed") {
+        setError(
+          finalRun.errorSummary ?? "Sync failed while fetching from Are.na."
+        );
+        setStatusMessage(null);
+        return false;
+      }
+
+      let summaryText = timedOut
+        ? "Sync is still running in the background. New blocks will appear shortly."
+        : finalRun && finalRun.status === "completed"
+          ? `Synced ${finalRun.channelsSynced} channels · ${finalRun.blocksPulled} blocks.`
+          : (syncData?.notice ?? "Sync completed.");
+
+      if (syncSocialGraph && !timedOut) {
         setStatusMessage("Syncing Following & Followers...");
         try {
           const socialRes = await fetch("/api/arena/following", {
@@ -95,16 +167,29 @@ export function ArenaConnectModal({
         }
       }
 
+      if (!mountedRef.current) return false;
+
+      invalidateRouteCache("/api/channels");
+      invalidateRouteCache("/api/feed");
+      invalidateRouteCache("/api/users");
+      invalidateRouteCache("/api/blocks");
+      invalidateRouteCache("/api/sync");
+      emitVaultMutation({ kind: "sync-completed" });
+
       setStatusMessage(summaryText);
       await refreshAuth();
       onSynced?.();
       return true;
     } catch {
-      setError("Network error while syncing from Are.na.");
-      setStatusMessage(null);
+      if (mountedRef.current) {
+        setError("Network error while syncing from Are.na.");
+        setStatusMessage(null);
+      }
       return false;
     } finally {
-      setPhase("idle");
+      if (mountedRef.current) {
+        setPhase("idle");
+      }
     }
   };
 

@@ -145,7 +145,9 @@ export async function runDemoArenaSync(
     );
   }
 
-  const client = options?.client ?? createArenaV3Client({ resolved });
+  const client =
+    options?.client ??
+    createArenaV3Client({ resolved, bypassCache: true });
   const maxChannels = Math.min(
     DEMO_SYNC_MAX_CHANNELS,
     Math.max(1, options?.maxChannels ?? DEMO_SYNC_MAX_CHANNELS)
@@ -204,6 +206,12 @@ export async function runDemoArenaSync(
           channelsSkippedUnchanged += 1;
           continue;
         }
+        const remoteBlockCount =
+          typeof remoteChannel.counts?.blocks === "number"
+            ? remoteChannel.counts.blocks
+            : typeof remoteChannel.counts?.contents === "number"
+              ? remoteChannel.counts.contents
+              : null;
         if (
           existing &&
           isChannelSyncUpToDate({
@@ -211,6 +219,12 @@ export async function runDemoArenaSync(
             localLastSyncedAt: existing.lastSyncedAt,
             forceFull,
             needsTimestampRepair: existing.needsTimestampRepair,
+            needsPositionRepair: existing.needsPositionRepair,
+            remoteBlockCount:
+              remoteBlockCount !== null
+                ? Math.min(remoteBlockCount, perChannel)
+                : null,
+            localBlockCount: existing.blockCount,
           })
         ) {
           channelsSkippedUnchanged += 1;
@@ -220,7 +234,7 @@ export async function runDemoArenaSync(
         const normalizedChannel = normalizeRemoteChannel(remoteChannel);
         const contentsRes = await client.channels.contents(remoteChannel.id, {
           per: perChannel,
-          sort: "position_asc",
+          sort: "position_desc",
         });
 
         const remoteBlocks: BridgeRemoteBlockPreview[] = [];
@@ -279,6 +293,13 @@ export async function runDemoArenaSync(
             channelsSkippedUnchanged += 1;
             continue;
           }
+          const remoteFollowedCount =
+            typeof remoteChannel.counts?.blocks === "number"
+              ? remoteChannel.counts.blocks
+              : typeof remoteChannel.counts?.contents === "number"
+                ? remoteChannel.counts.contents
+                : null;
+          const followedPer = Math.min(perChannel, 16);
           if (
             existing &&
             isChannelSyncUpToDate({
@@ -286,6 +307,12 @@ export async function runDemoArenaSync(
               localLastSyncedAt: existing.lastSyncedAt,
               forceFull,
               needsTimestampRepair: existing.needsTimestampRepair,
+              needsPositionRepair: existing.needsPositionRepair,
+              remoteBlockCount:
+                remoteFollowedCount !== null
+                  ? Math.min(remoteFollowedCount, followedPer)
+                  : null,
+              localBlockCount: existing.blockCount,
             })
           ) {
             channelsSkippedUnchanged += 1;
@@ -294,8 +321,8 @@ export async function runDemoArenaSync(
 
           const normalizedChannel = normalizeRemoteChannel(remoteChannel);
           const contentsRes = await client.channels.contents(remoteChannel.id, {
-            per: Math.min(perChannel, 16),
-            sort: "position_asc",
+            per: followedPer,
+            sort: "position_desc",
           });
 
           const remoteBlocks: BridgeRemoteBlockPreview[] = [];
@@ -398,3 +425,70 @@ export async function runDemoArenaSync(
   globalThis.__localDemoActiveSync = { run, promise };
   return promise;
 }
+
+/**
+ * Performs an immediate, cache-bypassing live refresh of a single Are.na channel
+ * in Demo Mode, pulling top-of-board `position_desc` blocks directly from Are.na
+ * and updating both blocks and canonical positions in `.loc-al-demo/store.json`.
+ */
+export async function refreshDemoArenaChannel(params: {
+  channelIdentifier: string | number;
+  syncMode?: "pull_mirror" | "bidirectional";
+  per?: number;
+  client?: ArenaV3Client;
+}): Promise<{
+  blocksPulled: number;
+  newBlocksCount: number;
+  updatedPositionsCount: number;
+  channelTitle: string;
+  channelSlug: string;
+  lastSyncedAt: string;
+}> {
+  const resolved = getDemoArenaResolvedToken();
+  const connSummary = getDemoArenaConnectionSummary();
+  const client =
+    params.client ??
+    createArenaV3Client({
+      resolved,
+      mode: "interactive",
+      bypassCache: true,
+    });
+  const per = Math.min(50, Math.max(1, params.per ?? 48));
+
+  const [remoteChannel, contentsRes] = await Promise.all([
+    client.channels.get(params.channelIdentifier),
+    client.channels.contents(params.channelIdentifier, {
+      page: 1,
+      per,
+      sort: "position_desc",
+    }),
+  ]);
+
+  const normalizedChannel = normalizeRemoteChannel(remoteChannel);
+  const remoteBlocks: BridgeRemoteBlockPreview[] = [];
+  for (const entry of contentsRes.data ?? []) {
+    if (isArenaBlockObject(entry)) {
+      remoteBlocks.push(normalizeRemoteBlock(entry));
+    }
+  }
+
+  const upserted = await upsertDemoArenaChannelAndBlocks({
+    channel: normalizedChannel,
+    blocks: remoteBlocks,
+    syncMode: params.syncMode ?? "pull_mirror",
+    myArenaUserId: connSummary?.arenaUserId ?? null,
+    myArenaSlug: connSummary?.arenaUsername ?? null,
+  });
+
+  await repairDemoBlocks().catch(() => undefined);
+
+  return {
+    blocksPulled: upserted.blocksUpserted,
+    newBlocksCount: upserted.newConnectionsCount,
+    updatedPositionsCount: upserted.updatedPositionsCount,
+    channelTitle: upserted.channel.title,
+    channelSlug: upserted.channel.slug,
+    lastSyncedAt: upserted.channel.lastSyncedAt ?? new Date().toISOString(),
+  };
+}
+

@@ -183,8 +183,8 @@ test("Pass 65: ProgressiveBlockImage enforces cached instant reveal, frosted blu
   assert.match(src, /img\.complete\s*&&\s*img\.naturalWidth\s*>\s*0/);
   assert.match(src, /useLayoutEffect/);
   assert.match(src, /blur-\[14px\]/);
-  assert.match(src, /duration-\[180ms\]/);
-  assert.match(src, /duration-\[220ms\]/);
+  assert.match(src, /duration-\[240ms\]/);
+  assert.match(src, /duration-\[260ms\]/);
   assert.match(src, /cubic-bezier\(0\.2,0,0,1\)/);
   assert.match(src, /motion-reduce:transition-none/);
 

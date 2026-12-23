@@ -17,6 +17,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { ProgressiveBlockImage } from "@/components/ProgressiveBlockImage";
 import { cn } from "@/lib/utils";
 
 export interface InlinePdfViewerProps {
@@ -92,6 +93,7 @@ export function InlinePdfViewer({
     "canvas" | "iframe" | "failed"
   >("canvas");
   const [canvasLoading, setCanvasLoading] = useState(true);
+  const [hasRenderedPage, setHasRenderedPage] = useState(false);
   const [failedCovers, setFailedCovers] = useState<string[]>([]);
   const [prevUrl, setPrevUrl] = useState(url);
   const [stageWidth, setStageWidth] = useState(720);
@@ -114,6 +116,7 @@ export function InlinePdfViewer({
     setZoom(1);
     setRenderEngine("canvas");
     setCanvasLoading(true);
+    setHasRenderedPage(false);
     setUserViewMode(null);
   }
 
@@ -290,6 +293,7 @@ export function InlinePdfViewer({
         activeRenderTask = renderTask;
         await renderTask.promise;
         if (!cancelled) {
+          setHasRenderedPage(true);
           setCanvasLoading(false);
         }
       } catch (err) {
@@ -482,11 +486,11 @@ export function InlinePdfViewer({
       {healing ? (
         <div className="flex min-h-[380px] flex-col items-center justify-center gap-4 px-6 py-10 text-center">
           {activeCover && (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
+            <ProgressiveBlockImage
               src={activeCover}
               alt={title || "PDF cover preview"}
-              referrerPolicy="no-referrer"
+              priority
+              containerClassName="h-auto w-full"
               onError={() =>
                 setFailedCovers((prev) =>
                   prev.includes(activeCover) ? prev : [...prev, activeCover]
@@ -501,11 +505,11 @@ export function InlinePdfViewer({
         </div>
       ) : showingCover && activeCover ? (
         <div className="flex flex-col items-center justify-center gap-4 px-6 py-8 text-center">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
+          <ProgressiveBlockImage
             src={activeCover}
             alt={title || "PDF cover preview"}
-            referrerPolicy="no-referrer"
+            priority
+            containerClassName="h-auto w-full"
             onError={() =>
               setFailedCovers((prev) =>
                 prev.includes(activeCover) ? prev : [...prev, activeCover]
@@ -541,15 +545,26 @@ export function InlinePdfViewer({
           ref={stageRef}
           className="relative flex h-[54dvh] min-h-[320px] w-full flex-col items-center overflow-auto bg-arena-surface/40 p-4 min-[521px]:h-[calc(100dvh-14rem)] min-[521px]:min-h-[400px] min-[521px]:max-h-[820px]"
         >
-          {canvasLoading && (
-            <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-arena-bg/75 text-xs text-arena-fg-muted">
-              Rendering page {page}…
-            </div>
-          )}
+          <div
+            aria-hidden={!canvasLoading}
+            className={cn(
+              "pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-arena-bg/70 text-xs text-arena-fg-muted transition-opacity duration-[220ms] ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none",
+              canvasLoading ? "opacity-100" : "opacity-0"
+            )}
+          >
+            Rendering page {page}…
+          </div>
           <canvas
             ref={canvasRef}
             aria-label={`${title || "PDF document"} — page ${page}`}
-            className="block max-w-none border border-arena-border bg-white shadow-sm"
+            className={cn(
+              "block max-w-none border border-arena-border bg-white shadow-sm transition-opacity duration-[240ms] ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none",
+              canvasLoading
+                ? hasRenderedPage
+                  ? "opacity-45"
+                  : "opacity-0"
+                : "opacity-100"
+            )}
           />
         </div>
       ) : (

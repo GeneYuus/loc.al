@@ -308,13 +308,16 @@ export async function POST(request: NextRequest) {
         .limit(1);
 
       if (!existingConn) {
-        const [maxPosRow] = await db
+        const [minPosRow] = await db
           .select({
-            maxPos: sql<number>`coalesce(max(${connections.position}), 0)::double precision`,
+            minPos: sql<number | null>`min(${connections.position})`,
           })
           .from(connections)
           .where(eq(connections.channelId, chId));
-        const nextPos = Number(maxPosRow?.maxPos ?? 0) + 1;
+        const nextPos =
+          minPosRow?.minPos !== null && minPosRow?.minPos !== undefined
+            ? Number(minPosRow.minPos) - 1000
+            : 0;
 
         await db.insert(connections).values({
           channelId: chId,
