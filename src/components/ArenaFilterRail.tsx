@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import Link from "next/link";
 import { CheckCircle2 } from "lucide-react";
 import { SmoothCollapse } from "@/components/SmoothTransitions";
+import { stepSpecularDamping } from "@/lib/specular-fx";
 import { cn } from "@/lib/utils";
 
 export interface ArenaFilterSubOption<S extends string = string> {
@@ -52,6 +53,134 @@ function findOptionButton(
   return null;
 }
 
+function prefersReducedMotion(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+/**
+ * Interruptible critically-damped rAF indicator tracker (zero React re-renders,
+ * zero spring bounce, zero idle loop). Reversing selection mid-glide or resizing
+ * during a SmoothCollapse expand/collapse glides smoothly from the exact live
+ * pixel coordinate instead of restarting a CSS transition timer.
+ */
+function useGlidingIndicator(
+  dotRef: React.RefObject<HTMLSpanElement | null>,
+  measureTargetTop: () => number | null,
+  halfLifeMs = 42
+) {
+  const currentTopRef = useRef(0);
+  const targetTopRef = useRef<number | null>(null);
+  const placedRef = useRef(false);
+  const rafIdRef = useRef<number | null>(null);
+  const lastTimeRef = useRef<number | null>(null);
+
+  const stopLoop = useCallback(() => {
+    if (
+      rafIdRef.current !== null &&
+      typeof window !== "undefined" &&
+      typeof window.cancelAnimationFrame === "function"
+    ) {
+      window.cancelAnimationFrame(rafIdRef.current);
+    }
+    rafIdRef.current = null;
+    lastTimeRef.current = null;
+  }, []);
+
+  const writeDot = useCallback(
+    (top: number, visible: boolean) => {
+      const dot = dotRef.current;
+      if (!dot) return;
+      dot.style.transform = `translate3d(0, ${top}px, 0)`;
+      dot.style.opacity = visible ? "1" : "0";
+    },
+    [dotRef]
+  );
+
+  const syncTarget = useCallback(
+    (snapImmediate = false) => {
+      const dot = dotRef.current;
+      if (!dot) return;
+
+      const measured = measureTargetTop();
+      if (measured === null) {
+        stopLoop();
+        targetTopRef.current = null;
+        dot.style.opacity = "0";
+        return;
+      }
+
+      targetTopRef.current = measured;
+      const shouldSnap =
+        snapImmediate ||
+        !placedRef.current ||
+        prefersReducedMotion() ||
+        typeof window === "undefined" ||
+        typeof window.requestAnimationFrame !== "function";
+
+      if (shouldSnap) {
+        stopLoop();
+        currentTopRef.current = measured;
+        placedRef.current = true;
+        writeDot(measured, true);
+        return;
+      }
+
+      if (rafIdRef.current !== null) {
+        return;
+      }
+
+      const tick = (nowMs: number) => {
+        rafIdRef.current = null;
+        const target = targetTopRef.current;
+        if (target === null) {
+          lastTimeRef.current = null;
+          return;
+        }
+        const dtMs =
+          lastTimeRef.current !== null && Number.isFinite(nowMs)
+            ? Math.min(48, Math.max(4, nowMs - lastTimeRef.current))
+            : 16;
+        lastTimeRef.current = Number.isFinite(nowMs) ? nowMs : null;
+
+        const nextTop = stepSpecularDamping(
+          currentTopRef.current,
+          target,
+          dtMs,
+          halfLifeMs
+        );
+
+        if (Math.abs(nextTop - target) < 0.25) {
+          currentTopRef.current = target;
+          lastTimeRef.current = null;
+          writeDot(target, true);
+          return;
+        }
+
+        currentTopRef.current = nextTop;
+        writeDot(nextTop, true);
+        rafIdRef.current = window.requestAnimationFrame(tick);
+      };
+
+      lastTimeRef.current = null;
+      rafIdRef.current = window.requestAnimationFrame(tick);
+    },
+    [dotRef, halfLifeMs, measureTargetTop, stopLoop, writeDot]
+  );
+
+  const resetPlacement = useCallback(() => {
+    stopLoop();
+    placedRef.current = false;
+    targetTopRef.current = null;
+  }, [stopLoop]);
+
+  useEffect(() => stopLoop, [stopLoop]);
+
+  return { syncTarget, resetPlacement };
+}
+
 function DesktopSubRail({
   subOptions,
   subValue,
@@ -67,41 +196,28 @@ function DesktopSubRail({
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const dotRef = useRef<HTMLSpanElement | null>(null);
-  const hasPlacedRef = useRef(false);
 
-  const positionDot = useCallback(() => {
-    const dot = dotRef.current;
+  const measureSubTop = useCallback(() => {
     const container = containerRef.current;
-    if (!dot || !container || !subValue) {
-      if (dot) dot.style.opacity = "0";
-      return;
-    }
+    if (!container || !subValue) return null;
     const activeEl = findOptionButton(container, "data-sub-option", subValue);
-    if (!activeEl) {
-      dot.style.opacity = "0";
-      return;
-    }
-    const top = activeEl.offsetTop + activeEl.offsetHeight / 2 - 2;
-    if (!hasPlacedRef.current) {
-      dot.style.transition = "none";
-      dot.style.transform = `translate3d(0, ${top}px, 0)`;
-      dot.style.opacity = "1";
-      hasPlacedRef.current = true;
-      window.requestAnimationFrame(() => {
-        if (dotRef.current) {
-          dotRef.current.style.transition = "";
-        }
-      });
-    } else {
-      dot.style.transform = `translate3d(0, ${top}px, 0)`;
-      dot.style.opacity = "1";
-    }
+    if (!activeEl) return null;
+    return activeEl.offsetTop + activeEl.offsetHeight / 2 - 2;
   }, [subValue]);
 
+  const { syncTarget, resetPlacement } = useGlidingIndicator(
+    dotRef,
+    measureSubTop,
+    38
+  );
+
   useLayoutEffect(() => {
-    if (!open) return;
-    positionDot();
-  }, [open, positionDot, subOptions.length]);
+    if (!open) {
+      resetPlacement();
+      return;
+    }
+    syncTarget();
+  }, [open, resetPlacement, syncTarget, subOptions.length]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (!onSubChange) return;
@@ -111,18 +227,28 @@ function DesktopSubRail({
     if (e.key === "ArrowDown") {
       e.preventDefault();
       e.stopPropagation();
-      const next = interactive[(idx + 1 + interactive.length) % interactive.length];
+      const next =
+        interactive[(idx + 1 + interactive.length) % interactive.length];
       if (next) {
         onSubChange(next.id);
-        findOptionButton(containerRef.current, "data-sub-option", next.id)?.focus();
+        findOptionButton(
+          containerRef.current,
+          "data-sub-option",
+          next.id
+        )?.focus();
       }
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       e.stopPropagation();
-      const prev = interactive[(idx - 1 + interactive.length) % interactive.length];
+      const prev =
+        interactive[(idx - 1 + interactive.length) % interactive.length];
       if (prev) {
         onSubChange(prev.id);
-        findOptionButton(containerRef.current, "data-sub-option", prev.id)?.focus();
+        findOptionButton(
+          containerRef.current,
+          "data-sub-option",
+          prev.id
+        )?.focus();
       }
     }
   };
@@ -140,12 +266,12 @@ function DesktopSubRail({
           ref={dotRef}
           aria-hidden="true"
           style={{ opacity: 0 }}
-          className="pointer-events-none absolute -left-[2.5px] top-0 h-[4px] w-[4px] rounded-full bg-arena-fg-secondary transition-[transform,opacity] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+          className="pointer-events-none absolute -left-[2.5px] top-0 h-[4px] w-[4px] rounded-full bg-arena-fg-secondary transition-opacity duration-[180ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none"
         />
         {subOptions.map((sub) => {
           const isSubActive = !sub.href && sub.id === subValue;
           const subClass = cn(
-            "relative flex w-full cursor-pointer items-center gap-1.5 text-left text-[13px] leading-6 whitespace-nowrap transition-colors duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
+            "relative flex w-full cursor-pointer items-center gap-1.5 text-left text-[13px] leading-6 whitespace-nowrap transition-colors duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)]",
             isSubActive
               ? "font-medium text-arena-fg"
               : "text-arena-fg-muted hover:text-arena-fg"
@@ -211,67 +337,51 @@ export function ArenaFilterRail<T extends string = string>({
   const desktopListRef = useRef<HTMLDivElement | null>(null);
   const mobileListRef = useRef<HTMLDivElement | null>(null);
   const desktopDotRef = useRef<HTMLSpanElement | null>(null);
-  const hasPlacedIndicatorRef = useRef(false);
 
   const activeOption = options.find((opt) => !opt.href && opt.id === value);
   const hasActiveSubOptions = Boolean(
     activeOption?.subOptions && activeOption.subOptions.length > 0
   );
 
-  // Synchronously glide the active indicator dot along the left hairline without extra React renders
-  const positionDesktopIndicator = useCallback(() => {
+  const measureDesktopTop = useCallback(() => {
     const container = desktopListRef.current;
-    const dot = desktopDotRef.current;
-    if (!container || !dot) return;
-
+    if (!container) return null;
     const activeEl = findOptionButton(container, "data-rail-option", value);
-    if (!activeEl) {
-      dot.style.opacity = "0";
-      return;
-    }
+    if (!activeEl) return null;
 
     const containerRect = container.getBoundingClientRect();
     const elRect = activeEl.getBoundingClientRect();
-    const top =
-      containerRect.height === 0 && elRect.height === 0
-        ? activeEl.offsetTop + activeEl.offsetHeight / 2 - 2.5
-        : elRect.top - containerRect.top + elRect.height / 2 - 2.5;
-
-    if (!hasPlacedIndicatorRef.current) {
-      dot.style.transition = "none";
-      dot.style.transform = `translate3d(0, ${top}px, 0)`;
-      dot.style.opacity = "1";
-      hasPlacedIndicatorRef.current = true;
-      window.requestAnimationFrame(() => {
-        if (desktopDotRef.current) {
-          desktopDotRef.current.style.transition = "";
-        }
-      });
-    } else {
-      dot.style.transform = `translate3d(0, ${top}px, 0)`;
-      dot.style.opacity = "1";
-    }
+    return containerRect.height === 0 && elRect.height === 0
+      ? activeEl.offsetTop + activeEl.offsetHeight / 2 - 2.5
+      : elRect.top - containerRect.top + elRect.height / 2 - 2.5;
   }, [value]);
 
-  useLayoutEffect(() => {
-    positionDesktopIndicator();
-  }, [positionDesktopIndicator, options.length, hasActiveSubOptions]);
+  const { syncTarget: syncDesktopIndicator } = useGlidingIndicator(
+    desktopDotRef,
+    measureDesktopTop,
+    40
+  );
 
-  // Smoothly track row height shifts when nested sub-rails expand or collapse above the active item
+  useLayoutEffect(() => {
+    syncDesktopIndicator();
+  }, [syncDesktopIndicator, options.length, hasActiveSubOptions]);
+
+  // Continuously track row height shifts when nested sub-rails expand or collapse above the active item
   useEffect(() => {
     const container = desktopListRef.current;
     if (!container || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      positionDesktopIndicator();
+      syncDesktopIndicator();
     });
     observer.observe(container);
     return () => observer.disconnect();
-  }, [positionDesktopIndicator]);
+  }, [syncDesktopIndicator]);
 
   const handleDesktopKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (
       e.target !== e.currentTarget &&
-      (e.target as HTMLElement).closest("[role='radiogroup']") !== e.currentTarget
+      (e.target as HTMLElement).closest("[role='radiogroup']") !==
+        e.currentTarget
     ) {
       return;
     }
@@ -280,17 +390,27 @@ export function ArenaFilterRail<T extends string = string>({
     const idx = interactive.findIndex((opt) => opt.id === value);
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      const next = interactive[(idx + 1 + interactive.length) % interactive.length];
+      const next =
+        interactive[(idx + 1 + interactive.length) % interactive.length];
       if (next) {
         onChange(next.id);
-        findOptionButton(desktopListRef.current, "data-rail-option", next.id)?.focus();
+        findOptionButton(
+          desktopListRef.current,
+          "data-rail-option",
+          next.id
+        )?.focus();
       }
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      const prev = interactive[(idx - 1 + interactive.length) % interactive.length];
+      const prev =
+        interactive[(idx - 1 + interactive.length) % interactive.length];
       if (prev) {
         onChange(prev.id);
-        findOptionButton(desktopListRef.current, "data-rail-option", prev.id)?.focus();
+        findOptionButton(
+          desktopListRef.current,
+          "data-rail-option",
+          prev.id
+        )?.focus();
       }
     }
   };
@@ -301,17 +421,27 @@ export function ArenaFilterRail<T extends string = string>({
     const idx = interactive.findIndex((opt) => opt.id === value);
     if (e.key === "ArrowRight") {
       e.preventDefault();
-      const next = interactive[(idx + 1 + interactive.length) % interactive.length];
+      const next =
+        interactive[(idx + 1 + interactive.length) % interactive.length];
       if (next) {
         onChange(next.id);
-        findOptionButton(mobileListRef.current, "data-mobile-rail-option", next.id)?.focus();
+        findOptionButton(
+          mobileListRef.current,
+          "data-mobile-rail-option",
+          next.id
+        )?.focus();
       }
     } else if (e.key === "ArrowLeft") {
       e.preventDefault();
-      const prev = interactive[(idx - 1 + interactive.length) % interactive.length];
+      const prev =
+        interactive[(idx - 1 + interactive.length) % interactive.length];
       if (prev) {
         onChange(prev.id);
-        findOptionButton(mobileListRef.current, "data-mobile-rail-option", prev.id)?.focus();
+        findOptionButton(
+          mobileListRef.current,
+          "data-mobile-rail-option",
+          prev.id
+        )?.focus();
       }
     }
   };
@@ -322,7 +452,7 @@ export function ArenaFilterRail<T extends string = string>({
         variant === "responsive" ? "hidden min-[521px]:block" : "block"
       )}
     >
-      <p className="mb-1.5 border-b border-arena-border pb-1 text-xs font-normal text-arena-fg-muted">
+      <p className="mb-2 border-b border-arena-border/80 pb-1 text-xs font-normal text-arena-fg-muted">
         {label}
       </p>
       <div
@@ -330,21 +460,23 @@ export function ArenaFilterRail<T extends string = string>({
         role="radiogroup"
         aria-label={groupLabel}
         onKeyDown={handleDesktopKeyDown}
-        className="relative space-y-0.5 border-l border-arena-border pl-2.5"
+        className="relative space-y-0.5 border-l border-arena-border/80 pl-3"
       >
         <span
           ref={desktopDotRef}
           aria-hidden="true"
           style={{ opacity: 0 }}
-          className="pointer-events-none absolute -left-[3px] top-0 h-[5px] w-[5px] rounded-full bg-arena-fg transition-[transform,opacity] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+          className="pointer-events-none absolute -left-[3px] top-0 h-[5px] w-[5px] rounded-full bg-arena-fg transition-opacity duration-[180ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none"
         />
         {options.map((option) => {
           const active = !option.href && option.id === value;
-          const hasSub = Boolean(option.subOptions && option.subOptions.length > 0);
+          const hasSub = Boolean(
+            option.subOptions && option.subOptions.length > 0
+          );
           const itemClass = cn(
-            "relative flex w-full cursor-pointer items-center gap-1.5 text-left text-[13px] leading-6 whitespace-nowrap transition-colors duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
+            "relative flex w-full cursor-pointer items-center gap-1.5 text-left text-[13px] leading-6 whitespace-nowrap transition-colors duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)]",
             active
-              ? "font-semibold text-arena-fg"
+              ? "font-medium text-arena-fg"
               : "text-arena-fg-muted hover:text-arena-fg"
           );
 
@@ -408,7 +540,7 @@ export function ArenaFilterRail<T extends string = string>({
         variant === "responsive" ? "min-[521px]:hidden" : "block"
       )}
     >
-      <p className="mb-2 border-b border-arena-border pb-1.5 text-xs text-arena-fg-muted">
+      <p className="mb-2 border-b border-arena-border/80 pb-1.5 text-xs text-arena-fg-muted">
         {label}
       </p>
       <div
@@ -421,7 +553,7 @@ export function ArenaFilterRail<T extends string = string>({
         {options.map((option) => {
           const active = !option.href && option.id === value;
           const pillClass = cn(
-            "inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] bg-arena-surface px-3.5 text-[13px] font-medium whitespace-nowrap transition-colors duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
+            "inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] bg-arena-surface px-3.5 text-[13px] font-medium whitespace-nowrap transition-colors duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)]",
             active
               ? "text-arena-fg"
               : "text-arena-fg-secondary hover:text-arena-fg"
@@ -481,13 +613,15 @@ export function ArenaFilterRail<T extends string = string>({
           {activeOption?.subOptions && activeOption.subOptions.length > 0 && (
             <div
               role="radiogroup"
-              aria-label={activeOption.subAriaLabel ?? `${activeOption.label} filter`}
-              className="mt-2 flex flex-wrap gap-1.5 border-l border-arena-border pl-2.5"
+              aria-label={
+                activeOption.subAriaLabel ?? `${activeOption.label} filter`
+              }
+              className="mt-2 flex flex-wrap gap-1.5 border-l border-arena-border/80 pl-2.5"
             >
               {activeOption.subOptions.map((sub) => {
                 const isSubActive = !sub.href && sub.id === activeOption.subValue;
                 const subPillClass = cn(
-                  "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border px-3 text-[13px] whitespace-nowrap transition-colors duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
+                  "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border px-3 text-[13px] whitespace-nowrap transition-colors duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)]",
                   isSubActive
                     ? "border-arena-border-strong bg-arena-surface font-medium text-arena-fg"
                     : "border-arena-border bg-arena-bg text-arena-fg-muted hover:text-arena-fg"

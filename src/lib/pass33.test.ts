@@ -66,8 +66,8 @@ describe("Pass 33: Pure-CSS Passive Optical FX & Frontend Frame-Pacing", () => {
       assert.match(block, /--spec-rim-top:/);
       assert.match(block, /--spec-rim-side:/);
       assert.match(block, /--spec-rim-bottom:/);
-      assert.match(block, /--spec-popover-filter:\s*blur\(14px\)\s+saturate\((?:110|112)%\);/);
-      assert.match(block, /--spec-modal-filter:\s*blur\(18px\)\s+saturate\((?:112|115)%\);/);
+      assert.match(block, /--spec-popover-filter:\s*blur\(10px\)\s+saturate\(104%\);/);
+      assert.match(block, /--spec-modal-filter:\s*blur\(12px\)\s+saturate\(105%\);/);
       assert.doesNotMatch(block, /--spec-[a-z-]+-filter:[^\n]*brightness\(/);
     }
 

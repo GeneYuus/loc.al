@@ -98,6 +98,32 @@ export function computeSpecularCoords(
   };
 }
 
+/**
+ * Frame-rate-independent critically-damped exponential interpolation (zero
+ * overshoot, zero spring bounce). Ensures rapid pointer reversals or mid-fade
+ * re-entries glide smoothly from the exact in-flight value without jumping.
+ */
+export function stepSpecularDamping(
+  current: number,
+  target: number,
+  dtMs: number,
+  halfLifeMs: number
+): number {
+  if (!Number.isFinite(current) || !Number.isFinite(target)) {
+    return Number.isFinite(target) ? target : 0;
+  }
+  if (!Number.isFinite(halfLifeMs) || halfLifeMs <= 0) {
+    return target;
+  }
+  const rawDt = Number.isFinite(dtMs) ? dtMs : 16;
+  if (rawDt <= 0) {
+    return current;
+  }
+  const safeDt = Math.min(64, rawDt);
+  const factor = 1 - Math.exp((-Math.LN2 * safeDt) / halfLifeMs);
+  return current + (target - current) * factor;
+}
+
 export function clearSpecularStyles(element: HTMLElement): void {
   element.removeAttribute("data-spec-reactive");
   element.style.removeProperty("--spec-x");
@@ -105,10 +131,21 @@ export function clearSpecularStyles(element: HTMLElement): void {
   element.style.removeProperty("--spec-active");
 }
 
+const POS_HALF_LIFE_MS = 52;
+const ACTIVE_IN_HALF_LIFE_MS = 52;
+const ACTIVE_OUT_HALF_LIFE_MS = 72;
+const POS_EPSILON = 0.08;
+const ACTIVE_EPSILON = 0.004;
+const INVISIBLE_SNAP_THRESHOLD = 0.02;
+
 /**
- * rAF-throttled passive pointer specular sheen controller.
+ * Self-terminating rAF-damped passive pointer specular sheen controller.
  * Writes --spec-x, --spec-y, --spec-active directly to element style
  * (0 React re-renders, 0 idle loops, caches rect on pointerenter).
+ *
+ * When the pointer exits and re-enters mid-fade (currentActive > 0.02),
+ * coordinates glide smoothly from their live position to the new pointer
+ * coordinates instead of teleporting across the surface.
  */
 export function attachSpecularSheen(
   element: HTMLElement | null,
@@ -125,22 +162,33 @@ export function attachSpecularSheen(
   }
 
   element.setAttribute("data-spec-reactive", "true");
+  element.style.setProperty("--spec-x", "50%");
+  element.style.setProperty("--spec-y", "0%");
   element.style.setProperty("--spec-active", "0");
 
   let cachedRect: SpecularRect | null = null;
   let rafId: number | null = null;
-  let pendingX = 0;
-  let pendingY = 0;
-  let active = false;
+  let lastTimeMs: number | null = null;
+  let hasEntered = false;
 
-  const scheduleFrame =
+  let currentX = 50;
+  let currentY = 0;
+  let currentActive = 0;
+
+  let targetX = 50;
+  let targetY = 0;
+  let targetActive = 0;
+
+  const hasBrowserRaf =
     typeof window !== "undefined" &&
-    typeof window.requestAnimationFrame === "function"
-      ? window.requestAnimationFrame.bind(window)
-      : (cb: FrameRequestCallback) => {
-          cb(0);
-          return 0;
-        };
+    typeof window.requestAnimationFrame === "function";
+
+  const scheduleFrame = hasBrowserRaf
+    ? window.requestAnimationFrame.bind(window)
+    : (cb: FrameRequestCallback) => {
+        cb(16);
+        return 0;
+      };
 
   const cancelFrame =
     typeof window !== "undefined" &&
@@ -148,64 +196,131 @@ export function attachSpecularSheen(
       ? window.cancelAnimationFrame.bind(window)
       : () => {};
 
-  const flush = () => {
+  const writeVars = () => {
+    element.style.setProperty("--spec-x", `${clampPercent(currentX)}%`);
+    element.style.setProperty("--spec-y", `${clampPercent(currentY)}%`);
+    const roundedActive = Math.round(Math.min(1, Math.max(0, currentActive)) * 1000) / 1000;
+    element.style.setProperty("--spec-active", `${roundedActive}`);
+  };
+
+  const tick = (nowMs: number) => {
     rafId = null;
-    if (!active) return;
-    if (!cachedRect) {
-      cachedRect = element.getBoundingClientRect();
+    const dtMs =
+      lastTimeMs !== null && Number.isFinite(nowMs)
+        ? Math.min(48, Math.max(4, nowMs - lastTimeMs))
+        : 16;
+    lastTimeMs = Number.isFinite(nowMs) ? nowMs : null;
+
+    currentX = stepSpecularDamping(currentX, targetX, dtMs, POS_HALF_LIFE_MS);
+    currentY = stepSpecularDamping(currentY, targetY, dtMs, POS_HALF_LIFE_MS);
+    const activeHalfLife =
+      targetActive > currentActive
+        ? ACTIVE_IN_HALF_LIFE_MS
+        : ACTIVE_OUT_HALF_LIFE_MS;
+    currentActive = stepSpecularDamping(
+      currentActive,
+      targetActive,
+      dtMs,
+      activeHalfLife
+    );
+
+    const posSettled =
+      Math.abs(currentX - targetX) < POS_EPSILON &&
+      Math.abs(currentY - targetY) < POS_EPSILON;
+    const activeSettled = Math.abs(currentActive - targetActive) < ACTIVE_EPSILON;
+
+    if (posSettled && activeSettled) {
+      currentX = targetX;
+      currentY = targetY;
+      currentActive = targetActive;
+      lastTimeMs = null;
+      writeVars();
+      return;
     }
-    const { xPct, yPct } = computeSpecularCoords(pendingX, pendingY, cachedRect);
-    element.style.setProperty("--spec-x", `${xPct}%`);
-    element.style.setProperty("--spec-y", `${yPct}%`);
-    element.style.setProperty("--spec-active", "1");
+
+    writeVars();
+    if (hasBrowserRaf) {
+      rafId = scheduleFrame(tick);
+    }
+  };
+
+  const ensureLoop = () => {
+    if (rafId !== null) return;
+    lastTimeMs = null;
+    rafId = scheduleFrame(tick);
   };
 
   const handlePointerEnter = (event: PointerEvent) => {
-    if (event.pointerType && event.pointerType !== "mouse" && event.pointerType !== "pen") {
+    if (
+      event.pointerType &&
+      event.pointerType !== "mouse" &&
+      event.pointerType !== "pen"
+    ) {
       return;
     }
     cachedRect = element.getBoundingClientRect();
-    pendingX = event.clientX;
-    pendingY = event.clientY;
-    active = true;
-    if (rafId === null) {
-      rafId = scheduleFrame(flush);
+    const { xPct, yPct } = computeSpecularCoords(
+      event.clientX,
+      event.clientY,
+      cachedRect
+    );
+    targetX = xPct;
+    targetY = yPct;
+    targetActive = 1;
+
+    // Only snap origin when completely invisible; if re-entering mid-fade, glide smoothly
+    if (!hasEntered || currentActive <= INVISIBLE_SNAP_THRESHOLD) {
+      currentX = xPct;
+      currentY = yPct;
+      writeVars();
     }
+    hasEntered = true;
+    ensureLoop();
   };
 
   const handlePointerMove = (event: PointerEvent) => {
-    if (event.pointerType && event.pointerType !== "mouse" && event.pointerType !== "pen") {
+    if (
+      event.pointerType &&
+      event.pointerType !== "mouse" &&
+      event.pointerType !== "pen"
+    ) {
       return;
     }
     if (!cachedRect) {
       cachedRect = element.getBoundingClientRect();
     }
-    pendingX = event.clientX;
-    pendingY = event.clientY;
-    active = true;
-    if (rafId === null) {
-      rafId = scheduleFrame(flush);
-    }
+    const { xPct, yPct } = computeSpecularCoords(
+      event.clientX,
+      event.clientY,
+      cachedRect
+    );
+    targetX = xPct;
+    targetY = yPct;
+    targetActive = 1;
+    hasEntered = true;
+    ensureLoop();
   };
 
   const handlePointerLeave = () => {
-    active = false;
     cachedRect = null;
-    if (rafId !== null) {
-      cancelFrame(rafId);
-      rafId = null;
-    }
-    element.style.setProperty("--spec-active", "0");
+    targetActive = 0;
+    ensureLoop();
   };
 
-  element.addEventListener("pointerenter", handlePointerEnter, { passive: true });
+  element.addEventListener("pointerenter", handlePointerEnter, {
+    passive: true,
+  });
   element.addEventListener("pointermove", handlePointerMove, { passive: true });
-  element.addEventListener("pointerleave", handlePointerLeave, { passive: true });
-  element.addEventListener("pointercancel", handlePointerLeave, { passive: true });
+  element.addEventListener("pointerleave", handlePointerLeave, {
+    passive: true,
+  });
+  element.addEventListener("pointercancel", handlePointerLeave, {
+    passive: true,
+  });
 
   return () => {
-    active = false;
     cachedRect = null;
+    lastTimeMs = null;
     if (rafId !== null) {
       cancelFrame(rafId);
       rafId = null;

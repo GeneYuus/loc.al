@@ -63,7 +63,7 @@ function ArenaChannelTileInner({
     visibility === "open" || visibility === "private" ? visibility : "closed";
 
   const surfaceClass = cn(
-    "flex aspect-square h-full w-full flex-col items-center justify-center rounded-[var(--arena-radius-1)] border bg-arena-bg p-6 text-center transition-colors duration-150",
+    "flex aspect-square h-full w-full flex-col items-center justify-center rounded-[var(--arena-radius-1)] border bg-arena-bg p-6 text-center transition-colors duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
     TILE_BORDER_CLASS[normalizedVisibility],
     className
   );

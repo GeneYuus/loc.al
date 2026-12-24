@@ -2,9 +2,17 @@ import { NextResponse } from "next/server";
 import { checkDatabaseHealth } from "@/db";
 import { getDemoRuntimeStatus, isDemoModeEnabled } from "@/lib/demo-mode";
 import { ensureDemoStoreLoaded } from "@/lib/demo-store";
+import { getSharedRedisClient, markSharedRedisUnavailable } from "@/lib/redis";
+import packageJson from "../../../../package.json";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const APP_VERSION =
+  typeof packageJson.version === "string" ? packageJson.version : "0.1.0";
+const REDIS_HEALTH_TIMEOUT_MS = 400;
+
+type RedisHealthState = "connected" | "degraded" | "disabled";
 
 function sanitizeDbError(error: unknown): string {
   if (error instanceof Error) {
@@ -24,6 +32,35 @@ function sanitizeDbError(error: unknown): string {
   return "Database connection failed";
 }
 
+async function checkRedisHealth(): Promise<RedisHealthState> {
+  if (!process.env.REDIS_URL?.trim()) {
+    return "disabled";
+  }
+
+  const client = getSharedRedisClient();
+  if (!client) {
+    return "degraded";
+  }
+
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const pong = await Promise.race<string | null>([
+      client.ping(),
+      new Promise<null>((resolve) => {
+        timeoutId = setTimeout(() => resolve(null), REDIS_HEALTH_TIMEOUT_MS);
+      }),
+    ]);
+    return pong === "PONG" ? "connected" : "degraded";
+  } catch {
+    markSharedRedisUnavailable();
+    return "degraded";
+  } finally {
+    if (timeoutId !== undefined) {
+      clearTimeout(timeoutId);
+    }
+  }
+}
+
 export async function GET() {
   if (isDemoModeEnabled()) {
     try {
@@ -34,8 +71,10 @@ export async function GET() {
           status: "ok",
           mode: "demo",
           db: "demo-fallback",
+          redis: "disabled" as RedisHealthState,
           demoMediaFallback: status.demoMediaFallback,
           latencyMs: 0,
+          version: APP_VERSION,
         },
         { status: 200 }
       );
@@ -45,7 +84,9 @@ export async function GET() {
           status: "error",
           mode: "demo",
           db: "demo-fallback-error",
+          redis: "disabled" as RedisHealthState,
           error: sanitizeDbError(error),
+          version: APP_VERSION,
         },
         { status: 500 }
       );
@@ -53,13 +94,18 @@ export async function GET() {
   }
 
   try {
-    const result = await checkDatabaseHealth();
+    const [result, redisStatus] = await Promise.all([
+      checkDatabaseHealth(),
+      checkRedisHealth(),
+    ]);
     return NextResponse.json(
       {
         status: "ok",
         mode: "production",
         db: "connected",
+        redis: redisStatus,
         latencyMs: result.latencyMs,
+        version: APP_VERSION,
       },
       { status: 200 }
     );
@@ -69,6 +115,7 @@ export async function GET() {
         status: "error",
         db: "disconnected",
         error: sanitizeDbError(error),
+        version: APP_VERSION,
       },
       { status: 503 }
     );

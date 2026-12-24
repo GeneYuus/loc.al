@@ -943,7 +943,7 @@ function TopBarInner({
             <Link
               href="/"
               aria-label="loc.al Home"
-              className="inline-flex shrink-0 items-center text-arena-fg transition-opacity hover:opacity-75"
+              className="inline-flex shrink-0 items-center text-arena-fg transition-opacity duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)] hover:opacity-75"
             >
               <ArenaIcon name="ArenaLogo" size={22} label="loc.al" />
             </Link>
@@ -969,7 +969,7 @@ function TopBarInner({
                 aria-haspopup="menu"
                 title="Add block or new channel"
                 className={cn(
-                  "inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] text-arena-fg transition-colors",
+                  "inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] text-arena-fg transition-colors duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)]",
                   desktopCreateOpen
                     ? "bg-arena-surface-hover"
                     : "bg-arena-surface hover:bg-arena-surface-hover"
@@ -1069,7 +1069,7 @@ function TopBarInner({
                 aria-expanded={profileOpen}
                 aria-haspopup="menu"
                 className={cn(
-                  "relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full border text-xs font-medium text-arena-fg transition-colors",
+                  "relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full border text-xs font-medium text-arena-fg transition-colors duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)]",
                   profileOpen
                     ? "border-arena-fg bg-arena-surface"
                     : "border-arena-border bg-arena-surface hover:border-arena-fg"

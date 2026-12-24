@@ -286,7 +286,7 @@ describe("Pass 43 — Fast, Reliable Channel Media Uploads & Minimal Hover Overl
     assert.match(hoverOverlay, /MoreHorizontal/);
     assert.match(hoverOverlay, /Added by /);
     assert.match(hoverOverlay, /data-connect-trigger="true"/);
-    assert.match(hoverOverlay, /bg-gradient-to-b from-black\/55 via-black\/15 to-black\/75/);
+    assert.match(hoverOverlay, /bg-gradient-to-b from-black\/32 via-black\/18 to-black\/60/);
     // Ensure old boxed top-row action button strip is gone from BlockCard
     assert.doesNotMatch(
       blockCard,

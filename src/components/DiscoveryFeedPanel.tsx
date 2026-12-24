@@ -1110,7 +1110,7 @@ export function DiscoveryFeedPanel({
                   {/* Borderless 1:1 square artwork stage with natural uncropped aspect ratio */}
                   <div
                     className={cn(
-                      "relative aspect-square w-full transition-colors",
+                      "relative aspect-square w-full transition-colors duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
                       previewSrc
                         ? "flex items-center justify-center bg-transparent"
                         : "overflow-hidden rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg group-hover:border-arena-border-strong"
@@ -1178,7 +1178,7 @@ export function DiscoveryFeedPanel({
                     <button
                       type="button"
                       onClick={() => openExploreBlock(item, blockIdx)}
-                      className="max-w-full cursor-pointer truncate text-[13px] font-normal text-arena-fg-secondary transition-colors group-hover:text-arena-fg hover:underline"
+                      className="max-w-full cursor-pointer truncate text-[13px] font-normal text-arena-fg-secondary transition-colors group-hover:text-arena-fg duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)] hover:underline"
                     >
                       {displayCaption}
                     </button>

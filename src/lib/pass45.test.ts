@@ -375,8 +375,8 @@ describe("Pass 45 — Stationary Opacity-Only Motion, Glass Restraint & Specular
       '[data-theme="dusk"]',
     ]) {
       const block = extractCssBlock(css, selector);
-      assert.match(block, /--spec-popover-filter:\s*blur\(14px\)\s+saturate\(11[0-5]%\);/);
-      assert.match(block, /--spec-modal-filter:\s*blur\(18px\)\s+saturate\(11[0-5]%\);/);
+      assert.match(block, /--spec-popover-filter:\s*blur\(10px\)\s+saturate\(104%\);/);
+      assert.match(block, /--spec-modal-filter:\s*blur\(12px\)\s+saturate\(105%\);/);
       assert.match(block, /--spec-rim-top:/);
       assert.match(block, /--spec-rim-side:/);
       assert.match(block, /--spec-rim-bottom:/);

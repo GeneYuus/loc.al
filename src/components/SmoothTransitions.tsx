@@ -25,7 +25,7 @@ export function SmoothCollapse({
     <div
       aria-hidden={!open}
       className={cn(
-        "grid transition-[grid-template-rows,opacity] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+        "grid transition-[grid-template-rows,opacity] duration-[240ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
         open
           ? "grid-rows-[1fr] opacity-100"
           : "pointer-events-none grid-rows-[0fr] opacity-0",
@@ -123,7 +123,7 @@ export function SmoothViewStage({
   return (
     <div
       className={cn(
-        "relative min-w-0 transition-opacity duration-[200ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+        "relative min-w-0 transition-opacity duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
         dimmed ? "opacity-65" : "opacity-100",
         className
       )}

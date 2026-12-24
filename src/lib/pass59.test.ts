@@ -149,9 +149,10 @@ describe("Pass 59: Lean Are.na profile menu & chrome de-cluttering", () => {
     assert.doesNotMatch(metaBlock, /Shielded from Auto-Prune/);
     assert.doesNotMatch(metaBlock, /Are\.na Linked \(Local Only\)/);
 
-    // HomeWorkspace shortens Network (Other Users) to Network
+    // HomeWorkspace removes Feed source toggles entirely in Pass 72 (unified local + Are.na stream)
     const home = readSrc("src/components/HomeWorkspace.tsx");
     assert.doesNotMatch(home, /Network \(Other Users\)/);
-    assert.match(home, /\{\s*id:\s*"arena",\s*label:\s*"Network"\s*\}/);
+    assert.doesNotMatch(home, /Filter feed source/);
+    assert.doesNotMatch(home, /My Activity/);
   });
 });

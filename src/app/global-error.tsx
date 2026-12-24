@@ -38,12 +38,12 @@ export default function GlobalError({
               Application interrupted
             </h1>
 
-            <p className="arena-wrap-anywhere mt-2 text-xs leading-relaxed text-arena-fg-secondary">
+            <p className="arena-wrap-anywhere mt-2 text-[13px] leading-relaxed text-arena-fg-secondary">
               {message}
             </p>
 
             {error?.digest && (
-              <p className="arena-mono-axis mt-3 text-[11px] text-arena-fg-subtle">
+              <p className="arena-mono-axis mt-3 text-xs text-arena-fg-subtle">
                 Ref {error.digest}
               </p>
             )}
@@ -52,7 +52,7 @@ export default function GlobalError({
               <button
                 type="button"
                 onClick={() => reset()}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3.5 py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90"
+                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3.5 text-[13px] font-medium text-arena-bg transition-opacity hover:opacity-90"
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Try again</span>
@@ -61,7 +61,7 @@ export default function GlobalError({
               {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
               <a
                 href="/"
-                className="inline-flex items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
+                className="inline-flex h-9 items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 text-[13px] font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
               >
                 <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Return to Feed</span>

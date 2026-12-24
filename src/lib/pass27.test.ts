@@ -65,20 +65,20 @@ describe("Pass 27 (evolved Pass 45): Restrained Frosted Glass & Optical Specular
     const duskBlock = extractCssBlock(css, '[data-theme="dusk"]');
 
     assert.match(lightBlock, /--arena-blend:\s*multiply;/);
-    assert.match(lightBlock, /--spec-popover-filter:\s*blur\(14px\)\s+saturate\(110%\);/);
-    assert.match(lightBlock, /--spec-modal-filter:\s*blur\(18px\)\s+saturate\(112%\);/);
+    assert.match(lightBlock, /--spec-popover-filter:\s*blur\(10px\)\s+saturate\(104%\);/);
+    assert.match(lightBlock, /--spec-modal-filter:\s*blur\(12px\)\s+saturate\(105%\);/);
 
     assert.match(dawnBlock, /--arena-blend:\s*multiply;/);
-    assert.match(dawnBlock, /--spec-popover-filter:\s*blur\(14px\)\s+saturate\(110%\);/);
-    assert.match(dawnBlock, /--spec-modal-filter:\s*blur\(18px\)\s+saturate\(112%\);/);
+    assert.match(dawnBlock, /--spec-popover-filter:\s*blur\(10px\)\s+saturate\(104%\);/);
+    assert.match(dawnBlock, /--spec-modal-filter:\s*blur\(12px\)\s+saturate\(105%\);/);
 
     assert.match(darkBlock, /--arena-blend:\s*screen;/);
-    assert.match(darkBlock, /--spec-popover-filter:\s*blur\(14px\)\s+saturate\(112%\);/);
-    assert.match(darkBlock, /--spec-modal-filter:\s*blur\(18px\)\s+saturate\(115%\);/);
+    assert.match(darkBlock, /--spec-popover-filter:\s*blur\(10px\)\s+saturate\(104%\);/);
+    assert.match(darkBlock, /--spec-modal-filter:\s*blur\(12px\)\s+saturate\(105%\);/);
 
     assert.match(duskBlock, /--arena-blend:\s*screen;/);
-    assert.match(duskBlock, /--spec-popover-filter:\s*blur\(14px\)\s+saturate\(112%\);/);
-    assert.match(duskBlock, /--spec-modal-filter:\s*blur\(18px\)\s+saturate\(115%\);/);
+    assert.match(duskBlock, /--spec-popover-filter:\s*blur\(10px\)\s+saturate\(104%\);/);
+    assert.match(duskBlock, /--spec-modal-filter:\s*blur\(12px\)\s+saturate\(105%\);/);
 
     assert.doesNotMatch(css, /\.arena-glass-sheen-reactive/);
     assert.doesNotMatch(css, /--glass-spot-x/);

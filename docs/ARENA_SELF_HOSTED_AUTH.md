@@ -8,7 +8,7 @@ Choose one of the two authentication methods below.
 
 ## Option 1: Read & Write Personal Access Token (Recommended, Zero-Config)
 
-Best for local (`http://localhost:3080`), LAN (`http://192.168.x.x:3080`), and Tailscale (`http://100.78.162.22:3080`) deployments. Works immediately with zero OAuth app registration or HTTPS domain setup.
+Best for local (`http://localhost:3080`), LAN (`http://192.168.x.x:3080`), and Tailscale (`http://100.x.y.z:3080`) deployments. Works immediately with zero OAuth app registration or HTTPS domain setup.
 
 1. Open `https://www.are.na/settings/personal-access-tokens` while signed in to Are.na.
 2. Create a new Personal Access Token with **Read & Write** access (required for two-way sync and pushing new blocks or channel edits back to Are.na).
@@ -30,12 +30,12 @@ Enable the **"Sign in with Are.na (OAuth 2.0)"** button on `/login` and `/setup`
    - Local desktop browser: `http://localhost:3080/api/auth/arena/callback`
    - Tailscale MagicDNS / HTTPS Serve: `https://<your-tailscale-host>/api/auth/arena/callback`
    - Custom reverse proxy domain: `https://local.example.com/api/auth/arena/callback`
-   - Tailscale IP over HTTP (if allowed by your OAuth app): `http://100.78.162.22:3080/api/auth/arena/callback`
+   - Tailscale IP over HTTP (if allowed by your OAuth app): `http://100.x.y.z:3080/api/auth/arena/callback`
 3. Copy the generated **Client ID** and **Client Secret**.
 
 ### Step 2: Configure Environment Variables
 
-Add or update these variables in `D:\Jellyserve\docker-compose.yml` (or your `.env` file alongside it):
+Add or update these variables in your `.env` file (or `docker-compose.yml`):
 
 ```env
 APP_URL="http://localhost:3080"

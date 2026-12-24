@@ -486,7 +486,7 @@ function BlockCardInner({
           <button
             type="button"
             onClick={handleCardActivate}
-            className="min-w-0 flex-1 cursor-pointer truncate text-center text-[13px] font-normal text-arena-fg-secondary transition-colors group-hover:text-arena-fg hover:underline"
+            className="min-w-0 flex-1 cursor-pointer truncate text-center text-[13px] font-normal text-arena-fg-secondary transition-colors group-hover:text-arena-fg duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)] hover:underline"
           >
             {displayTitle}
           </button>

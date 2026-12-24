@@ -2,7 +2,7 @@
 /* loc.al Web Clipper — Popup Controller */
 "use strict";
 
-const DEFAULT_SERVER_URL = "http://100.78.162.22:3080";
+const DEFAULT_SERVER_URL = "http://localhost:3080";
 const SETTINGS_KEY = "locAlSettings";
 const LEGACY_SETTINGS_KEY = "localnaSettings";
 const PENDING_CLIP_KEY = "pendingClip";

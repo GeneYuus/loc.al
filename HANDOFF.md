@@ -1727,3 +1727,67 @@
 - **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **436 pass, 0 fail** across 69 files in `7.87s` (all prior tests + 6 new tests in `src/lib/pass71.test.ts`).
 - **ESLint (`npm run lint` / `lint_applet`)**: `0 errors, 0 warnings`.
 - **Production Build (`compile_applet` / `npm run build`)**: Clean compile (`0 errors`).
+
+---
+
+## Pass 72 — Unified Feed Stream, Interruptible Reversal Motion & Are.na Archival Refinement
+
+### Summary of Changes
+1. **Removed Feed Source Toggles & Unified Chronological Stream (`src/components/HomeWorkspace.tsx`)**:
+   - Completely removed the `"All"`, `"Network"`, and `"My Activity"` feed source toggle bar, `FeedSourceFilter` state, and `?source=` URL branching.
+   - Merged local workspace activity and live Are.na network activity unconditionally via `mergeUnifiedFeedItems(feedGroups, activeArenaFeedItems, "all")`.
+   - Calmed Home breadcrumb typography (`font-medium`, symmetric `220ms` color transition), refined Feed activity headers (removed redundant `· Are.na` suffix, softened dividers to `divide-arena-border/65`, quieted actor/channel/timestamp hierarchy), and simplified Feed block captions to match the quiet single-line Are.na caption style in `BlockCard` and `DiscoveryFeedPanel`.
+2. **Interruptible Critically-Damped Motion (Zero Mid-Cycle Jumps)**:
+   - `src/lib/specular-fx.ts`: Exported `stepSpecularDamping(current, target, dtMs, halfLifeMs)` (frame-rate-independent critically-damped exponential lerp, zero overshoot) and upgraded `attachSpecularSheen` to interpolate `--spec-x`, `--spec-y`, and `--spec-active` in a self-terminating rAF loop. Re-entering a floating surface mid-fade glides smoothly from the exact live sheen position instead of snapping/teleporting across the surface, and auto-stops once settled.
+   - `src/components/ArenaFilterRail.tsx`: Replaced CSS-transition-restarting indicator dots with zero-render `useGlidingIndicator` powered by `stepSpecularDamping` for both main desktop rail and `DesktopSubRail`, eliminating timer jumps on rapid reversals or `SmoothCollapse` resizes while tightening rail hairlines (`border-arena-border/80`, `pl-3`).
+   - `src/components/SmoothTransitions.tsx`, `src/components/BlockHoverOverlay.tsx`, `src/components/ArenaChannelTile.tsx`, `src/components/BlockCard.tsx`, `src/components/DiscoveryFeedPanel.tsx`, `src/components/TopBar.tsx`, `src/app/globals.css`: Standardized hover scrims, border darkens, caption color shifts, and inline collapses on symmetric `cubic-bezier(0.32, 0.72, 0, 1)` reversal curves so rapid mouse enter/leave/re-enter always reverses smoothly without sudden deceleration jumps.
+3. **Authentic Are.na Hover Restraint & Flatter Archival Matte-Vellum Chrome**:
+   - `src/components/BlockHoverOverlay.tsx`: Lightened archival gradient scrim (`from-black/32 via-black/18 to-black/60`) with subtle `hover:bg-black/25` action surfaces.
+   - `src/app/globals.css`: Flattened Tier-1 floating chrome across all 4 themes (`light`, `dark`, `dawn`, `dusk`) with higher-opacity matte-vellum fills (`0.94` popover / `0.96` modal / `0.84–0.85` pill), gentler frost (`blur(10px) saturate(104%)` popover/pill, `blur(12px) saturate(105%)` modal), ~55% softer sheen peaks, flatter shadows, and removed competing CSS `transition: opacity` on `[data-spec-reactive="true"]::after`.
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/pass72.test.ts` (6 `node:test` cases)
+- **Modified**:
+  - `src/lib/specular-fx.ts`, `src/app/globals.css`
+  - `src/components/HomeWorkspace.tsx`, `src/components/ArenaFilterRail.tsx`, `src/components/SmoothTransitions.tsx`, `src/components/BlockHoverOverlay.tsx`, `src/components/ArenaChannelTile.tsx`, `src/components/BlockCard.tsx`, `src/components/DiscoveryFeedPanel.tsx`, `src/components/TopBar.tsx`
+  - Updated allowlisted superseded legacy assertions in `src/lib/pass27.test.ts`, `src/lib/pass33.test.ts`, `src/lib/pass38.test.ts`, `src/lib/pass43.test.ts`, `src/lib/pass45.test.ts`, `src/lib/pass50.test.ts`, `src/lib/pass55.test.ts`, `src/lib/pass59.test.ts`, `src/lib/pass67.test.ts`, `HANDOFF.md`
+
+### Exact Verification Outputs (Pass 72)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **442 pass, 0 fail** across 70 files in `8.08s` (all prior tests + 6 new tests in `src/lib/pass72.test.ts`).
+- **ESLint (`npm run lint` / `lint_applet`)**: `0 errors, 0 warnings`.
+- **Production Build (`compile_applet` / `npm run build`)**: Clean compile (`0 errors`).
+
+
+---
+
+## Pass 73 — GitHub README, Generic Docker Setup, LLM Home-Server Mapper & Pre-Release Polish
+
+### Summary of Changes
+1. **GitHub README & Open-Source License**:
+   - `README.md` (NEW): Authored flagship public GitHub README with CI/GHCR/License badges, feature highlights, 3-step GHCR Quick Start (`ghcr.io/geneyuus/loc.al:latest`), ASCII architecture overview, Web Clipper instructions, zero-downtime update commands, local dev instructions, security notes, and direct links to all deployment guides.
+   - `LICENSE` (NEW): Added standard MIT License.
+2. **Standalone Generic Docker Setup (Zero Breakage to Jellyserve)**:
+   - `docker-compose.yml` (NEW): Added standalone, platform-neutral pull-only GHCR Compose stack (`loc-al-db`, `loc-al-redis`, `loc-al`) with configurable `LOC_AL_PORT`, `LOC_AL_BIND_HOST`, `LOC_AL_DATA_DIR`, `TZ`, memory limits, internal-only Postgres/Redis networking, and full healthchecks — keeping all Windows Jellyserve files (`DEPLOY_JELLYSERVE.md`, `docker/docker-compose.snippet.yml`, `docker/docker-compose.build.yml`, `docker/.env.example`, `docker/install-jellyserve.ps1`, `docker/update-jellyserve.ps1`, `docker/Dockerfile`, `.github/workflows/docker-publish.yml`) untouched and 100% compatible.
+   - `docs/DOCKER_SETUP.md` (NEW): Dedicated generic Docker setup guide covering prerequisites (`amd64` GHCR pull vs. `arm64` local build), secret generation (Linux/macOS/PowerShell), Linux/NAS `uid 1001:1001` ownership setup, complete environment variable reference, reverse proxy recipes (Caddy, Nginx, Traefik, Tailscale Serve), updates, backup/restore, Web Clipper setup, and troubleshooting.
+3. **LLM Home-Server Mapper Playbook**:
+   - `docs/LLM_SERVER_MAPPER.md` (NEW): Ready-to-paste prompt and 4-stage DevOps mapping protocol for Claude, ChatGPT, Gemini, or CLI coding agents (Claude Code, Codex, Gemini CLI, Cursor), complete with read-only server snapshot snippets, verified `loc.al` runtime ground truth, conflict/port/UID/proxy audit rules, and strict non-disruption safety rules.
+4. **Final Pre-Release Polish & Health DX**:
+   - `.env.example`, `docs/ARENA_SELF_HOSTED_AUTH.md`, `extension/popup.html`, `extension/popup.js`: Sanitized personal Tailscale IP (`100.78.162.22`), Jellyserve path references, and unused `MY_GEMINI_API_KEY` placeholder to neutral defaults (`http://localhost:3080`, `http://100.x.y.z:3080`) while preserving `LOC_AL_IMAGE="ghcr.io/geneyuus/loc.al:latest"`.
+   - `.dockerignore`: Excluded non-runtime release docs (`README.md`, `LICENSE`, `docs`, `docker-compose.yml`) from Docker build context.
+   - `src/app/api/health/route.ts`: Added non-blocking Redis L2 cache status (`connected` | `degraded` | `disabled`) and `version` field while preserving 100% backwards-compatible status codes and payload fields.
+   - `docker/entrypoint.sh`: Added pure-ASCII target URL & health hint startup log line while preserving early signal traps and POSIX `/bin/sh -n` compliance.
+   - `src/app/not-found.tsx`, `src/app/error.tsx`, `src/app/global-error.tsx`: Aligned recovery page body copy and action buttons to `text-[13px]` and `h-9` editorial floor.
+
+### Files Created / Modified
+- **Created**:
+  - `README.md`, `LICENSE`, `docker-compose.yml`, `docs/DOCKER_SETUP.md`, `docs/LLM_SERVER_MAPPER.md`, `src/lib/pass73.test.ts` (5 `node:test` cases)
+- **Modified**:
+  - `.env.example`, `.dockerignore`, `docs/ARENA_SELF_HOSTED_AUTH.md`, `extension/popup.html`, `extension/popup.js`, `docker/entrypoint.sh`, `src/app/api/health/route.ts`, `src/app/not-found.tsx`, `src/app/error.tsx`, `src/app/global-error.tsx`, `HANDOFF.md`
+
+### Exact Verification Outputs (Pass 73)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **447 pass, 0 fail** across 71 files (`node --test src/lib/docker-ci.test.ts` also 100% pass).
+- **ESLint (`npm run lint` / `lint_applet`)**: `0 errors, 0 warnings`.
+- **Production Build (`compile_applet` / `npm run build`)**: Clean compile (`0 errors`).

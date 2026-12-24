@@ -92,6 +92,7 @@ node /app/dist-runtime/worker.mjs &
 WORKER_PID=$!
 
 echo "[loc.al] Starting Next.js standalone server on ${HOSTNAME}:${PORT}..."
+echo "[loc.al] Target URL: ${APP_URL:-${BASE_URL:-http://localhost:${PORT}}} (health: http://127.0.0.1:${PORT}/api/health)"
 node /app/server.js &
 WEB_PID=$!
 

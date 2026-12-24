@@ -14,14 +14,14 @@ export default function NotFound() {
           Page not found
         </h1>
 
-        <p className="mt-2 text-xs leading-relaxed text-arena-fg-secondary">
+        <p className="mt-2 text-[13px] leading-relaxed text-arena-fg-secondary">
           This route, channel, or profile does not exist locally.
         </p>
 
         <div className="mt-6 flex flex-wrap items-center gap-2.5 border-t border-arena-border pt-5">
           <Link
             href="/"
-            className="inline-flex items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3.5 py-1.5 text-xs font-medium text-arena-bg transition-opacity hover:opacity-90"
+            className="inline-flex h-9 items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3.5 text-[13px] font-medium text-arena-bg transition-opacity hover:opacity-90"
           >
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Return to Feed</span>
@@ -29,7 +29,7 @@ export default function NotFound() {
 
           <Link
             href="/bridge"
-            className="inline-flex items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 py-1.5 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
+            className="inline-flex h-9 items-center gap-1.5 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 text-[13px] font-medium text-arena-fg transition-colors hover:border-arena-border-strong"
           >
             <Search className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Open Bridge</span>

@@ -75,7 +75,6 @@ import { resolveHomeNavigationFromQuery } from "@/lib/vault-navigation";
 import { cn } from "@/lib/utils";
 
 type HomeView = "feed" | "explore";
-type FeedSourceFilter = "all" | "arena" | "local";
 
 const BlockLightbox = dynamic(
   () => import("@/components/BlockLightbox").then((m) => m.BlockLightbox),
@@ -483,18 +482,15 @@ const FeedLocalBlockCard = React.memo(function FeedLocalBlockCard({
         />
       )}
 
-      {/* Unified Are.na caption footer */}
+      {/* Unified Are.na quiet single-line caption footer */}
       <div className="mt-[10px] min-h-[36px] px-[10px] text-center">
         <button
           type="button"
           onClick={handleActivate}
-          className="block w-full cursor-pointer truncate text-[13px] font-normal text-arena-fg-secondary transition-colors group-hover:text-arena-fg hover:underline"
+          className="block w-full cursor-pointer truncate text-[13px] font-normal text-arena-fg-secondary transition-colors group-hover:text-arena-fg duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)] hover:underline"
         >
           {displayTitle}
         </button>
-        <p className="mt-0.5 truncate text-xs text-arena-fg-muted">
-          {authorLabel} · {effectiveType}
-        </p>
       </div>
     </article>
   );
@@ -788,18 +784,15 @@ const FeedArenaBlockCard = React.memo(function FeedArenaBlockCard({
         />
       )}
 
-      {/* Unified Are.na caption footer */}
+      {/* Unified Are.na quiet single-line caption footer */}
       <div className="mt-[10px] min-h-[36px] px-[10px] text-center">
         <button
           type="button"
           onClick={() => onOpenLightbox(groupKey, blockIndex)}
-          className="block w-full cursor-pointer truncate text-[13px] font-normal text-arena-fg-secondary transition-colors group-hover:text-arena-fg hover:underline"
+          className="block w-full cursor-pointer truncate text-[13px] font-normal text-arena-fg-secondary transition-colors group-hover:text-arena-fg duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)] hover:underline"
         >
           {displayTitle}
         </button>
-        <p className="mt-0.5 truncate text-xs text-arena-fg-muted">
-          {authorLabel} · {block.type}
-        </p>
       </div>
     </article>
   );
@@ -817,7 +810,6 @@ export function HomeWorkspace() {
   const paramMode = searchParams.get("mode");
   const paramView = searchParams.get("view");
   const paramExplore = searchParams.get("explore");
-  const paramSource = searchParams.get("source");
 
   const resolvedNav = resolveHomeNavigationFromQuery({
     view: paramView ?? (paramMode === "discovery" ? "explore" : paramMode),
@@ -827,15 +819,12 @@ export function HomeWorkspace() {
   const urlView: HomeView = resolvedNav.view;
   const urlExploreView: "all" | "channels" | "blocks" =
     resolvedNav.exploreKind ?? "all";
-  const urlFeedSource: FeedSourceFilter =
-    paramSource === "arena" || paramSource === "local" ? paramSource : "all";
-  const urlNavSignature = `${urlView}|${urlExploreView}|${urlFeedSource}`;
+  const urlNavSignature = `${urlView}|${urlExploreView}`;
 
   const [activeView, setActiveView] = useState<HomeView>(urlView);
   const [exploreInitialView, setExploreInitialView] = useState<
     "all" | "channels" | "blocks"
   >(urlExploreView);
-  const [feedSource, setFeedSource] = useState<FeedSourceFilter>(urlFeedSource);
   const [prevUrlNavSignature, setPrevUrlNavSignature] =
     useState(urlNavSignature);
 
@@ -843,7 +832,6 @@ export function HomeWorkspace() {
     setPrevUrlNavSignature(urlNavSignature);
     setActiveView(urlView);
     setExploreInitialView(urlExploreView);
-    setFeedSource(urlFeedSource);
   }
 
   useEffect(() => {
@@ -858,8 +846,6 @@ export function HomeWorkspace() {
       });
       setActiveView(nextNav.view);
       setExploreInitialView(nextNav.exploreKind ?? "all");
-      const rawSrc = params.get("source");
-      setFeedSource(rawSrc === "arena" || rawSrc === "local" ? rawSrc : "all");
     };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
@@ -869,16 +855,11 @@ export function HomeWorkspace() {
     (next: {
       view?: HomeView;
       explore?: "all" | "channels" | "blocks";
-      source?: FeedSourceFilter;
     }) => {
       const targetView = next.view ?? activeView;
-      const targetSource = next.source ?? feedSource;
       const targetExplore = next.explore ?? exploreInitialView;
 
       setActiveView(targetView);
-      if (next.source !== undefined) {
-        setFeedSource(targetSource);
-      }
       if (next.explore !== undefined) {
         setExploreInitialView(targetExplore);
       }
@@ -889,14 +870,10 @@ export function HomeWorkspace() {
           targetView === "explore" && next.explore && next.explore !== "all"
             ? next.explore
             : undefined,
-        source:
-          targetView === "feed" && targetSource !== "all"
-            ? targetSource
-            : undefined,
       });
       syncUrlInPlace(href, "replace");
     },
-    [activeView, exploreInitialView, feedSource]
+    [activeView, exploreInitialView]
   );
 
   const cachedFeed = getCachedRoute<HomeFeedFetchPayload>(HOME_FEED_KEY)?.data;
@@ -1142,53 +1119,15 @@ export function HomeWorkspace() {
     }
   };
 
-  const effectiveSourceFilter: FeedSourceFilter = arenaConnected
-    ? feedSource
-    : "local";
-
-  const filteredLocalFeedGroups = useMemo(() => {
-    if (effectiveSourceFilter === "local") {
-      return feedGroups.filter((g) => g.channel.isOwnChannel !== false);
-    }
-    return feedGroups;
-  }, [effectiveSourceFilter, feedGroups]);
-
-  const filteredArenaFeedItems = useMemo(() => {
-    if (effectiveSourceFilter !== "arena") {
-      return activeArenaFeedItems;
-    }
-    const myArenaUserId = arenaConnection?.arenaUserId ?? null;
-    const myArenaSlug = arenaConnection?.arenaUsername?.toLowerCase() ?? null;
-    return activeArenaFeedItems.filter((item) => {
-      if (myArenaUserId !== null && item.actor.id === myArenaUserId) {
-        return false;
-      }
-      if (myArenaSlug && item.actor.slug?.toLowerCase() === myArenaSlug) {
-        return false;
-      }
-      return true;
-    });
-  }, [
-    activeArenaFeedItems,
-    arenaConnection?.arenaUserId,
-    arenaConnection?.arenaUsername,
-    effectiveSourceFilter,
-  ]);
-
   const unifiedEntries = useMemo(
-    () =>
-      mergeUnifiedFeedItems(
-        filteredLocalFeedGroups,
-        filteredArenaFeedItems,
-        effectiveSourceFilter
-      ),
-    [filteredLocalFeedGroups, filteredArenaFeedItems, effectiveSourceFilter]
+    () => mergeUnifiedFeedItems(feedGroups, activeArenaFeedItems, "all"),
+    [feedGroups, activeArenaFeedItems]
   );
 
   const feedBatch = useInfiniteScrollBatch(
     unifiedEntries.length,
     10,
-    `${effectiveSourceFilter}|${reloadTick}`,
+    `${reloadTick}`,
     activeView === "feed" && !loading
   );
 
@@ -1419,7 +1358,7 @@ export function HomeWorkspace() {
           <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
             <nav
               aria-label="Home views"
-              className="flex flex-wrap items-center gap-x-[0.5em] gap-y-1 text-[1.75rem] leading-[1.25] font-semibold tracking-[-0.015em] md:text-[2rem] max-[520px]:text-[1.25rem] max-[520px]:leading-[1.45]"
+              className="flex flex-wrap items-center gap-x-[0.45em] gap-y-1 text-[1.75rem] leading-[1.25] font-medium tracking-[-0.015em] md:text-[2rem] max-[520px]:text-[1.25rem] max-[520px]:leading-[1.45]"
             >
               <Link
                 href="/"
@@ -1427,7 +1366,7 @@ export function HomeWorkspace() {
                   e.preventDefault();
                   navigateHome({ view: "feed" });
                 }}
-                className="text-arena-fg-muted transition-colors hover:text-arena-fg"
+                className="text-arena-fg-muted transition-colors duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)] hover:text-arena-fg"
               >
                 loc.al
               </Link>
@@ -1441,7 +1380,7 @@ export function HomeWorkspace() {
                 aria-current={activeView === "feed" ? "page" : undefined}
                 onClick={() => navigateHome({ view: "feed" })}
                 className={cn(
-                  "cursor-pointer transition-colors",
+                  "cursor-pointer transition-colors duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)]",
                   activeView === "feed"
                     ? "text-arena-fg"
                     : "text-arena-fg-muted hover:text-arena-fg"
@@ -1460,7 +1399,7 @@ export function HomeWorkspace() {
                 aria-current={activeView === "explore" ? "page" : undefined}
                 onClick={() => navigateHome({ view: "explore" })}
                 className={cn(
-                  "cursor-pointer transition-colors",
+                  "cursor-pointer transition-colors duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)]",
                   activeView === "explore"
                     ? "text-arena-fg"
                     : "text-arena-fg-muted hover:text-arena-fg"
@@ -1482,58 +1421,11 @@ export function HomeWorkspace() {
                     "sort=updated&visibility=all&origin=all"
                   )
                 )}
-                className="text-arena-fg-muted transition-colors hover:text-arena-fg"
+                className="text-arena-fg-muted transition-colors duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)] hover:text-arena-fg"
               >
                 Profile
               </Link>
             </nav>
-
-            {/* Quiet inline utility controls with smooth enter/exit */}
-            <SmoothBanner
-              show={activeView === "feed" && arenaConnected}
-              bannerKey="home-feed-source"
-            >
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
-                <div
-                  role="group"
-                  aria-label="Filter feed source"
-                  className="flex items-center gap-2 text-arena-fg-muted"
-                >
-                  {(
-                    [
-                      { id: "all", label: "All" },
-                      { id: "arena", label: "Network" },
-                      { id: "local", label: "My Activity" },
-                    ] as const
-                  ).map((source, idx) => (
-                    <React.Fragment key={source.id}>
-                      {idx > 0 && (
-                        <span aria-hidden="true" className="text-arena-fg-subtle">
-                          ·
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          navigateHome({
-                            view: "feed",
-                            source: source.id,
-                          })
-                        }
-                        className={cn(
-                          "cursor-pointer whitespace-nowrap transition-colors duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
-                          feedSource === source.id
-                            ? "font-medium text-arena-fg"
-                            : "text-arena-fg-muted hover:text-arena-fg"
-                        )}
-                      >
-                        {source.label}
-                      </button>
-                    </React.Fragment>
-                  ))}
-                </div>
-              </div>
-            </SmoothBanner>
           </div>
         </section>
 
@@ -1606,7 +1498,7 @@ export function HomeWorkspace() {
           </section>
         ) : (
           <SmoothViewStage
-            viewKey={activeView === "explore" ? "explore" : `feed:${feedSource}`}
+            viewKey={activeView === "explore" ? "explore" : "feed"}
           >
             {activeView === "explore" ? (
               /* VIEW 2: ARE.NA EXPLORE (ALL / CHANNELS / BLOCKS) — mounted continuously without destructive key remounts */
@@ -1622,12 +1514,10 @@ export function HomeWorkspace() {
               /* VIEW 1: EXACT ARE.NA CENTERED CHRONOLOGICAL FEED */
               <div>
                 <SmoothBanner
-                  show={Boolean(
-                    activeArenaFeedNotice && arenaConnected && feedSource !== "local"
-                  )}
+                  show={Boolean(activeArenaFeedNotice && arenaConnected)}
                   bannerKey="home-arena-feed-notice"
                 >
-                  {activeArenaFeedNotice && arenaConnected && feedSource !== "local" && (
+                  {activeArenaFeedNotice && arenaConnected && (
                     <div className="pt-6">
                       <div className="mx-auto max-w-3xl rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-4 py-2.5 text-center text-xs text-arena-fg-muted">
                         {activeArenaFeedNotice}
@@ -1677,7 +1567,7 @@ export function HomeWorkspace() {
                 </div>
               </div>
             ) : (
-              <div className="divide-y divide-arena-border">
+              <div className="divide-y divide-arena-border/65">
                 {(() => {
                   const entryOffsets: number[] = [];
                   let cardCursor = 0;
@@ -1700,8 +1590,8 @@ export function HomeWorkspace() {
                         className="py-[var(--arena-section-gap)]"
                       >
                         {/* Centered Are.na Activity Header */}
-                        <div className="mx-auto flex max-w-3xl flex-col items-center gap-[5px] text-center">
-                          <p className="arena-wrap-anywhere text-[1.5rem] leading-[1.25] text-arena-fg-secondary max-[520px]:text-[1.15rem]">
+                        <div className="mx-auto flex max-w-3xl flex-col items-center gap-[4px] text-center">
+                          <p className="arena-wrap-anywhere text-[1.25rem] leading-[1.35] font-normal text-arena-fg-secondary min-[521px]:text-[1.375rem] max-[520px]:text-[1.125rem]">
                             <Link
                               href={`/${encodeURIComponent(group.actorUsername)}`}
                               {...createRoutePrefetchHandlers(
@@ -1710,7 +1600,7 @@ export function HomeWorkspace() {
                                   "sort=updated&visibility=all&origin=all"
                                 )
                               )}
-                              className="font-bold text-arena-fg hover:underline"
+                              className="font-semibold text-arena-fg transition-colors duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)] hover:underline"
                             >
                               {group.actorFullName || group.actorUsername}
                             </Link>{" "}
@@ -1727,7 +1617,7 @@ export function HomeWorkspace() {
                                 channelRouteKey(group.channel.slug)
                               )}
                               className={cn(
-                                "inline-flex items-baseline gap-1.5 font-bold hover:underline",
+                                "inline-flex items-baseline gap-1.5 font-semibold transition-colors duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)] hover:underline",
                                 VISIBILITY_TEXT[group.channel.visibility]
                               )}
                             >
@@ -1741,7 +1631,7 @@ export function HomeWorkspace() {
                             </Link>
                           </p>
 
-                          <p className="text-[0.78125rem] leading-[1.35] text-arena-fg-muted">
+                          <p className="text-xs leading-[1.35] text-arena-fg-muted">
                             {formatFeedTimestamp(group.latestConnectedAt)}
                           </p>
                         </div>
@@ -1814,11 +1704,11 @@ export function HomeWorkspace() {
                       className="py-[var(--arena-section-gap)]"
                     >
                       {/* Centered Are.na Activity Header */}
-                      <div className="mx-auto flex max-w-3xl flex-col items-center gap-[5px] text-center">
-                        <p className="arena-wrap-anywhere text-[1.5rem] leading-[1.25] text-arena-fg-secondary max-[520px]:text-[1.15rem]">
+                      <div className="mx-auto flex max-w-3xl flex-col items-center gap-[4px] text-center">
+                        <p className="arena-wrap-anywhere text-[1.25rem] leading-[1.35] font-normal text-arena-fg-secondary min-[521px]:text-[1.375rem] max-[520px]:text-[1.125rem]">
                           <Link
                             href={actorHref}
-                            className="font-bold text-arena-fg hover:underline"
+                            className="font-semibold text-arena-fg transition-colors duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)] hover:underline"
                           >
                             {group.actor.name}
                           </Link>{" "}
@@ -1835,7 +1725,7 @@ export function HomeWorkspace() {
                               <Link
                                 href={targetChannelHref}
                                 className={cn(
-                                  "font-bold hover:underline",
+                                  "font-semibold transition-colors duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)] hover:underline",
                                   VISIBILITY_TEXT[targetChannel.visibility]
                                 )}
                               >
@@ -1849,14 +1739,14 @@ export function HomeWorkspace() {
                                 <Link
                                   href={targetChannelHref}
                                   className={cn(
-                                    "font-bold hover:underline",
+                                    "font-semibold transition-colors duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)] hover:underline",
                                     VISIBILITY_TEXT[targetChannel.visibility]
                                   )}
                                 >
                                   {targetChannel.title}
                                 </Link>
                               ) : group.subjectLabel ? (
-                                <span className="font-bold text-arena-fg">
+                                <span className="font-semibold text-arena-fg">
                                   {group.subjectLabel}
                                 </span>
                               ) : null}
@@ -1864,12 +1754,8 @@ export function HomeWorkspace() {
                           )}
                         </p>
 
-                        <p className="flex flex-wrap items-center justify-center gap-x-2 text-[0.78125rem] leading-[1.35] text-arena-fg-muted">
-                          <span>{formatFeedTimestamp(group.latestCreatedAt)}</span>
-                          <span aria-hidden="true" className="text-arena-fg-subtle">
-                            ·
-                          </span>
-                          <span>Are.na</span>
+                        <p className="text-xs leading-[1.35] text-arena-fg-muted">
+                          {formatFeedTimestamp(group.latestCreatedAt)}
                         </p>
                       </div>
 
@@ -1918,10 +1804,7 @@ export function HomeWorkspace() {
             )}
 
             {(feedBatch.hasMore ||
-              (arenaConnected &&
-                effectiveSourceFilter !== "local" &&
-                arenaHasMore &&
-                arenaNextCursor)) && (
+              (arenaConnected && arenaHasMore && arenaNextCursor)) && (
               <InfiniteScrollSentinel
                 onIntersect={() => {
                   if (feedBatch.hasMore) {
@@ -1930,7 +1813,6 @@ export function HomeWorkspace() {
                   }
                   if (
                     arenaConnected &&
-                    effectiveSourceFilter !== "local" &&
                     arenaHasMore &&
                     arenaNextCursor &&
                     !arenaFeedLoadingMore
@@ -1944,23 +1826,20 @@ export function HomeWorkspace() {
             )}
 
             {/* Cursor continuation fallback for Live Are.na Feed */}
-            {arenaConnected &&
-              effectiveSourceFilter !== "local" &&
-              arenaHasMore &&
-              arenaNextCursor && (
-                <div className="border-t border-arena-surface py-8 text-center">
-                  <button
-                    type="button"
-                    disabled={arenaFeedLoadingMore}
-                    onClick={() => void handleLoadMoreArenaFeed()}
-                    className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
-                  >
-                    {arenaFeedLoadingMore
-                      ? "Loading older Are.na activity..."
-                      : "Load more Are.na activity"}
-                  </button>
-                </div>
-              )}
+            {arenaConnected && arenaHasMore && arenaNextCursor && (
+              <div className="border-t border-arena-surface py-8 text-center">
+                <button
+                  type="button"
+                  disabled={arenaFeedLoadingMore}
+                  onClick={() => void handleLoadMoreArenaFeed()}
+                  className="cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-4 py-2 text-xs font-medium text-arena-fg transition-colors duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)] hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
+                >
+                  {arenaFeedLoadingMore
+                    ? "Loading older Are.na activity..."
+                    : "Load more Are.na activity"}
+                </button>
+              </div>
+            )}
           </div>
             )}
           </SmoothViewStage>

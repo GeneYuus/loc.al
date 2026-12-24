@@ -23,3 +23,7 @@ bun.lock
 .github
 .tmp-*
 gif-key
+README.md
+LICENSE
+docs
+docker-compose.yml

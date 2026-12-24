@@ -1,0 +1,98 @@
+# loc.al - Standalone Generic Docker Compose Stack (Pull-Only GHCR Default)
+#
+# Quick start:
+#   1. Copy .env.example to .env and set strong secrets for:
+#        LOC_AL_DB_PASSWORD, SESSION_ENCRYPTION_KEY, LOCAL_API_KEY
+#   2. On Linux/NAS hosts, ensure the media mount is writable by uid 1001:
+#        mkdir -p ./data/postgres ./data/redis ./data/media
+#        sudo chown -R 1001:1001 ./data/media
+#   3. Start all three services:
+#        docker compose up -d
+#   4. Verify health:
+#        curl -fsS http://localhost:3080/api/health
+#
+# Full guide: docs/DOCKER_SETUP.md
+# Existing home server / custom stack? See docs/LLM_SERVER_MAPPER.md
+
+services:
+  loc-al-db:
+    image: postgres:17-alpine
+    container_name: loc-al-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${PGUSER:-loc_al}
+      POSTGRES_PASSWORD: ${LOC_AL_DB_PASSWORD:-change_me_strong_password}
+      POSTGRES_DB: ${PGDATABASE:-loc_al}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ${LOC_AL_DATA_DIR:-./data}/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PGUSER:-loc_al} -d ${PGDATABASE:-loc_al}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  loc-al-redis:
+    image: redis:7-alpine
+    container_name: loc-al-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - ${LOC_AL_DATA_DIR:-./data}/redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  loc-al:
+    image: "${LOC_AL_IMAGE:-ghcr.io/geneyuus/loc.al:latest}"
+    container_name: loc-al
+    restart: unless-stopped
+    depends_on:
+      loc-al-db:
+        condition: service_healthy
+      loc-al-redis:
+        condition: service_healthy
+    ports:
+      - "${LOC_AL_BIND_HOST:-0.0.0.0}:${LOC_AL_PORT:-3080}:3080"
+    deploy:
+      resources:
+        reservations:
+          memory: 512M
+        limits:
+          memory: "${LOC_AL_MEMORY_LIMIT:-4G}"
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: "${LOC_AL_NODE_OPTIONS:---max-old-space-size=2048}"
+      PORT: "3080"
+      HOSTNAME: "0.0.0.0"
+      TZ: "${TZ:-UTC}"
+      BASE_URL: "${BASE_URL:-http://localhost:3080}"
+      APP_URL: "${APP_URL:-${BASE_URL:-http://localhost:3080}}"
+      DATABASE_URL: "postgresql://${PGUSER:-loc_al}:${LOC_AL_DB_PASSWORD:-change_me_strong_password}@loc-al-db:5432/${PGDATABASE:-loc_al}"
+      REDIS_URL: "redis://loc-al-redis:6379"
+      MEDIA_ROOT: "/data/media"
+      MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-50}"
+      LOCAL_OWNER_USERNAME: "${LOCAL_OWNER_USERNAME:-local}"
+      LOCAL_OWNER_FULL_NAME: "${LOCAL_OWNER_FULL_NAME:-Local Owner}"
+      ARENA_ACCESS_TOKEN: "${ARENA_ACCESS_TOKEN:-}"
+      ARENA_USER_AGENT: "${ARENA_USER_AGENT:-loc.al/1.0 (+https://github.com/GeneYuus/loc.al)}"
+      SESSION_ENCRYPTION_KEY: "${SESSION_ENCRYPTION_KEY:-}"
+      ALLOW_PUBLIC_REGISTRATION: "${ALLOW_PUBLIC_REGISTRATION:-true}"
+      ARENA_OAUTH_CLIENT_ID: "${ARENA_OAUTH_CLIENT_ID:-}"
+      ARENA_OAUTH_CLIENT_SECRET: "${ARENA_OAUTH_CLIENT_SECRET:-}"
+      LOCAL_API_KEY: "${LOCAL_API_KEY:-}"
+      DISCOVERY_CACHE_MAX_GB: "${DISCOVERY_CACHE_MAX_GB:-10}"
+      MINIFLUX_URL: "${MINIFLUX_URL:-}"
+      MINIFLUX_API_KEY: "${MINIFLUX_API_KEY:-}"
+      TRUST_PROXY_HEADERS: "${TRUST_PROXY_HEADERS:-false}"
+      ALLOW_IFRAME_EMBED: "${ALLOW_IFRAME_EMBED:-false}"
+    volumes:
+      - ${LOC_AL_DATA_DIR:-./data}/media:/data/media
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3080/api/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3

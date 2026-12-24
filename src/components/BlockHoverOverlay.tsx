@@ -28,9 +28,11 @@ export interface BlockHoverOverlayProps {
 }
 
 /**
- * Unified minimal Are.na borderless hover overlay shared across Channel, Home Feed,
- * and Are.na Hub block cards. Gates pointer events while opacity-0 so touch taps
- * never hit invisible buttons and stops keyboard propagation to parent card roles.
+ * Unified minimal Are.na archival hover overlay shared across Channel, Home Feed,
+ * and Explore block cards. Uses a symmetric, low-jerk opacity curve so moving the
+ * pointer off and back onto a card mid-fade reverses fluidly without snapping.
+ * Gates pointer events while opacity-0 so touch taps never hit invisible buttons
+ * and stops keyboard propagation to parent card roles.
  */
 export function BlockHoverOverlay({
   active,
@@ -54,7 +56,7 @@ export function BlockHoverOverlay({
   return (
     <div
       className={cn(
-        "pointer-events-none absolute inset-0 z-20 flex flex-col justify-between bg-gradient-to-b from-black/55 via-black/15 to-black/75 p-2.5 transition-opacity duration-150",
+        "pointer-events-none absolute inset-0 z-20 flex flex-col justify-between bg-gradient-to-b from-black/32 via-black/18 to-black/60 p-2.5 transition-opacity duration-[230ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
         active
           ? "opacity-100"
           : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
@@ -69,7 +71,7 @@ export function BlockHoverOverlay({
               aria-hidden="true"
               className={cn(
                 interactivePointerClass,
-                "hidden [@media(hover:hover)_and_(pointer:fine)]:inline-flex cursor-grab items-center justify-center p-1 text-white/75 transition-colors hover:text-white active:cursor-grabbing"
+                "hidden [@media(hover:hover)_and_(pointer:fine)]:inline-flex cursor-grab items-center justify-center p-1 text-white/80 transition-colors duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)] hover:text-white active:cursor-grabbing"
               )}
             >
               <GripVertical className="h-4 w-4" aria-hidden="true" />
@@ -90,7 +92,7 @@ export function BlockHoverOverlay({
               onClick={onMenuToggle}
               className={cn(
                 interactivePointerClass,
-                "inline-flex min-h-[32px] min-w-[32px] cursor-pointer items-center justify-center p-1 text-white/85 transition-colors hover:text-white"
+                "inline-flex min-h-[32px] min-w-[32px] cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] p-1 text-white/85 transition-colors duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-black/25 hover:text-white"
               )}
             >
               <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
@@ -106,7 +108,7 @@ export function BlockHoverOverlay({
               aria-label={externalAriaLabel}
               className={cn(
                 interactivePointerClass,
-                "inline-flex min-h-[32px] min-w-[32px] cursor-pointer items-center justify-center p-1 text-white/85 transition-colors hover:text-white"
+                "inline-flex min-h-[32px] min-w-[32px] cursor-pointer items-center justify-center rounded-[var(--arena-radius-1)] p-1 text-white/85 transition-colors duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-black/25 hover:text-white"
               )}
             >
               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
@@ -115,7 +117,7 @@ export function BlockHoverOverlay({
         </div>
       </div>
 
-      {/* Bottom-center: borderless Connect trigger + author & relative timestamp */}
+      {/* Bottom-center: restrained Are.na Connect trigger + quiet author & relative timestamp */}
       <div className="flex flex-col items-center gap-1 pb-0.5 text-center">
         <button
           ref={connectTriggerRef}
@@ -125,7 +127,7 @@ export function BlockHoverOverlay({
           onClick={onConnectToggle}
           className={cn(
             interactivePointerClass,
-            "inline-flex cursor-pointer items-center justify-center gap-1.5 px-2 py-1 text-[13px] font-semibold tracking-tight text-white transition-opacity hover:opacity-80"
+            "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[var(--arena-radius-1)] px-2.5 py-1 text-[13px] font-semibold tracking-tight text-white transition-[background-color,opacity] duration-[220ms] ease-[cubic-bezier(0.32,0.72,0,1)] hover:bg-black/25"
           )}
         >
           <span>Connect</span>
@@ -133,7 +135,7 @@ export function BlockHoverOverlay({
         </button>
 
         {(authorLabel || timestampLabel) && (
-          <div className="flex max-w-full flex-col items-center text-[11px] leading-snug text-white/75">
+          <div className="flex max-w-full flex-col items-center text-[11px] leading-snug text-white/80">
             {authorLabel && (
               <span className="max-w-full truncate">
                 Added by {authorLabel}

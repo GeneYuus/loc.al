@@ -133,9 +133,9 @@ describe("Pass 67 — True Are.na Scale: 315px Grid Rhythm, Confident TopBar & T
     assert.match(followingWs, /inline-flex items-center gap-1\.5 text-\[13px\] text-arena-fg-muted/);
     assert.match(followingWs, /inline-flex h-9 cursor-pointer items-center gap-1\.5 whitespace-nowrap rounded-\[var\(--arena-radius-1\)\] border border-arena-border bg-arena-bg px-3\.5 text-\[13px\]/);
 
-    // HomeWorkspace: 28-32px breadcrumb & text-sm source filter
-    assert.match(homeWs, /text-\[1\.75rem\] leading-\[1\.25\] font-semibold tracking-\[-0\.015em\] md:text-\[2rem\]/);
-    assert.match(homeWs, /flex flex-wrap items-center gap-x-4 gap-y-2 text-sm/);
+    // HomeWorkspace: 28-32px calm Are.na breadcrumb (source filter removed in Pass 72)
+    assert.match(homeWs, /text-\[1\.75rem\] leading-\[1\.25\] font-medium tracking-\[-0\.015em\] md:text-\[2rem\]/);
+    assert.doesNotMatch(homeWs, /Filter feed source/);
   });
 
   it("lifts MarkdownProse compact mode to text-sm (zero text-xs override) and renders BlockLightbox descriptions without compact", () => {

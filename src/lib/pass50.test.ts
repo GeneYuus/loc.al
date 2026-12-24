@@ -96,7 +96,7 @@ describe("Pass 50: Seamless Are.na desktop canvas header & subtle frosted-glass 
     ]) {
       const block = extractCssBlock(css, selector);
       assert.match(block, /--spec-pill-bg:/, `${selector} must define --spec-pill-bg`);
-      assert.match(block, /--spec-pill-filter:\s*blur\(12px\)\s*saturate\(108%\);/, `${selector} must use subtle 12px pill frost`);
+      assert.match(block, /--spec-pill-filter:\s*blur\(10px\)\s*saturate\(104%\);/, `${selector} must use subtle 10px pill frost`);
       assert.match(block, /--spec-pill-border:/, `${selector} must define --spec-pill-border`);
       assert.match(block, /--spec-pill-rim-top:/, `${selector} must define --spec-pill-rim-top`);
       assert.match(block, /--spec-pill-rim-side:/, `${selector} must define --spec-pill-rim-side`);

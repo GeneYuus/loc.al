@@ -74,8 +74,8 @@ describe("Pass 38 — Borderless Are.na Canvas, Underlined Filter Rails & Profil
     const rail = readSrc("src/components/ArenaFilterRail.tsx");
 
     assert.match(rail, /export function ArenaFilterRail/);
-    assert.match(rail, /border-b border-arena-border pb-1\.5/);
-    assert.match(rail, /border-l border-arena-border pl-2\.5/);
+    assert.match(rail, /border-b border-arena-border(?:\/80)? pb-1\.5/);
+    assert.match(rail, /border-l border-arena-border(?:\/80)? pl-(?:2\.5|3)/);
     assert.doesNotMatch(rail, /border-l-2/);
     assert.match(rail, /h-\[5px\] w-\[5px\] rounded-full bg-arena-fg/);
     assert.match(rail, /(?:h-9|h-\[36px\])[\s\S]*?bg-arena-surface[\s\S]*?px-3\.5/);

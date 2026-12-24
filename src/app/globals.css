@@ -95,32 +95,32 @@
   /* @aredotna/tokens optical blend mode (light) */
   --arena-blend: multiply;
 
-  /* Restrained Monochrome Specular FX & Frosted Glass tokens (light — Pass 45) */
-  --spec-popover-bg: rgba(255, 255, 255, 0.78);
-  --spec-modal-bg: rgba(255, 255, 255, 0.84);
-  --spec-pill-bg: rgba(255, 255, 255, 0.56);
-  --spec-popover-filter: blur(14px) saturate(110%);
-  --spec-modal-filter: blur(18px) saturate(112%);
-  --spec-pill-filter: blur(12px) saturate(108%);
-  --spec-border: rgba(0, 0, 0, 0.08);
-  --spec-pill-border: rgba(0, 0, 0, 0.065);
-  --spec-rim-top: rgba(255, 255, 255, 0.78);
-  --spec-rim-side: rgba(255, 255, 255, 0.28);
-  --spec-rim-bottom: rgba(0, 0, 0, 0.04);
-  --spec-pill-rim-top: rgba(255, 255, 255, 0.62);
-  --spec-pill-rim-side: rgba(255, 255, 255, 0.20);
-  --spec-pill-rim-bottom: rgba(0, 0, 0, 0.03);
-  --spec-sheen-peak: rgba(255, 255, 255, 0.24);
-  --spec-sheen-mid: rgba(255, 255, 255, 0.08);
+  /* Flatter Archival Vellum & Restrained Specular FX tokens (light — Pass 72) */
+  --spec-popover-bg: rgba(255, 255, 255, 0.94);
+  --spec-modal-bg: rgba(255, 255, 255, 0.96);
+  --spec-pill-bg: rgba(255, 255, 255, 0.84);
+  --spec-popover-filter: blur(10px) saturate(104%);
+  --spec-modal-filter: blur(12px) saturate(105%);
+  --spec-pill-filter: blur(10px) saturate(104%);
+  --spec-border: rgba(0, 0, 0, 0.11);
+  --spec-pill-border: rgba(0, 0, 0, 0.09);
+  --spec-rim-top: rgba(255, 255, 255, 0.36);
+  --spec-rim-side: rgba(255, 255, 255, 0.12);
+  --spec-rim-bottom: rgba(0, 0, 0, 0.03);
+  --spec-pill-rim-top: rgba(255, 255, 255, 0.30);
+  --spec-pill-rim-side: rgba(255, 255, 255, 0.10);
+  --spec-pill-rim-bottom: rgba(0, 0, 0, 0.025);
+  --spec-sheen-peak: rgba(255, 255, 255, 0.11);
+  --spec-sheen-mid: rgba(255, 255, 255, 0.035);
   --spec-shadow-popover:
-    0 8px 20px -8px rgba(0, 0, 0, 0.09),
-    0 1px 3px rgba(0, 0, 0, 0.05);
-  --spec-shadow-modal:
-    0 16px 36px -12px rgba(0, 0, 0, 0.12),
-    0 2px 6px rgba(0, 0, 0, 0.05);
-  --spec-shadow-pill:
-    0 4px 16px -6px rgba(0, 0, 0, 0.08),
+    0 4px 14px -4px rgba(0, 0, 0, 0.07),
     0 1px 2px rgba(0, 0, 0, 0.04);
+  --spec-shadow-modal:
+    0 10px 26px -8px rgba(0, 0, 0, 0.10),
+    0 1px 4px rgba(0, 0, 0, 0.04);
+  --spec-shadow-pill:
+    0 3px 12px -4px rgba(0, 0, 0, 0.07),
+    0 1px 2px rgba(0, 0, 0, 0.035);
 
   --arena-glass-bg: var(--spec-popover-bg);
   --arena-glass-bg-elevated: var(--spec-modal-bg);
@@ -175,32 +175,32 @@
   /* @aredotna/tokens optical blend mode (dark) */
   --arena-blend: screen;
 
-  /* Restrained Monochrome Specular FX & Frosted Glass tokens (dark — Pass 45) */
-  --spec-popover-bg: rgba(18, 18, 20, 0.78);
-  --spec-modal-bg: rgba(16, 16, 18, 0.84);
-  --spec-pill-bg: rgba(20, 20, 22, 0.52);
-  --spec-popover-filter: blur(14px) saturate(112%);
-  --spec-modal-filter: blur(18px) saturate(115%);
-  --spec-pill-filter: blur(12px) saturate(108%);
-  --spec-border: rgba(255, 255, 255, 0.09);
-  --spec-pill-border: rgba(255, 255, 255, 0.075);
-  --spec-rim-top: rgba(255, 255, 255, 0.18);
-  --spec-rim-side: rgba(255, 255, 255, 0.06);
-  --spec-rim-bottom: rgba(255, 255, 255, 0.015);
-  --spec-pill-rim-top: rgba(255, 255, 255, 0.13);
-  --spec-pill-rim-side: rgba(255, 255, 255, 0.045);
-  --spec-pill-rim-bottom: rgba(255, 255, 255, 0.01);
-  --spec-sheen-peak: rgba(255, 255, 255, 0.07);
-  --spec-sheen-mid: rgba(255, 255, 255, 0.02);
+  /* Flatter Archival Vellum & Restrained Specular FX tokens (dark — Pass 72) */
+  --spec-popover-bg: rgba(18, 18, 18, 0.94);
+  --spec-modal-bg: rgba(16, 16, 16, 0.96);
+  --spec-pill-bg: rgba(20, 20, 20, 0.84);
+  --spec-popover-filter: blur(10px) saturate(104%);
+  --spec-modal-filter: blur(12px) saturate(105%);
+  --spec-pill-filter: blur(10px) saturate(104%);
+  --spec-border: rgba(255, 255, 255, 0.12);
+  --spec-pill-border: rgba(255, 255, 255, 0.10);
+  --spec-rim-top: rgba(255, 255, 255, 0.09);
+  --spec-rim-side: rgba(255, 255, 255, 0.03);
+  --spec-rim-bottom: rgba(255, 255, 255, 0.01);
+  --spec-pill-rim-top: rgba(255, 255, 255, 0.075);
+  --spec-pill-rim-side: rgba(255, 255, 255, 0.025);
+  --spec-pill-rim-bottom: rgba(255, 255, 255, 0.008);
+  --spec-sheen-peak: rgba(255, 255, 255, 0.035);
+  --spec-sheen-mid: rgba(255, 255, 255, 0.01);
   --spec-shadow-popover:
-    0 10px 24px -8px rgba(0, 0, 0, 0.44),
-    0 1px 4px rgba(0, 0, 0, 0.28);
+    0 6px 18px -6px rgba(0, 0, 0, 0.36),
+    0 1px 3px rgba(0, 0, 0, 0.22);
   --spec-shadow-modal:
-    0 18px 40px -12px rgba(0, 0, 0, 0.54),
-    0 2px 8px rgba(0, 0, 0, 0.32);
+    0 12px 30px -10px rgba(0, 0, 0, 0.44),
+    0 1px 5px rgba(0, 0, 0, 0.26);
   --spec-shadow-pill:
-    0 6px 18px -6px rgba(0, 0, 0, 0.34),
-    0 1px 3px rgba(0, 0, 0, 0.20);
+    0 4px 14px -5px rgba(0, 0, 0, 0.28),
+    0 1px 2px rgba(0, 0, 0, 0.18);
 
   --arena-glass-bg: var(--spec-popover-bg);
   --arena-glass-bg-elevated: var(--spec-modal-bg);
@@ -254,32 +254,32 @@
   /* @aredotna/tokens optical blend mode (dawn) */
   --arena-blend: multiply;
 
-  /* Restrained Monochrome Specular FX & Frosted Glass tokens (dawn — Pass 45) */
-  --spec-popover-bg: rgba(245, 241, 240, 0.80);
-  --spec-modal-bg: rgba(248, 244, 243, 0.86);
-  --spec-pill-bg: rgba(245, 241, 240, 0.58);
-  --spec-popover-filter: blur(14px) saturate(110%);
-  --spec-modal-filter: blur(18px) saturate(112%);
-  --spec-pill-filter: blur(12px) saturate(108%);
-  --spec-border: rgba(52, 44, 42, 0.09);
-  --spec-pill-border: rgba(52, 44, 42, 0.07);
-  --spec-rim-top: rgba(255, 253, 251, 0.76);
-  --spec-rim-side: rgba(255, 252, 250, 0.26);
-  --spec-rim-bottom: rgba(52, 44, 42, 0.045);
-  --spec-pill-rim-top: rgba(255, 253, 251, 0.60);
-  --spec-pill-rim-side: rgba(255, 252, 250, 0.18);
-  --spec-pill-rim-bottom: rgba(52, 44, 42, 0.03);
-  --spec-sheen-peak: rgba(255, 253, 251, 0.24);
-  --spec-sheen-mid: rgba(255, 253, 251, 0.08);
+  /* Flatter Archival Vellum & Restrained Specular FX tokens (dawn — Pass 72) */
+  --spec-popover-bg: rgba(245, 241, 240, 0.94);
+  --spec-modal-bg: rgba(248, 244, 243, 0.96);
+  --spec-pill-bg: rgba(245, 241, 240, 0.85);
+  --spec-popover-filter: blur(10px) saturate(104%);
+  --spec-modal-filter: blur(12px) saturate(105%);
+  --spec-pill-filter: blur(10px) saturate(104%);
+  --spec-border: rgba(52, 44, 42, 0.12);
+  --spec-pill-border: rgba(52, 44, 42, 0.095);
+  --spec-rim-top: rgba(255, 253, 251, 0.34);
+  --spec-rim-side: rgba(255, 252, 250, 0.11);
+  --spec-rim-bottom: rgba(52, 44, 42, 0.03);
+  --spec-pill-rim-top: rgba(255, 253, 251, 0.28);
+  --spec-pill-rim-side: rgba(255, 252, 250, 0.09);
+  --spec-pill-rim-bottom: rgba(52, 44, 42, 0.025);
+  --spec-sheen-peak: rgba(255, 253, 251, 0.11);
+  --spec-sheen-mid: rgba(255, 253, 251, 0.035);
   --spec-shadow-popover:
-    0 8px 20px -8px rgba(52, 44, 42, 0.10),
-    0 1px 3px rgba(52, 44, 42, 0.05);
-  --spec-shadow-modal:
-    0 16px 36px -12px rgba(52, 44, 42, 0.13),
-    0 2px 6px rgba(52, 44, 42, 0.06);
-  --spec-shadow-pill:
-    0 4px 16px -6px rgba(52, 44, 42, 0.09),
+    0 4px 14px -4px rgba(52, 44, 42, 0.08),
     0 1px 2px rgba(52, 44, 42, 0.04);
+  --spec-shadow-modal:
+    0 10px 26px -8px rgba(52, 44, 42, 0.11),
+    0 1px 4px rgba(52, 44, 42, 0.045);
+  --spec-shadow-pill:
+    0 3px 12px -4px rgba(52, 44, 42, 0.075),
+    0 1px 2px rgba(52, 44, 42, 0.035);
 
   --arena-glass-bg: var(--spec-popover-bg);
   --arena-glass-bg-elevated: var(--spec-modal-bg);
@@ -333,32 +333,32 @@
   /* @aredotna/tokens optical blend mode (dusk) */
   --arena-blend: screen;
 
-  /* Restrained Monochrome Specular FX & Frosted Glass tokens (dusk — Pass 45) */
-  --spec-popover-bg: rgba(26, 25, 34, 0.80);
-  --spec-modal-bg: rgba(24, 23, 32, 0.86);
-  --spec-pill-bg: rgba(28, 27, 36, 0.54);
-  --spec-popover-filter: blur(14px) saturate(112%);
-  --spec-modal-filter: blur(18px) saturate(115%);
-  --spec-pill-filter: blur(12px) saturate(108%);
-  --spec-border: rgba(231, 219, 240, 0.10);
-  --spec-pill-border: rgba(231, 219, 240, 0.08);
-  --spec-rim-top: rgba(231, 219, 240, 0.19);
-  --spec-rim-side: rgba(231, 219, 240, 0.07);
-  --spec-rim-bottom: rgba(231, 219, 240, 0.015);
-  --spec-pill-rim-top: rgba(231, 219, 240, 0.14);
-  --spec-pill-rim-side: rgba(231, 219, 240, 0.05);
-  --spec-pill-rim-bottom: rgba(231, 219, 240, 0.01);
-  --spec-sheen-peak: rgba(231, 219, 240, 0.075);
-  --spec-sheen-mid: rgba(231, 219, 240, 0.025);
+  /* Flatter Archival Vellum & Restrained Specular FX tokens (dusk — Pass 72) */
+  --spec-popover-bg: rgba(24, 24, 32, 0.94);
+  --spec-modal-bg: rgba(22, 22, 30, 0.96);
+  --spec-pill-bg: rgba(26, 26, 34, 0.85);
+  --spec-popover-filter: blur(10px) saturate(104%);
+  --spec-modal-filter: blur(12px) saturate(105%);
+  --spec-pill-filter: blur(10px) saturate(104%);
+  --spec-border: rgba(231, 219, 240, 0.13);
+  --spec-pill-border: rgba(231, 219, 240, 0.10);
+  --spec-rim-top: rgba(231, 219, 240, 0.095);
+  --spec-rim-side: rgba(231, 219, 240, 0.035);
+  --spec-rim-bottom: rgba(231, 219, 240, 0.01);
+  --spec-pill-rim-top: rgba(231, 219, 240, 0.075);
+  --spec-pill-rim-side: rgba(231, 219, 240, 0.025);
+  --spec-pill-rim-bottom: rgba(231, 219, 240, 0.008);
+  --spec-sheen-peak: rgba(231, 219, 240, 0.035);
+  --spec-sheen-mid: rgba(231, 219, 240, 0.012);
   --spec-shadow-popover:
-    0 10px 24px -8px rgba(0, 0, 0, 0.42),
-    0 1px 4px rgba(0, 0, 0, 0.24);
+    0 6px 18px -6px rgba(0, 0, 0, 0.34),
+    0 1px 3px rgba(0, 0, 0, 0.20);
   --spec-shadow-modal:
-    0 18px 40px -12px rgba(0, 0, 0, 0.50),
-    0 2px 8px rgba(0, 0, 0, 0.28);
+    0 12px 30px -10px rgba(0, 0, 0, 0.42),
+    0 1px 5px rgba(0, 0, 0, 0.24);
   --spec-shadow-pill:
-    0 6px 18px -6px rgba(0, 0, 0, 0.32),
-    0 1px 3px rgba(0, 0, 0, 0.18);
+    0 4px 14px -5px rgba(0, 0, 0, 0.26),
+    0 1px 2px rgba(0, 0, 0, 0.16);
 
   --arena-glass-bg: var(--spec-popover-bg);
   --arena-glass-bg-elevated: var(--spec-modal-bg);
@@ -570,8 +570,8 @@
     color: var(--arena-fg-secondary);
     cursor: pointer;
     text-align: left;
-    transition: background-color 130ms cubic-bezier(0.2, 0, 0, 1),
-      color 130ms cubic-bezier(0.2, 0, 0, 1);
+    transition: background-color 200ms cubic-bezier(0.32, 0.72, 0, 1),
+      color 200ms cubic-bezier(0.32, 0.72, 0, 1);
   }
 
   .arena-settings-nav-item:hover {
@@ -623,8 +623,8 @@
     line-height: 1.45;
     color: var(--arena-fg);
     border: 1px solid transparent;
-    transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
-      border-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+    transition: background-color 220ms cubic-bezier(0.32, 0.72, 0, 1),
+      border-color 220ms cubic-bezier(0.32, 0.72, 0, 1);
   }
 
   .arena-settings-input::placeholder {
@@ -682,9 +682,9 @@
     line-height: 1;
     white-space: nowrap;
     cursor: pointer;
-    transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
-      border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
-      opacity 150ms cubic-bezier(0.16, 1, 0.3, 1);
+    transition: background-color 220ms cubic-bezier(0.32, 0.72, 0, 1),
+      border-color 220ms cubic-bezier(0.32, 0.72, 0, 1),
+      opacity 220ms cubic-bezier(0.32, 0.72, 0, 1);
   }
 
   .arena-settings-btn:disabled {
@@ -708,8 +708,8 @@
     align-items: center;
     justify-content: space-between;
     gap: 15px;
-    transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
-      border-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+    transition: background-color 220ms cubic-bezier(0.32, 0.72, 0, 1),
+      border-color 220ms cubic-bezier(0.32, 0.72, 0, 1);
   }
 
   .arena-settings-card[data-active="true"] {
@@ -750,7 +750,7 @@
     mask-composite: exclude;
   }
 
-  /* Opt-in rAF-throttled subtle monochrome pointer specular sheen */
+  /* Opt-in critically-damped rAF pointer specular sheen (no CSS opacity lag fighting rAF damping) */
   .arena-spec-surface[data-spec-reactive="true"]::after {
     content: "";
     position: absolute;
@@ -765,7 +765,6 @@
       transparent 72%
     );
     opacity: var(--spec-active, 0);
-    transition: opacity 220ms cubic-bezier(0.2, 0, 0, 1);
   }
 
   .arena-spec-popover {
@@ -868,7 +867,7 @@
     border: 1px solid var(--arena-border);
     border-radius: var(--arena-radius-1);
     background-color: var(--arena-bg);
-    transition: border-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+    transition: border-color 220ms cubic-bezier(0.32, 0.72, 0, 1);
   }
 
   .arena-block-frame:hover {
