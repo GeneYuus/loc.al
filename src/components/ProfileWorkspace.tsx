@@ -27,6 +27,7 @@ import {
 } from "@/components/SmoothTransitions";
 import { formatRelativeTime } from "@/components/settings/settings-types";
 import { seedBlockPreviews } from "@/lib/block-cache";
+import { formatStableDate, resolveSocialCount } from "@/lib/count-utils";
 import { subscribeBlockCreatedEvent } from "@/lib/create-flow";
 import { toMediaUrl } from "@/lib/media-url";
 import {
@@ -114,10 +115,7 @@ function parseFollowingType(rawType: string | null | undefined): FollowingFilter
 }
 
 function formatJoinedDate(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString(undefined, { month: "short", year: "numeric" });
+  return formatStableDate(iso, "monthYear") || "—";
 }
 
 function resolveProfileAvatarSrc(
@@ -660,6 +658,10 @@ export function ProfileWorkspace({
       setDbUnavailable(false);
     }
     if (usernameChanged) {
+      setLiveSocialCounts(null);
+      setChannelsServerExhausted(false);
+      setBlocksServerExhausted(false);
+      setCollectedServerExhausted(false);
       setMirrorActionNotice(null);
       setMirrorActionError(null);
       setMirroredChannelIds({});
@@ -707,7 +709,28 @@ export function ProfileWorkspace({
         profile.source === "arena_remote" || Boolean(profile.mergedArenaRemote);
       setDbUnavailable(false);
       setError(null);
-      setData(profile);
+      setData((prev) => {
+        const sameProfile =
+          prev &&
+          prev.user.username.toLowerCase() ===
+            profile.user.username.toLowerCase();
+        if (
+          sameProfile &&
+          isRemoteBlocks &&
+          origin === "all" &&
+          prev.counts.blocks > profile.counts.blocks &&
+          profile.blocks.length === 0
+        ) {
+          return {
+            ...profile,
+            counts: {
+              ...profile.counts,
+              blocks: prev.counts.blocks,
+            },
+          };
+        }
+        return profile;
+      });
       setLoadedKey(currentKey);
       setLoadingMoreChannels(false);
       setLoadingMoreBlocks(false);
@@ -779,7 +802,7 @@ export function ProfileWorkspace({
       cancelled = true;
       controller.abort();
     };
-  }, [routeKey, reloadTick]);
+  }, [routeKey, reloadTick, origin]);
 
   const handleChannelCreated = useCallback(
     (channel: ChannelSummary) => {
@@ -1352,9 +1375,13 @@ export function ProfileWorkspace({
                               activeTab === "following" && "font-semibold"
                             )}
                           >
-                            {typeof (liveSocialCounts?.following ?? data.user.followingCount) === "number"
-                              ? (liveSocialCounts?.following ?? data.user.followingCount)
-                              : "—"}
+                            {(() => {
+                              const count = resolveSocialCount(
+                                liveSocialCounts?.following,
+                                data.user.followingCount
+                              );
+                              return typeof count === "number" ? count : "—";
+                            })()}
                           </Link>
                         </dd>
                       </div>
@@ -1397,9 +1424,13 @@ export function ProfileWorkspace({
                               activeTab === "followers" && "font-semibold"
                             )}
                           >
-                            {typeof (liveSocialCounts?.followers ?? data.user.followerCount) === "number"
-                              ? (liveSocialCounts?.followers ?? data.user.followerCount)
-                              : "—"}
+                            {(() => {
+                              const count = resolveSocialCount(
+                                liveSocialCounts?.followers,
+                                data.user.followerCount
+                              );
+                              return typeof count === "number" ? count : "—";
+                            })()}
                           </Link>
                         </dd>
                       </div>
@@ -1489,10 +1520,7 @@ export function ProfileWorkspace({
                         {
                           id: "blocks",
                           label: "Blocks",
-                          count:
-                            data.counts.blocks > 0 || !isRemoteArenaProfile
-                              ? data.counts.blocks
-                              : undefined,
+                          count: data.counts.blocks,
                           onPrefetch: () => prefetchProfile({ tab: "blocks" }),
                         },
                         ...(isRemoteArenaProfile
@@ -1511,9 +1539,10 @@ export function ProfileWorkspace({
                               {
                                 id: "following" as const,
                                 label: "Following",
-                                count:
-                                  data.user.followingCount ??
+                                count: resolveSocialCount(
                                   liveSocialCounts?.following,
+                                  data.user.followingCount
+                                ),
                                 onPrefetch: () =>
                                   prefetchSocial("following", followingType),
                                 subAriaLabel: "Filter following by type",
@@ -1549,9 +1578,10 @@ export function ProfileWorkspace({
                               {
                                 id: "followers" as const,
                                 label: "Followers",
-                                count:
-                                  data.user.followerCount ??
+                                count: resolveSocialCount(
                                   liveSocialCounts?.followers,
+                                  data.user.followerCount
+                                ),
                                 onPrefetch: () =>
                                   prefetchSocial("followers", "User"),
                               },

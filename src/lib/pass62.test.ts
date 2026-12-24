@@ -37,7 +37,7 @@ function extractCssBlock(css: string, selectorHeader: string): string {
 }
 
 describe("Pass 62 — TopBar Logo/Avatar Spacing, Are.na Avatar Sync & Profile Following/Followers Lists", () => {
-  it("uses symmetric px-[var(--arena-page-px)] outer padding and explicit gap-5 breathing room between ArenaLogo and TopBarSearchBox", () => {
+  it("uses symmetric px-[var(--arena-topbar-px)] outer padding and explicit gap-5 breathing room between ArenaLogo and TopBarSearchBox", () => {
     const topBar = readSrc("src/components/TopBar.tsx");
     const headerStart = topBar.indexOf("<header");
     const headerEnd = topBar.indexOf("</header>");
@@ -47,7 +47,7 @@ describe("Pass 62 — TopBar Logo/Avatar Spacing, Are.na Avatar Sync & Profile F
     const headerBody = topBar.slice(headerStart, headerEnd);
 
     // Symmetric outer margins & explicit 20px (gap-5) breathing room
-    assert.match(headerBody, /px-\[var\(--arena-page-px\)\]/);
+    assert.match(headerBody, /px-\[var\(--arena-topbar-px\)\]/);
     assert.doesNotMatch(headerBody, /pl-4 pr-\[var\(--arena-page-px\)\]/);
     assert.match(headerBody, /flex min-w-0 flex-1 items-center gap-5/);
     assert.doesNotMatch(headerBody, /w-\[max\(28px,calc\(var\(--arena-page-px\)-16px\)\)\]/);
@@ -224,8 +224,8 @@ describe("Pass 62 — TopBar Logo/Avatar Spacing, Are.na Avatar Sync & Profile F
       /href=\{`\/\$\{encodeURIComponent\(data\.user\.username\)\}\/following\?tab=followers`\}/
     );
     assert.match(profileSrc, /id:\s*"followers" as const/);
-    assert.match(profileSrc, /count:\s*data\.user\.followingCount/);
-    assert.match(profileSrc, /count:\s*data\.user\.followerCount/);
+    assert.match(profileSrc, /count:\s*resolveSocialCount\([\s\S]*?data\.user\.followingCount/);
+    assert.match(profileSrc, /count:\s*resolveSocialCount\([\s\S]*?data\.user\.followerCount/);
 
     // FollowingWorkspace honors ?tab=followers and syncs tab changes via router.replace
     assert.match(followingSrc, /searchParams\.get\("tab"\)/);

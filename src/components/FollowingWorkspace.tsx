@@ -200,6 +200,11 @@ export function FollowingWorkspace({
   })?.data;
 
   const [loadedPage, setLoadedPage] = useState(1);
+  const [metaTotalCount, setMetaTotalCount] = useState<number | null>(
+    typeof initialCached?.meta?.totalCount === "number"
+      ? initialCached.meta.totalCount
+      : null
+  );
   const [hasMoreRemote, setHasMoreRemote] = useState(
     Boolean(initialCached?.meta?.hasMorePages)
   );
@@ -282,6 +287,11 @@ export function FollowingWorkspace({
       setSyncedAt(nextCached.syncedAt ?? null);
       setSocialCounts(nextCached.counts ?? null);
       setLoadedPage(1);
+      setMetaTotalCount(
+        typeof nextCached.meta?.totalCount === "number"
+          ? nextCached.meta.totalCount
+          : null
+      );
       setHasMoreRemote(Boolean(nextCached.meta?.hasMorePages) && pageCount > 0);
       setUsers(nextUsers);
       setChannels(nextChannels);
@@ -318,6 +328,9 @@ export function FollowingWorkspace({
       const pageCount =
         nextUsers.length + nextChannels.length + nextGroups.length;
       setLoadedPage(1);
+      setMetaTotalCount(
+        typeof data.meta?.totalCount === "number" ? data.meta.totalCount : null
+      );
       setHasMoreRemote(hasNext && pageCount > 0);
       setUsers(nextUsers);
       setChannels(nextChannels);
@@ -688,7 +701,15 @@ export function FollowingWorkspace({
                     Channels
                   </h2>
                   <span className="arena-mono-axis text-xs text-arena-fg-muted">
-                    {channels.length}
+                    {filter === "Channel" &&
+                    typeof metaTotalCount === "number" &&
+                    metaTotalCount > channels.length
+                      ? `${channels.length} of ${metaTotalCount}`
+                      : filter === "Channel" && typeof metaTotalCount === "number"
+                        ? Math.max(metaTotalCount, channels.length)
+                        : hasMoreRemote
+                          ? `${channels.length}+`
+                          : channels.length}
                   </span>
                 </div>
                 <div className="arena-block-grid">
@@ -755,7 +776,16 @@ export function FollowingWorkspace({
                 <div className="flex items-baseline justify-between border-b border-arena-border pb-2">
                   <h2 className="text-sm font-medium text-arena-fg">Users</h2>
                   <span className="arena-mono-axis text-xs text-arena-fg-muted">
-                    {users.length}
+                    {(filter === "User" || relation === "followers") &&
+                    typeof metaTotalCount === "number" &&
+                    metaTotalCount > users.length
+                      ? `${users.length} of ${metaTotalCount}`
+                      : (filter === "User" || relation === "followers") &&
+                          typeof metaTotalCount === "number"
+                        ? Math.max(metaTotalCount, users.length)
+                        : hasMoreRemote
+                          ? `${users.length}+`
+                          : users.length}
                   </span>
                 </div>
                 <div className="divide-y divide-arena-border border-b border-arena-border">
@@ -837,7 +867,15 @@ export function FollowingWorkspace({
                 <div className="flex items-baseline justify-between border-b border-arena-border pb-2">
                   <h2 className="text-sm font-medium text-arena-fg">Groups</h2>
                   <span className="arena-mono-axis text-xs text-arena-fg-muted">
-                    {groups.length}
+                    {filter === "Group" &&
+                    typeof metaTotalCount === "number" &&
+                    metaTotalCount > groups.length
+                      ? `${groups.length} of ${metaTotalCount}`
+                      : filter === "Group" && typeof metaTotalCount === "number"
+                        ? Math.max(metaTotalCount, groups.length)
+                        : hasMoreRemote
+                          ? `${groups.length}+`
+                          : groups.length}
                   </span>
                 </div>
                 <div className="divide-y divide-arena-border border-b border-arena-border">

@@ -8,6 +8,7 @@ import {
   visibleBlockSql,
   visibleChannelSql,
 } from "@/lib/auth";
+import { computeCanonicalBlockConnectionCount } from "@/lib/count-utils";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { searchDemoVault } from "@/lib/demo-store";
 import {
@@ -57,7 +58,12 @@ export async function GET(request: NextRequest) {
     const { q, type, origin, limit } = parseSearchParams(searchParams);
 
     if (isDemoModeEnabled()) {
-      const demoResults = await searchDemoVault({ query: q, type, origin });
+      const demoResults = await searchDemoVault({
+        query: q,
+        type,
+        origin,
+        limit,
+      });
       return NextResponse.json(demoResults);
     }
 
@@ -69,15 +75,10 @@ export async function GET(request: NextRequest) {
     const viewerId = session?.user.id ?? null;
     const likePattern = q ? buildContainsLikePattern(q) : "";
 
-    // 1. Prepare Channels query (when type is All or Channel)
+    // 1. Prepare Channels query & true total count (when type is All or Channel)
     const shouldQueryChannels = type === "All" || type === "Channel";
-    const channelPromise = (() => {
-      if (!shouldQueryChannels) {
-        return Promise.resolve([]);
-      }
-
-      const channelConditions: SQL[] = [visibleChannelSql(viewerId)];
-
+    const channelConditions: SQL[] = [visibleChannelSql(viewerId)];
+    if (shouldQueryChannels) {
       if (origin === "local") {
         channelConditions.push(isNull(channels.arenaChannelId));
       } else if (origin === "arena_bridged") {
@@ -104,53 +105,63 @@ export async function GET(request: NextRequest) {
           channelConditions.push(combinedChannelMatch);
         }
       }
+    }
 
-      const channelRankSql = q
-        ? trigramEnabled
-          ? sql<number>`(
-              ts_rank_cd(
-                setweight(to_tsvector('english', coalesce(${channels.title}, '')), 'A') ||
-                setweight(to_tsvector('english', coalesce(${channels.descriptionMd}, '')), 'B'),
-                websearch_to_tsquery('english', ${q})
-              ) * 2.0 +
-              greatest(similarity(${channels.title}, ${q}), similarity(${channels.slug}, ${q}))
-            )`
-          : sql<number>`ts_rank_cd(
+    const channelWhere =
+      channelConditions.length > 0 ? and(...channelConditions) : undefined;
+
+    const channelRankSql = q
+      ? trigramEnabled
+        ? sql<number>`(
+            ts_rank_cd(
               setweight(to_tsvector('english', coalesce(${channels.title}, '')), 'A') ||
               setweight(to_tsvector('english', coalesce(${channels.descriptionMd}, '')), 'B'),
               websearch_to_tsquery('english', ${q})
-            )`
-        : null;
+            ) * 2.0 +
+            greatest(similarity(${channels.title}, ${q}), similarity(${channels.slug}, ${q}))
+          )`
+        : sql<number>`ts_rank_cd(
+            setweight(to_tsvector('english', coalesce(${channels.title}, '')), 'A') ||
+            setweight(to_tsvector('english', coalesce(${channels.descriptionMd}, '')), 'B'),
+            websearch_to_tsquery('english', ${q})
+          )`
+      : null;
 
-      return db
-        .select({
-          id: channels.id,
-          ownerId: channels.ownerId,
-          ownerUsername: users.username,
-          ownerFullName: users.fullName,
-          slug: channels.slug,
-          title: channels.title,
-          descriptionMd: channels.descriptionMd,
-          visibility: channels.visibility,
-          arenaChannelId: channels.arenaChannelId,
-          arenaSlug: channels.arenaSlug,
-          bridgeSyncMode: channels.bridgeSyncMode,
-          lastSyncedAt: channels.lastSyncedAt,
-          createdAt: channels.createdAt,
-          updatedAt: channels.updatedAt,
-        })
-        .from(channels)
-        .innerJoin(users, eq(channels.ownerId, users.id))
-        .where(
-          channelConditions.length > 0 ? and(...channelConditions) : undefined
-        )
-        .orderBy(
-          ...(channelRankSql
-            ? [desc(channelRankSql), desc(channels.updatedAt)]
-            : [desc(channels.updatedAt)])
-        )
-        .limit(limit);
-    })();
+    const channelPromise = shouldQueryChannels
+      ? db
+          .select({
+            id: channels.id,
+            ownerId: channels.ownerId,
+            ownerUsername: users.username,
+            ownerFullName: users.fullName,
+            slug: channels.slug,
+            title: channels.title,
+            descriptionMd: channels.descriptionMd,
+            visibility: channels.visibility,
+            arenaChannelId: channels.arenaChannelId,
+            arenaSlug: channels.arenaSlug,
+            bridgeSyncMode: channels.bridgeSyncMode,
+            lastSyncedAt: channels.lastSyncedAt,
+            createdAt: channels.createdAt,
+            updatedAt: channels.updatedAt,
+          })
+          .from(channels)
+          .innerJoin(users, eq(channels.ownerId, users.id))
+          .where(channelWhere)
+          .orderBy(
+            ...(channelRankSql
+              ? [desc(channelRankSql), desc(channels.updatedAt)]
+              : [desc(channels.updatedAt)])
+          )
+          .limit(limit)
+      : Promise.resolve([]);
+
+    const channelTotalPromise = shouldQueryChannels
+      ? db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(channels)
+          .where(channelWhere)
+      : Promise.resolve([{ count: 0 }]);
 
     // 2. Prepare Blocks query (search_tsv GIN + raw-column pg_trgm % / ILIKE so gin_trgm_ops engages)
     const blockConditions: SQL[] = [visibleBlockSql(viewerId)];
@@ -195,6 +206,9 @@ export async function GET(request: NextRequest) {
         : sql<number>`ts_rank_cd(${blocks.searchTsv}, websearch_to_tsquery('english', ${q}))`
       : null;
 
+    const blockWhere =
+      blockConditions.length > 0 ? and(...blockConditions) : undefined;
+
     const blockPromise = db
       .select({
         block: BLOCK_SUMMARY_COLUMNS,
@@ -203,13 +217,18 @@ export async function GET(request: NextRequest) {
       })
       .from(blocks)
       .innerJoin(users, eq(blocks.authorId, users.id))
-      .where(blockConditions.length > 0 ? and(...blockConditions) : undefined)
+      .where(blockWhere)
       .orderBy(
         ...(blockRankSql
           ? [desc(blockRankSql), desc(blocks.createdAt)]
           : [desc(blocks.createdAt)])
       )
       .limit(limit);
+
+    const blockTotalPromise = db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(blocks)
+      .where(blockWhere);
 
     // 3. Prepare Comments query (joined to parent block so Type, Origin & visibility filters apply)
     const commentConditions: SQL[] = [visibleBlockSql(viewerId)];
@@ -247,6 +266,9 @@ export async function GET(request: NextRequest) {
         : sql<number>`ts_rank_cd(to_tsvector('english', ${comments.bodyMd}), websearch_to_tsquery('english', ${q}))`
       : null;
 
+    const commentWhere =
+      commentConditions.length > 0 ? and(...commentConditions) : undefined;
+
     const commentPromise = db
       .select({
         id: comments.id,
@@ -263,9 +285,7 @@ export async function GET(request: NextRequest) {
       .from(comments)
       .innerJoin(blocks, eq(comments.blockId, blocks.id))
       .innerJoin(users, eq(comments.authorId, users.id))
-      .where(
-        commentConditions.length > 0 ? and(...commentConditions) : undefined
-      )
+      .where(commentWhere)
       .orderBy(
         ...(commentRankSql
           ? [desc(commentRankSql), desc(comments.createdAt)]
@@ -273,11 +293,27 @@ export async function GET(request: NextRequest) {
       )
       .limit(limit);
 
-    // Execute all 3 primary search queries concurrently
-    const [channelRows, blockRows, commentRows] = await Promise.all([
+    const commentTotalPromise = db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(comments)
+      .innerJoin(blocks, eq(comments.blockId, blocks.id))
+      .where(commentWhere);
+
+    // Execute all primary search queries and true total counts concurrently
+    const [
+      channelRows,
+      blockRows,
+      commentRows,
+      channelTotalRows,
+      blockTotalRows,
+      commentTotalRows,
+    ] = await Promise.all([
       channelPromise,
       blockPromise,
       commentPromise,
+      channelTotalPromise,
+      blockTotalPromise,
+      commentTotalPromise,
     ]);
 
     const blockIds = Array.from(new Set(blockRows.map((r) => r.block.id)));
@@ -295,6 +331,7 @@ export async function GET(request: NextRequest) {
     const [
       channelCountRows,
       blockConnCountRows,
+      blockRemoteConnCountRows,
       blockCommentCountRows,
       linkedRows,
     ] = await Promise.all([
@@ -315,8 +352,23 @@ export async function GET(request: NextRequest) {
               count: sql<number>`count(*)::int`,
             })
             .from(connections)
-            .where(inArray(connections.blockId, blockIds))
+            .innerJoin(channels, eq(connections.channelId, channels.id))
+            .where(
+              and(
+                inArray(connections.blockId, blockIds),
+                visibleChannelSql(viewerId)
+              )
+            )
             .groupBy(connections.blockId)
+        : Promise.resolve([]),
+      blockIds.length > 0
+        ? db
+            .select({
+              blockId: blocks.id,
+              remoteCount: sql<number>`CASE WHEN jsonb_typeof(${blocks.arenaSnapshotJson}->'remoteConnections') = 'array' THEN jsonb_array_length(${blocks.arenaSnapshotJson}->'remoteConnections') ELSE 0 END`,
+            })
+            .from(blocks)
+            .where(inArray(blocks.id, blockIds))
         : Promise.resolve([]),
       blockIds.length > 0
         ? db
@@ -351,9 +403,22 @@ export async function GET(request: NextRequest) {
     const channelCountMap = new Map(
       channelCountRows.map((r) => [r.channelId, Number(r.count ?? 0)])
     );
-    const blockConnCountMap = new Map(
+    const localBlockConnCountMap = new Map(
       blockConnCountRows.map((r) => [r.blockId, Number(r.count ?? 0)])
     );
+    const remoteBlockConnCountMap = new Map(
+      blockRemoteConnCountRows.map((r) => [r.blockId, Number(r.remoteCount ?? 0)])
+    );
+    const blockConnCountMap = new Map<string, number>();
+    for (const blockId of blockIds) {
+      blockConnCountMap.set(
+        blockId,
+        computeCanonicalBlockConnectionCount({
+          localVisibleCount: localBlockConnCountMap.get(blockId) ?? 0,
+          remoteConnectionCount: remoteBlockConnCountMap.get(blockId) ?? 0,
+        })
+      );
+    }
     const blockCommentCountMap = new Map(
       blockCommentCountRows.map((r) => [r.blockId, Number(r.count ?? 0)])
     );
@@ -434,6 +499,19 @@ export async function GET(request: NextRequest) {
       createdAt: row.createdAt.toISOString(),
     }));
 
+    const totalChannels = Math.max(
+      Number(channelTotalRows[0]?.count ?? 0),
+      matchedChannels.length
+    );
+    const totalBlocks = Math.max(
+      Number(blockTotalRows[0]?.count ?? 0),
+      matchedBlocks.length
+    );
+    const totalComments = Math.max(
+      Number(commentTotalRows[0]?.count ?? 0),
+      matchedComments.length
+    );
+
     const payload: SearchResponse = {
       query: q,
       type,
@@ -443,13 +521,10 @@ export async function GET(request: NextRequest) {
       blocks: matchedBlocks,
       comments: matchedComments,
       counts: {
-        channels: matchedChannels.length,
-        blocks: matchedBlocks.length,
-        comments: matchedComments.length,
-        total:
-          matchedChannels.length +
-          matchedBlocks.length +
-          matchedComments.length,
+        channels: totalChannels,
+        blocks: totalBlocks,
+        comments: totalComments,
+        total: totalChannels + totalBlocks + totalComments,
       },
     };
 

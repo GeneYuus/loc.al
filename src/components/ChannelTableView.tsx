@@ -21,6 +21,7 @@ import { ArenaOriginMark } from "@/components/ArenaOriginMark";
 import { ConnectPopover } from "@/components/ConnectPopover";
 import { ProgressiveBlockImage } from "@/components/ProgressiveBlockImage";
 import { resolveBlockPresentation } from "@/lib/block-media";
+import { formatStableDate } from "@/lib/count-utils";
 import type {
   BlockSummary,
   ConnectionWithBlock,
@@ -310,11 +311,7 @@ export function ChannelTableView({
                   </td>
 
                   <td className="arena-mono-axis whitespace-nowrap px-3 py-2.5 text-arena-fg-muted">
-                    {new Date(conn.connectedAt).toLocaleDateString(undefined, {
-                      year: "numeric",
-                      month: "short",
-                      day: "numeric",
-                    })}
+                    {formatStableDate(conn.connectedAt, "full")}
                   </td>
 
                   <td className="arena-mono-axis whitespace-nowrap px-3 py-2.5 text-arena-fg-secondary">

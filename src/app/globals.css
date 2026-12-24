@@ -86,6 +86,7 @@
 
   /* Site-wide Visual Spacing & Density tokens (default: comfortable, fluid per-density outer margins Pass 62) */
   --arena-page-px: clamp(20px, 3vw, 48px);
+  --arena-topbar-px: clamp(14px, 1.3vw, 20px);
   --arena-page-pt: clamp(24px, 2.6vw, 36px);
   --arena-section-gap: clamp(24px, 2.8vw, 38px);
   --arena-grid-gap-x: 24px;

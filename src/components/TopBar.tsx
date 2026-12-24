@@ -937,7 +937,7 @@ function TopBarInner({
     <>
       {/* Desktop Fixed 58px Seamless Matte Canvas Header (> 520px) — Pure Matte Tier 0, No Bottom Border */}
       <header className="fixed inset-x-0 top-0 z-[30] hidden h-[58px] bg-arena-bg min-[521px]:block">
-        <div className="flex h-full w-full items-center justify-between gap-4 px-[var(--arena-page-px)]">
+        <div className="flex h-full w-full items-center justify-between gap-4 px-[var(--arena-topbar-px)]">
           {/* Left: Are.na Mark with explicit 20px (gap-5) breathing room before Search */}
           <div className="flex min-w-0 flex-1 items-center gap-5">
             <Link

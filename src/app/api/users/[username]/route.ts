@@ -30,6 +30,10 @@ import {
   visibleBlockSql,
   visibleChannelSql,
 } from "@/lib/auth";
+import {
+  computeCanonicalBlockConnectionCount,
+  computeProfileChannelCount,
+} from "@/lib/count-utils";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { getDemoProfile } from "@/lib/demo-store";
 import { BLOCK_SUMMARY_COLUMNS } from "@/lib/serializers";
@@ -232,10 +236,10 @@ async function resolveRemoteArenaUserFallback(params: {
             concurrency: 4,
           }).catch(() => new Map<string, BlockSummary[]>())
         : Promise.resolve(new Map<string, BlockSummary[]>()),
-      tab === "blocks" && origin !== "local"
+      origin !== "local"
         ? inspectRemoteUserBlocks(remoteUser.slug, {
-            page: blocksPage,
-            per: blocksPer,
+            page: tab === "blocks" ? blocksPage : 1,
+            per: tab === "blocks" ? blocksPer : 1,
             actorUserId,
           }).catch(() => ({
             blocks: [] as BlockSummary[],
@@ -254,11 +258,16 @@ async function resolveRemoteArenaUserFallback(params: {
       return previews && previews.length > 0 ? { ...ch, previewBlocks: previews } : ch;
     });
 
+    const returnedBlocks = tab === "blocks" ? remoteBlocksResult.blocks : [];
+
     const payload: ProfileResponse = {
       source: "arena_remote",
       channelsPage,
       channelsHasMore: Boolean(inspected.meta?.hasMorePages),
-      remoteBlocksHasMore: remoteBlocksResult.hasMorePages,
+      remoteBlocksHasMore:
+        tab === "blocks"
+          ? remoteBlocksResult.hasMorePages
+          : remoteBlocksResult.totalCount > 0,
       user: {
         id: `arena-user-${remoteUser.arenaUserId}`,
         username: remoteUser.slug,
@@ -273,13 +282,19 @@ async function resolveRemoteArenaUserFallback(params: {
         createdAt: nowIso,
       },
       channels: channelsWithPreviews,
-      blocks: remoteBlocksResult.blocks,
+      blocks: returnedBlocks,
       collectedBlocks: [],
       blocksPage,
       blocksPer,
       counts: {
-        channels: Math.max(remoteUser.channelCount, channelsWithPreviews.length),
-        blocks: Math.max(remoteBlocksResult.totalCount, remoteBlocksResult.blocks.length),
+        channels: computeProfileChannelCount({
+          remoteTotalCount: remoteUser.channelCount,
+          filteredCount: channelsWithPreviews.length,
+          visibility,
+          origin,
+          isPureRemote: true,
+        }),
+        blocks: Math.max(remoteBlocksResult.totalCount, returnedBlocks.length),
         collectedBlocks: 0,
       },
     };
@@ -425,7 +440,10 @@ export async function GET(
     }
 
     const channelConnCountSql = sql<number>`(SELECT count(*)::int FROM connections c2 WHERE c2.channel_id = ${channels.id})`;
-    const blockConnCountSql = sql<number>`(SELECT count(*)::int FROM connections c2 WHERE c2.block_id = ${blocks.id})`;
+    const blockConnCountSql = sql<number>`GREATEST(
+      (SELECT count(*)::int FROM connections c2 WHERE c2.block_id = ${blocks.id} AND c2.channel_id IN (SELECT id FROM channels WHERE ${visibleChannelSql(viewerId)})),
+      CASE WHEN jsonb_typeof(${blocks.arenaSnapshotJson}->'remoteConnections') = 'array' THEN jsonb_array_length(${blocks.arenaSnapshotJson}->'remoteConnections') ELSE 0 END
+    )`;
 
     const channelOrder =
       sort === "alpha"
@@ -596,6 +614,7 @@ export async function GET(
       channelCountRows,
       previewResult,
       blockConnCountRows,
+      blockRemoteConnCountRows,
       blockCommentCountRows,
       linkedRows,
     ] = await Promise.all([
@@ -671,8 +690,23 @@ export async function GET(
               count: sql<number>`count(*)::int`,
             })
             .from(connections)
-            .where(inArray(connections.blockId, allBlockIds))
+            .innerJoin(channels, eq(connections.channelId, channels.id))
+            .where(
+              and(
+                inArray(connections.blockId, allBlockIds),
+                visibleChannelSql(viewerId)
+              )
+            )
             .groupBy(connections.blockId)
+        : Promise.resolve([]),
+      allBlockIds.length > 0
+        ? db
+            .select({
+              blockId: blocks.id,
+              remoteCount: sql<number>`CASE WHEN jsonb_typeof(${blocks.arenaSnapshotJson}->'remoteConnections') = 'array' THEN jsonb_array_length(${blocks.arenaSnapshotJson}->'remoteConnections') ELSE 0 END`,
+            })
+            .from(blocks)
+            .where(inArray(blocks.id, allBlockIds))
         : Promise.resolve([]),
       allBlockIds.length > 0
         ? db
@@ -705,9 +739,23 @@ export async function GET(
     for (const r of channelCountRows) {
       channelCountMap.set(r.channelId, Number(r.count ?? 0));
     }
-    const blockConnCountMap = new Map<string, number>();
+    const localBlockConnCountMap = new Map<string, number>();
     for (const r of blockConnCountRows) {
-      blockConnCountMap.set(r.blockId, Number(r.count ?? 0));
+      localBlockConnCountMap.set(r.blockId, Number(r.count ?? 0));
+    }
+    const remoteBlockConnCountMap = new Map<string, number>();
+    for (const r of blockRemoteConnCountRows) {
+      remoteBlockConnCountMap.set(r.blockId, Number(r.remoteCount ?? 0));
+    }
+    const blockConnCountMap = new Map<string, number>();
+    for (const blockId of allBlockIds) {
+      blockConnCountMap.set(
+        blockId,
+        computeCanonicalBlockConnectionCount({
+          localVisibleCount: localBlockConnCountMap.get(blockId) ?? 0,
+          remoteConnectionCount: remoteBlockConnCountMap.get(blockId) ?? 0,
+        })
+      );
     }
     const blockCommentCountMap = new Map<string, number>();
     for (const r of blockCommentCountRows) {
@@ -1128,21 +1176,15 @@ export async function GET(
                   concurrency: 4,
                 }).catch(() => new Map<string, BlockSummary[]>())
               : Promise.resolve(new Map<string, BlockSummary[]>()),
-            tab === "blocks"
-              ? inspectRemoteUserBlocks(remoteUser.slug, {
-                  page: blocksPage,
-                  per: blocksPer,
-                  actorUserId: viewerId,
-                }).catch(() => ({
-                  blocks: [] as BlockSummary[],
-                  totalCount: 0,
-                  hasMorePages: false,
-                }))
-              : Promise.resolve({
-                  blocks: [] as BlockSummary[],
-                  totalCount: 0,
-                  hasMorePages: false,
-                }),
+            inspectRemoteUserBlocks(remoteUser.slug, {
+              page: tab === "blocks" ? blocksPage : 1,
+              per: tab === "blocks" ? blocksPer : 1,
+              actorUserId: viewerId,
+            }).catch(() => ({
+              blocks: [] as BlockSummary[],
+              totalCount: 0,
+              hasMorePages: false,
+            })),
           ]);
 
           const hydratedExtraRemoteChannels = extraRemoteChannels.map((ch) => {
@@ -1155,10 +1197,17 @@ export async function GET(
             [...baseChannels, ...hydratedExtraRemoteChannels],
             sort
           );
-          finalChannelCount = Math.max(
-            remoteUser.channelCount,
-            hydratedChannels.length + hydratedExtraRemoteChannels.length
-          );
+          finalChannelCount = computeProfileChannelCount({
+            remoteTotalCount: remoteUser.channelCount,
+            filteredCount:
+              hydratedChannels.length + hydratedExtraRemoteChannels.length,
+            visibility,
+            origin,
+          });
+
+          // Always reflect the authoritative remote block total across all tabs
+          // so the Blocks counter never drops to the partial local mirrored count.
+          finalBlockCount = Math.max(totalBlocks, remoteBlocksResult.totalCount);
 
           if (tab === "blocks") {
             remoteBlocksHasMore = remoteBlocksResult.hasMorePages;
@@ -1175,10 +1224,11 @@ export async function GET(
                 ? [...hydratedBlocks, ...dedupedRemoteBlocks]
                 : dedupedRemoteBlocks;
             finalBlockCount = Math.max(
-              totalBlocks,
-              remoteBlocksResult.totalCount,
+              finalBlockCount,
               hydratedBlocks.length + dedupedRemoteBlocks.length
             );
+          } else {
+            remoteBlocksHasMore = remoteBlocksResult.totalCount > 0;
           }
         }
       } catch {

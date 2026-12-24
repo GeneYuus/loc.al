@@ -1,3 +1,5 @@
+import { formatStableDate } from "@/lib/count-utils";
+
 export type SettingsSectionId =
   | "account"
   | "appearance"
@@ -90,11 +92,7 @@ export function formatRelativeTime(iso: string | null | undefined): string {
   if (diffHr < 24) return `${diffHr}h ago`;
   const diffDay = Math.floor(diffHr / 24);
   if (diffDay < 14) return `${diffDay}d ago`;
-  return new Date(ms).toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
+  return formatStableDate(ms, "full");
 }
 
 export function formatUpcomingTime(

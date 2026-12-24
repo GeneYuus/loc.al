@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { blocks, channels, comments, connections, users } from "@/db/schema";
 import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
 import { getOptionalSession, visibleChannelSql } from "@/lib/auth";
+import { computeCanonicalBlockConnectionCount } from "@/lib/count-utils";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { getDemoFeed } from "@/lib/demo-store";
 import {
@@ -83,62 +84,96 @@ export async function GET(request: NextRequest) {
     );
     const blockIds = Array.from(new Set(rows.map((r) => r.block.id)));
 
-    const [channelCountRows, blockConnCountRows, commentCountRows, linkedRows] =
-      await Promise.all([
-        allChannelIds.length > 0
-          ? db
-              .select({
-                channelId: connections.channelId,
-                count: sql<number>`count(*)::int`,
-              })
-              .from(connections)
-              .where(inArray(connections.channelId, allChannelIds))
-              .groupBy(connections.channelId)
-          : Promise.resolve([]),
-        blockIds.length > 0
-          ? db
-              .select({
-                blockId: connections.blockId,
-                count: sql<number>`count(*)::int`,
-              })
-              .from(connections)
-              .where(inArray(connections.blockId, blockIds))
-              .groupBy(connections.blockId)
-          : Promise.resolve([]),
-        blockIds.length > 0
-          ? db
-              .select({
-                blockId: comments.blockId,
-                count: sql<number>`count(*)::int`,
-              })
-              .from(comments)
-              .where(inArray(comments.blockId, blockIds))
-              .groupBy(comments.blockId)
-          : Promise.resolve([]),
-        linkedIds.length > 0
-          ? db
-              .select({
-                id: channels.id,
-                slug: channels.slug,
-                title: channels.title,
-                visibility: channels.visibility,
-                ownerUsername: users.username,
-              })
-              .from(channels)
-              .innerJoin(users, eq(channels.ownerId, users.id))
-              .where(
-                and(inArray(channels.id, linkedIds), visibleChannelSql(viewerId))
+    const [
+      channelCountRows,
+      blockConnCountRows,
+      blockRemoteConnCountRows,
+      commentCountRows,
+      linkedRows,
+    ] = await Promise.all([
+      allChannelIds.length > 0
+        ? db
+            .select({
+              channelId: connections.channelId,
+              count: sql<number>`count(*)::int`,
+            })
+            .from(connections)
+            .where(inArray(connections.channelId, allChannelIds))
+            .groupBy(connections.channelId)
+        : Promise.resolve([]),
+      blockIds.length > 0
+        ? db
+            .select({
+              blockId: connections.blockId,
+              count: sql<number>`count(*)::int`,
+            })
+            .from(connections)
+            .innerJoin(channels, eq(connections.channelId, channels.id))
+            .where(
+              and(
+                inArray(connections.blockId, blockIds),
+                visibleChannelSql(viewerId)
               )
-          : Promise.resolve([]),
-      ]);
+            )
+            .groupBy(connections.blockId)
+        : Promise.resolve([]),
+      blockIds.length > 0
+        ? db
+            .select({
+              blockId: blocks.id,
+              remoteCount: sql<number>`CASE WHEN jsonb_typeof(${blocks.arenaSnapshotJson}->'remoteConnections') = 'array' THEN jsonb_array_length(${blocks.arenaSnapshotJson}->'remoteConnections') ELSE 0 END`,
+            })
+            .from(blocks)
+            .where(inArray(blocks.id, blockIds))
+        : Promise.resolve([]),
+      blockIds.length > 0
+        ? db
+            .select({
+              blockId: comments.blockId,
+              count: sql<number>`count(*)::int`,
+            })
+            .from(comments)
+            .where(inArray(comments.blockId, blockIds))
+            .groupBy(comments.blockId)
+        : Promise.resolve([]),
+      linkedIds.length > 0
+        ? db
+            .select({
+              id: channels.id,
+              slug: channels.slug,
+              title: channels.title,
+              visibility: channels.visibility,
+              ownerUsername: users.username,
+            })
+            .from(channels)
+            .innerJoin(users, eq(channels.ownerId, users.id))
+            .where(
+              and(inArray(channels.id, linkedIds), visibleChannelSql(viewerId))
+            )
+        : Promise.resolve([]),
+    ]);
 
     const channelCountMap = new Map<string, number>();
     for (const r of channelCountRows) {
       channelCountMap.set(r.channelId, Number(r.count ?? 0));
     }
-    const blockConnCountMap = new Map<string, number>();
+    const localBlockConnCountMap = new Map<string, number>();
     for (const r of blockConnCountRows) {
-      blockConnCountMap.set(r.blockId, Number(r.count ?? 0));
+      localBlockConnCountMap.set(r.blockId, Number(r.count ?? 0));
+    }
+    const remoteBlockConnCountMap = new Map<string, number>();
+    for (const r of blockRemoteConnCountRows) {
+      remoteBlockConnCountMap.set(r.blockId, Number(r.remoteCount ?? 0));
+    }
+    const blockConnCountMap = new Map<string, number>();
+    for (const blockId of blockIds) {
+      blockConnCountMap.set(
+        blockId,
+        computeCanonicalBlockConnectionCount({
+          localVisibleCount: localBlockConnCountMap.get(blockId) ?? 0,
+          remoteConnectionCount: remoteBlockConnCountMap.get(blockId) ?? 0,
+        })
+      );
     }
     const commentCountMap = new Map<string, number>();
     for (const r of commentCountRows) {

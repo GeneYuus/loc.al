@@ -25,6 +25,7 @@ import {
 } from "@/hooks/use-floating-layer";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import { resolveBlockPresentation } from "@/lib/block-media";
+import { formatStableDate } from "@/lib/count-utils";
 import { preloadImageUrl } from "@/lib/image-decode-cache";
 import { isSafeHttpUrl } from "@/lib/media-url";
 import {
@@ -560,8 +561,7 @@ export function PresentationMode({
         <span>← / → navigate · I toggle info · Esc exit</span>
         {activeConnection && (
           <span className="arena-mono-axis">
-            Connected{" "}
-            {new Date(activeConnection.connectedAt).toLocaleDateString()}
+            Connected {formatStableDate(activeConnection.connectedAt, "full")}
           </span>
         )}
       </footer>

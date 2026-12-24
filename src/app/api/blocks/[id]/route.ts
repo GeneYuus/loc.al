@@ -32,6 +32,10 @@ import {
   getOptionalSession,
   requireWriteActor,
 } from "@/lib/auth";
+import {
+  computeCanonicalBlockConnectionCount,
+  dedupeRemoteChannelsWithLocal,
+} from "@/lib/count-utils";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import {
   deleteDemoBlock,
@@ -278,7 +282,11 @@ async function loadBlockDetail(
     localAddedAt: row.block.localAddedAt.toISOString(),
     createdAt: row.block.createdAt.toISOString(),
     updatedAt: row.block.updatedAt.toISOString(),
-    connectionCount: backlinks.length,
+    connectionCount: computeCanonicalBlockConnectionCount({
+      localVisibleCount: backlinks.length,
+      localChannels: backlinks,
+      remoteChannels,
+    }),
     commentCount: hydratedComments.length,
     ownership: caps.ownership,
     canEdit: caps.canEdit,
@@ -342,14 +350,20 @@ async function loadArenaPermalinkFallback(
       linkedChannel: null,
       arenaBlockId: remote.arenaBlockId,
       arenaSourceUrl: remote.arenaUrl || `https://www.are.na/block/${remote.arenaBlockId}`,
-      remoteChannels: inspected.remoteConnections ?? [],
+      remoteChannels: dedupeRemoteChannelsWithLocal(
+        [],
+        inspected.remoteConnections ?? []
+      ),
       syncState: "synced",
       localVerifiedSha256: null,
       onlinePrunedAt: null,
       protectFromPrune: false,
       createdAt: remote.updatedAt || new Date().toISOString(),
       updatedAt: remote.updatedAt || new Date().toISOString(),
-      connectionCount: (inspected.remoteConnections ?? []).length,
+      connectionCount: dedupeRemoteChannelsWithLocal(
+        [],
+        inspected.remoteConnections ?? []
+      ).length,
       commentCount: 0,
       ownership: "external_arena",
       canEdit: false,

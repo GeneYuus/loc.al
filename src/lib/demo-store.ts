@@ -2645,22 +2645,38 @@ export async function searchDemoVault(options: {
   query: string;
   type: SearchTypeFilter;
   origin: SearchOriginFilter;
+  limit?: number;
 }): Promise<SearchResponse> {
   const store = await ensureDemoStoreLoaded();
   const q = options.query.trim().toLowerCase();
+  const limit =
+    typeof options.limit === "number" && options.limit > 0
+      ? Math.min(50, Math.floor(options.limit))
+      : 50;
 
-  const matchedChannels = store.channels
-    .filter((c) => {
-      if (!q) return true;
-      return (
-        c.title.toLowerCase().includes(q) ||
-        c.slug.toLowerCase().includes(q) ||
-        (c.descriptionMd?.toLowerCase().includes(q) ?? false)
-      );
-    })
-    .map((c) => toChannelSummary(store, c, true));
+  const shouldQueryChannels =
+    options.type === "All" || options.type === "Channel";
 
-  const matchedBlocks = store.blocks
+  const allMatchedChannels = shouldQueryChannels
+    ? store.channels
+        .filter((c) => {
+          if (options.origin === "local" && c.arenaChannelId !== null) {
+            return false;
+          }
+          if (options.origin === "arena_bridged" && c.arenaChannelId === null) {
+            return false;
+          }
+          if (!q) return true;
+          return (
+            c.title.toLowerCase().includes(q) ||
+            c.slug.toLowerCase().includes(q) ||
+            (c.descriptionMd?.toLowerCase().includes(q) ?? false)
+          );
+        })
+        .map((c) => toChannelSummary(store, c, true))
+    : [];
+
+  const allMatchedBlocks = store.blocks
     .filter((b) => {
       if (options.type !== "All" && b.type !== options.type) return false;
       if (options.origin !== "All" && b.origin !== options.origin) return false;
@@ -2674,14 +2690,14 @@ export async function searchDemoVault(options: {
     })
     .map((b) => toBlockSummary(store, b));
 
-  const matchedComments: SearchCommentResult[] = [];
+  const allMatchedComments: SearchCommentResult[] = [];
   for (const comment of store.comments) {
     if (q && !comment.bodyMd.toLowerCase().includes(q)) continue;
     const block = store.blocks.find((b) => b.id === comment.blockId);
     if (!block) continue;
     if (options.type !== "All" && block.type !== options.type) continue;
     if (options.origin !== "All" && block.origin !== options.origin) continue;
-    matchedComments.push({
+    allMatchedComments.push({
       id: comment.id,
       blockId: block.id,
       blockTitle: block.title,
@@ -2695,6 +2711,10 @@ export async function searchDemoVault(options: {
     });
   }
 
+  const matchedChannels = allMatchedChannels.slice(0, limit);
+  const matchedBlocks = allMatchedBlocks.slice(0, limit);
+  const matchedComments = allMatchedComments.slice(0, limit);
+
   return {
     query: options.query,
     type: options.type,
@@ -2704,11 +2724,13 @@ export async function searchDemoVault(options: {
     blocks: matchedBlocks,
     comments: matchedComments,
     counts: {
-      channels: matchedChannels.length,
-      blocks: matchedBlocks.length,
-      comments: matchedComments.length,
+      channels: allMatchedChannels.length,
+      blocks: allMatchedBlocks.length,
+      comments: allMatchedComments.length,
       total:
-        matchedChannels.length + matchedBlocks.length + matchedComments.length,
+        allMatchedChannels.length +
+        allMatchedBlocks.length +
+        allMatchedComments.length,
     },
   };
 }

@@ -305,7 +305,12 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
       {
         id: "contents",
         label: "Contents",
-        count: data ? data.channels.length + data.blocks.length : undefined,
+        count: data
+          ? Math.max(
+              data.meta?.totalCount ?? 0,
+              data.channels.length + data.blocks.length
+            )
+          : undefined,
         subOptions: [
           {
             id: "all",
@@ -334,7 +339,9 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
       {
         id: "members",
         label: "Members",
-        count: data ? data.members.length : undefined,
+        count: data
+          ? Math.max(data.group.memberCount ?? 0, data.members.length)
+          : undefined,
       },
       {
         id: "invite",
@@ -692,7 +699,15 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                       return (
                       <section aria-label="Group channels" className="space-y-4">
                         <h2 className="text-xs font-medium uppercase tracking-wider text-arena-fg-subtle">
-                          Channels ({data.channels.length})
+                          Channels (
+                          {hasMoreRemote &&
+                          data.group.channelCount > data.channels.length
+                            ? `${data.channels.length} of ${data.group.channelCount}`
+                            : Math.max(
+                                data.group.channelCount,
+                                data.channels.length
+                              )}
+                          )
                         </h2>
                         <div className="arena-block-grid">
                           {visibleChannels.map((ch) => {
@@ -753,7 +768,19 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                       return (
                       <section aria-label="Group blocks" className="space-y-4">
                         <h2 className="text-xs font-medium uppercase tracking-wider text-arena-fg-subtle">
-                          Blocks ({data.blocks.length})
+                          Blocks (
+                          {contentFilter === "Block" &&
+                          (data.meta?.totalCount ?? 0) > data.blocks.length
+                            ? `${data.blocks.length} of ${data.meta?.totalCount}`
+                            : contentFilter === "Block"
+                              ? Math.max(
+                                  data.meta?.totalCount ?? 0,
+                                  data.blocks.length
+                                )
+                              : hasMoreRemote
+                                ? `${data.blocks.length}+`
+                                : data.blocks.length}
+                          )
                         </h2>
                         <div className="arena-block-grid">
                           {visibleBlocks.map((block) => {
@@ -793,7 +820,6 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                                 authorUsername: block.authorSlug || "are.na",
                                 authorFullName: block.authorName,
                                 ownership: "external_arena",
-                                connectionCount: 0,
                                 commentCount: 0,
                                 createdAt:
                                   block.updatedAt || new Date().toISOString(),

@@ -18,6 +18,7 @@ import {
   syncUrlInPlace,
 } from "@/components/SmoothTransitions";
 import { seedBlockPreviews } from "@/lib/block-cache";
+import { formatStableDate } from "@/lib/count-utils";
 import {
   buildUrlWithParams,
   DEFAULT_GRID_PAGE_SIZE,
@@ -478,7 +479,9 @@ export function SearchWorkspace() {
                       Channels
                     </h2>
                     <span className="arena-mono-axis text-xs text-arena-fg-muted">
-                      {data.channels.length}
+                      {data.counts.channels > data.channels.length
+                        ? `${data.channels.length} of ${data.counts.channels}`
+                        : data.counts.channels}
                     </span>
                   </div>
 
@@ -511,7 +514,9 @@ export function SearchWorkspace() {
                       Blocks
                     </h2>
                     <span className="arena-mono-axis text-xs text-arena-fg-muted">
-                      {data.blocks.length}
+                      {data.counts.blocks > data.blocks.length
+                        ? `${data.blocks.length} of ${data.counts.blocks}`
+                        : data.counts.blocks}
                     </span>
                   </div>
 
@@ -545,7 +550,9 @@ export function SearchWorkspace() {
                       Comments
                     </h2>
                     <span className="arena-mono-axis text-xs text-arena-fg-muted">
-                      {data.comments.length}
+                      {data.counts.comments > data.comments.length
+                        ? `${data.comments.length} of ${data.counts.comments}`
+                        : data.counts.comments}
                     </span>
                   </div>
 
@@ -588,7 +595,7 @@ export function SearchWorkspace() {
                         </div>
 
                         <span className="arena-mono-axis shrink-0 text-xs text-arena-fg-subtle">
-                          {new Date(comment.createdAt).toLocaleDateString()}
+                          {formatStableDate(comment.createdAt)}
                         </span>
                       </button>
                     ))}

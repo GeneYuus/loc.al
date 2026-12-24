@@ -44,8 +44,8 @@ describe("Pass 50: Seamless Are.na desktop canvas header & subtle frosted-glass 
     assert.doesNotMatch(headerTagOpen, /border-arena-border/);
     assert.doesNotMatch(headerTagOpen, /backdrop-blur|arena-spec-surface|arena-liquid-glass/);
 
-    // Left: Symmetric --arena-page-px outer padding + explicit gap-5 breathing room before Search (Pass 62)
-    assert.match(headerBody, /px-\[var\(--arena-page-px\)\]/);
+    // Left: Symmetric --arena-topbar-px outer padding + explicit gap-5 breathing room before Search
+    assert.match(headerBody, /px-\[var\(--arena-topbar-px\)\]/);
     assert.match(headerBody, /items-center gap-5/);
     assert.match(headerBody, /ArenaIcon name="ArenaLogo"/);
     assert.match(headerBody, /<TopBarSearchBox/);

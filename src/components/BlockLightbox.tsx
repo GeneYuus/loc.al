@@ -57,6 +57,11 @@ import {
   setCachedBlockDetail,
 } from "@/lib/block-cache";
 import { resolveBlockPresentation } from "@/lib/block-media";
+import {
+  computeCanonicalBlockConnectionCount,
+  dedupeRemoteChannelsWithLocal,
+  formatStableDate,
+} from "@/lib/count-utils";
 import { isSafeHttpUrl, toMediaUrl } from "@/lib/media-url";
 import {
   backdropVariants,
@@ -94,13 +99,7 @@ const VISIBILITY_TEXT: Record<ChannelVisibility, string> = {
 };
 
 function formatCompactDate(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleDateString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
+  return formatStableDate(iso, "full");
 }
 
 function formatRelativeAge(iso: string): string {
@@ -121,12 +120,7 @@ function formatRelativeAge(iso: string): string {
 }
 
 function formatMonthYear(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleDateString(undefined, {
-    month: "long",
-    year: "numeric",
-  });
+  return formatStableDate(iso, "monthYear");
 }
 
 function formatSourceDisplay(url: string): string {
@@ -2494,25 +2488,20 @@ export function BlockLightbox({
 
             {/* Section 3: Exact Are.na Two-Tab Bar (Connections [N] | Comments) */}
             {!isEphemeralDiscovery && block && (() => {
-              const localSlugKeys = new Set(
-                block.connections.map(
-                  (c) => `${c.ownerUsername.toLowerCase()}/${c.slug.toLowerCase()}`
-                )
+              const dedupedRemoteChannels = dedupeRemoteChannelsWithLocal(
+                block.connections,
+                block.remoteChannels
               );
-              const localSlugsOnly = new Set(
-                block.connections.map((c) => c.slug.toLowerCase())
-              );
-              const dedupedRemoteChannels = (block.remoteChannels ?? []).filter((remote) => {
-                const slugLower = remote.slug.toLowerCase();
-                if (remote.ownerUsername) {
-                  return !localSlugKeys.has(
-                    `${remote.ownerUsername.toLowerCase()}/${slugLower}`
-                  );
-                }
-                return !localSlugsOnly.has(slugLower);
-              });
-              const totalConnectionCount =
+              const resolvedConnectionCount =
                 block.connections.length + dedupedRemoteChannels.length;
+              const isOptimisticDetail = Boolean(blockId) && loadedBlockId !== blockId;
+              const totalConnectionCount =
+                isOptimisticDetail && resolvedConnectionCount === 0
+                  ? computeCanonicalBlockConnectionCount({
+                      localVisibleCount: block.connectionCount ?? 0,
+                      remoteChannels: dedupedRemoteChannels,
+                    })
+                  : resolvedConnectionCount;
 
               return (
                 <div className="mt-2 flex w-full max-w-full min-w-0 flex-1 flex-col">

@@ -22,6 +22,7 @@ import {
   requireWriteActor,
   visibleChannelSql,
 } from "@/lib/auth";
+import { computeCanonicalBlockConnectionCount } from "@/lib/count-utils";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import {
   deleteDemoChannel,
@@ -313,7 +314,10 @@ export async function GET(
     }
 
     const blockTitleLowerExpr = sql`lower(coalesce(${blocks.title}, ''))`;
-    const blockConnCountExpr = sql<number>`(SELECT count(*)::int FROM connections c2 WHERE c2.block_id = ${blocks.id})`;
+    const blockConnCountExpr = sql<number>`GREATEST(
+      (SELECT count(*)::int FROM connections c2 WHERE c2.block_id = ${blocks.id} AND c2.channel_id IN (SELECT id FROM channels WHERE ${visibleChannelSql(viewerId)})),
+      CASE WHEN jsonb_typeof(${blocks.arenaSnapshotJson}->'remoteConnections') = 'array' THEN jsonb_array_length(${blocks.arenaSnapshotJson}->'remoteConnections') ELSE 0 END
+    )`;
 
     const orderByClauses = (() => {
       switch (sort) {
@@ -434,66 +438,101 @@ export async function GET(
 
     const CHUNK_DB_CONCURRENCY = 3;
 
-    const [connCountChunks, commentCountChunks, linkedChunks, linkedCountChunks] =
-      await Promise.all([
-        runBoundedChunks(blockIdChunks, CHUNK_DB_CONCURRENCY, (chunk) =>
-          db
-            .select({
-              blockId: connections.blockId,
-              count: sql<number>`count(*)::int`,
-            })
-            .from(connections)
-            .where(inArray(connections.blockId, chunk))
-            .groupBy(connections.blockId)
-        ),
-        runBoundedChunks(blockIdChunks, CHUNK_DB_CONCURRENCY, (chunk) =>
-          db
-            .select({
-              blockId: comments.blockId,
-              count: sql<number>`count(*)::int`,
-            })
-            .from(comments)
-            .where(inArray(comments.blockId, chunk))
-            .groupBy(comments.blockId)
-        ),
-        runBoundedChunks(linkedChannelIdChunks, CHUNK_DB_CONCURRENCY, (chunk) =>
-          db
-            .select({
-              id: channels.id,
-              slug: channels.slug,
-              title: channels.title,
-              visibility: channels.visibility,
-              ownerUsername: users.username,
-            })
-            .from(channels)
-            .innerJoin(users, eq(channels.ownerId, users.id))
-            .where(
-              and(
-                inArray(channels.id, chunk),
-                visibleChannelSql(viewerId)
-              )
+    const [
+      connCountChunks,
+      remoteConnCountChunks,
+      commentCountChunks,
+      linkedChunks,
+      linkedCountChunks,
+    ] = await Promise.all([
+      runBoundedChunks(blockIdChunks, CHUNK_DB_CONCURRENCY, (chunk) =>
+        db
+          .select({
+            blockId: connections.blockId,
+            count: sql<number>`count(*)::int`,
+          })
+          .from(connections)
+          .innerJoin(channels, eq(connections.channelId, channels.id))
+          .where(
+            and(
+              inArray(connections.blockId, chunk),
+              visibleChannelSql(viewerId)
             )
-        ),
-        runBoundedChunks(linkedChannelIdChunks, CHUNK_DB_CONCURRENCY, (chunk) =>
-          db
-            .select({
-              channelId: connections.channelId,
-              count: sql<number>`count(*)::int`,
-            })
-            .from(connections)
-            .where(inArray(connections.channelId, chunk))
-            .groupBy(connections.channelId)
-        ),
-      ]);
+          )
+          .groupBy(connections.blockId)
+      ),
+      runBoundedChunks(blockIdChunks, CHUNK_DB_CONCURRENCY, (chunk) =>
+        db
+          .select({
+            blockId: blocks.id,
+            remoteCount: sql<number>`CASE WHEN jsonb_typeof(${blocks.arenaSnapshotJson}->'remoteConnections') = 'array' THEN jsonb_array_length(${blocks.arenaSnapshotJson}->'remoteConnections') ELSE 0 END`,
+          })
+          .from(blocks)
+          .where(inArray(blocks.id, chunk))
+      ),
+      runBoundedChunks(blockIdChunks, CHUNK_DB_CONCURRENCY, (chunk) =>
+        db
+          .select({
+            blockId: comments.blockId,
+            count: sql<number>`count(*)::int`,
+          })
+          .from(comments)
+          .where(inArray(comments.blockId, chunk))
+          .groupBy(comments.blockId)
+      ),
+      runBoundedChunks(linkedChannelIdChunks, CHUNK_DB_CONCURRENCY, (chunk) =>
+        db
+          .select({
+            id: channels.id,
+            slug: channels.slug,
+            title: channels.title,
+            visibility: channels.visibility,
+            ownerUsername: users.username,
+          })
+          .from(channels)
+          .innerJoin(users, eq(channels.ownerId, users.id))
+          .where(
+            and(
+              inArray(channels.id, chunk),
+              visibleChannelSql(viewerId)
+            )
+          )
+      ),
+      runBoundedChunks(linkedChannelIdChunks, CHUNK_DB_CONCURRENCY, (chunk) =>
+        db
+          .select({
+            channelId: connections.channelId,
+            count: sql<number>`count(*)::int`,
+          })
+          .from(connections)
+          .where(inArray(connections.channelId, chunk))
+          .groupBy(connections.channelId)
+      ),
+    ]);
 
     const connCountRows = connCountChunks.flat();
+    const remoteConnCountRows = remoteConnCountChunks.flat();
     const commentCountRows = commentCountChunks.flat();
     const linkedRows = linkedChunks.flat();
     const linkedCountRows = linkedCountChunks.flat();
 
-    const connCountMap = new Map<string, number>();
+    const localConnCountMap = new Map<string, number>();
     for (const r of connCountRows) {
-      connCountMap.set(r.blockId, Number(r.count ?? 0));
+      localConnCountMap.set(r.blockId, Number(r.count ?? 0));
+    }
+    const remoteConnCountMap = new Map<string, number>();
+    for (const r of remoteConnCountRows) {
+      remoteConnCountMap.set(r.blockId, Number(r.remoteCount ?? 0));
+    }
+    const connCountMap = new Map<string, number>();
+    for (const blockId of blockIds) {
+      connCountMap.set(
+        blockId,
+        computeCanonicalBlockConnectionCount({
+          localVisibleCount: localConnCountMap.get(blockId) ?? 0,
+          remoteConnectionCount: remoteConnCountMap.get(blockId) ?? 0,
+        })
+      );
     }
     const commentCountMap = new Map<string, number>();
     for (const r of commentCountRows) {

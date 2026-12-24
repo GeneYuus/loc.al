@@ -98,8 +98,8 @@ describe("Pass 57 — Fluid Scalable Are.na Margins & 100% Areal Variable Font P
     const notifications = readSrc("src/components/NotificationsWorkspace.tsx");
     const offline = readSrc("src/components/OfflineVaultWorkspace.tsx");
 
-    // TopBar horizontal edge alignment (Pass 62 symmetric outer gutters + gap-5 logo breathing)
-    assert.match(topBar, /px-\[var\(--arena-page-px\)\]/);
+    // TopBar horizontal edge alignment (symmetric --arena-topbar-px outer gutters + gap-5 logo breathing)
+    assert.match(topBar, /px-\[var\(--arena-topbar-px\)\]/);
     assert.match(topBar, /items-center gap-5/);
 
     // Unified 48px desktop shell bottom rhythm

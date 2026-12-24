@@ -51,18 +51,12 @@ import {
   normalizeOfflineView,
   type OfflineViewTab,
 } from "@/lib/vault-navigation";
+import { formatStableDate } from "@/lib/count-utils";
 import { cn } from "@/lib/utils";
 import { subscribeVaultMutation } from "@/lib/vault-events";
 
 function formatDateCompact(iso: string | null | undefined): string {
-  if (!iso) return "Archived locally";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "Archived locally";
-  return d.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
+  return formatStableDate(iso, "full") || "Archived locally";
 }
 
 function formatSyncModeLabel(mode: ChannelSummary["bridgeSyncMode"]): string {

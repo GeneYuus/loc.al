@@ -29,6 +29,27 @@ export function setCachedBlockDetail(detail: BlockDetail): void {
   if (detail.arenaBlockId) {
     setBounded(detailCache, `arena-${detail.arenaBlockId}`, detail);
   }
+  const existingPreview =
+    previewCache.get(detail.id) ??
+    (detail.arenaBlockId
+      ? previewCache.get(`arena-${detail.arenaBlockId}`)
+      : undefined);
+  if (existingPreview) {
+    const syncedPreview: BlockSummary = {
+      ...existingPreview,
+      connectionCount: detail.connectionCount,
+      commentCount: detail.commentCount,
+      remoteChannels: detail.remoteChannels ?? existingPreview.remoteChannels,
+    };
+    setBounded(previewCache, syncedPreview.id, syncedPreview);
+    if (syncedPreview.arenaBlockId) {
+      setBounded(
+        previewCache,
+        `arena-${syncedPreview.arenaBlockId}`,
+        syncedPreview
+      );
+    }
+  }
 }
 
 export function invalidateCachedBlockDetail(

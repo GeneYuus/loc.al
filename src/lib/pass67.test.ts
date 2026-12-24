@@ -86,8 +86,8 @@ describe("Pass 67 — True Are.na Scale: 315px Grid Rhythm, Confident TopBar & T
     );
     assert.doesNotMatch(topBar, /h-\[55px\]/);
 
-    // Pass 62 symmetric horizontal padding & 20px logo-to-search gap preserved
-    assert.match(topBar, /px-\[var\(--arena-page-px\)\]/);
+    // Symmetric --arena-topbar-px horizontal padding & 20px logo-to-search gap preserved
+    assert.match(topBar, /px-\[var\(--arena-topbar-px\)\]/);
     assert.match(topBar, /flex min-w-0 flex-1 items-center gap-5/);
 
     // Larger Are.na mark & wider 15px search input

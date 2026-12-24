@@ -7,6 +7,7 @@ import {
   DEFAULT_USER_PREFERENCES,
   getOptionalSession,
   visibleBlockSql,
+  visibleChannelSql,
 } from "@/lib/auth";
 import { markDiscoveryItemsShown } from "@/lib/cache-budget";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
@@ -137,7 +138,10 @@ export async function GET(request: NextRequest) {
       ? ["arena_view_cache", "miniflux_rss", "local_folder"]
       : ["arena_view_cache", "local_folder"];
 
-    const vaultConnCountSql = sql<number>`(SELECT count(*)::int FROM connections c2 WHERE c2.block_id = ${blocks.id})`;
+    const vaultConnCountSql = sql<number>`GREATEST(
+      (SELECT count(*)::int FROM connections c2 WHERE c2.block_id = ${blocks.id} AND c2.channel_id IN (SELECT id FROM channels WHERE ${visibleChannelSql(viewerId)})),
+      CASE WHEN jsonb_typeof(${blocks.arenaSnapshotJson}->'remoteConnections') = 'array' THEN jsonb_array_length(${blocks.arenaSnapshotJson}->'remoteConnections') ELSE 0 END
+    )`;
     const vaultRemoteThumbSql = sql<string | null>`coalesce(
       ${blocks.arenaSnapshotJson}->'image'->'medium'->>'src',
       ${blocks.arenaSnapshotJson}->'image'->'large'->>'src',

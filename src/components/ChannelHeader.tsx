@@ -22,6 +22,7 @@ import {
 } from "@/components/EditToggleModal";
 import { MarkdownProse } from "@/components/MarkdownProse";
 import { SmoothBanner } from "@/components/SmoothTransitions";
+import { formatStableDate } from "@/lib/count-utils";
 import { invalidateRouteCache, safeReadJson } from "@/lib/route-cache";
 import { emitArenaSyncToast } from "@/lib/sync-toast";
 import type { ChannelVisibility } from "@/lib/tokens";
@@ -282,10 +283,7 @@ export function ChannelHeader({
     }
   };
 
-  const formattedUpdated = new Date(channel.updatedAt).toLocaleDateString(
-    undefined,
-    { month: "short", day: "numeric", year: "numeric" }
-  );
+  const formattedUpdated = formatStableDate(channel.updatedAt, "full");
 
   const isArenaLinked =
     isOwnChannel &&
@@ -299,7 +297,7 @@ export function ChannelHeader({
       );
       if (channel.lastSyncedAt) {
         parts.push(
-          `synced ${new Date(channel.lastSyncedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`
+          `synced ${formatStableDate(channel.lastSyncedAt, "monthDay")}`
         );
       }
     } else {
