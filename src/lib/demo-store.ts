@@ -35,6 +35,7 @@ import {
   type DiscoveryRankCandidate,
 } from "@/lib/feed-ranker";
 import {
+  generateBlurDataUrlFromMediaPath,
   reclaimUnreferencedMediaFiles,
   storeMediaBuffer,
 } from "@/lib/storage";
@@ -4524,6 +4525,67 @@ export async function repairDemoBlocks(): Promise<{
     await persistDemoStore(store);
   }
   return { scanned: store.blocks.length, fixed };
+}
+
+export interface DemoVaultBackfillResult {
+  blocksLqipBackfilled: number;
+  discoveryLqipBackfilled: number;
+  blocksDeterministicallyRepaired: number;
+  blocksRepairScanned: number;
+}
+
+/**
+ * Demo Mode parity for the production vault upgrade backfill:
+ * generates missing 24px WebP LQIP blur previews locally from existing media files
+ * on disk (zero network fetches) and runs deterministic block repair.
+ */
+export async function backfillDemoVaultMedia(): Promise<DemoVaultBackfillResult> {
+  const store = await ensureDemoStoreLoaded();
+  let blocksLqipBackfilled = 0;
+  let discoveryLqipBackfilled = 0;
+  let dirty = false;
+
+  const isLocalPath = (value: string | null | undefined): value is string =>
+    Boolean(value && value.trim() && !/^https?:\/\//i.test(value.trim()));
+
+  for (const block of store.blocks) {
+    if (block.blurDataUrl) continue;
+    const candidatePath = isLocalPath(block.thumbFilePath)
+      ? block.thumbFilePath
+      : isLocalPath(block.localFilePath)
+        ? block.localFilePath
+        : null;
+    if (!candidatePath) continue;
+    const blur = await generateBlurDataUrlFromMediaPath(candidatePath);
+    if (blur) {
+      block.blurDataUrl = blur;
+      blocksLqipBackfilled += 1;
+      dirty = true;
+    }
+  }
+
+  for (const item of store.discoveryItems) {
+    if (item.blurDataUrl) continue;
+    if (!isLocalPath(item.thumbPath)) continue;
+    const blur = await generateBlurDataUrlFromMediaPath(item.thumbPath);
+    if (blur) {
+      item.blurDataUrl = blur;
+      discoveryLqipBackfilled += 1;
+      dirty = true;
+    }
+  }
+
+  if (dirty) {
+    await persistDemoStore(store);
+  }
+
+  const repaired = await repairDemoBlocks();
+  return {
+    blocksLqipBackfilled,
+    discoveryLqipBackfilled,
+    blocksDeterministicallyRepaired: repaired.fixed,
+    blocksRepairScanned: repaired.scanned,
+  };
 }
 
 function makeInitialsFromName(name: string): string {

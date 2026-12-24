@@ -20,11 +20,13 @@ import {
   closeQueueConnections,
   enqueueAutopilotUserPrune,
   enqueueAutopilotUserSync,
+  enqueueVaultUpgradeBackfill,
   ensureDiscoveryRepeatableJobs,
   ensurePeriodicSyncRepeatableJob,
   parseRedisConnectionOptions,
   scheduleDebouncedUserPush,
   type AutoPruneAccountJobData,
+  type BackfillVaultUpgradeJobData,
   type BridgeBlockJobData,
   type PushToArenaJobData,
   type ReclaimMediaJobData,
@@ -42,6 +44,10 @@ import {
   runUserPullSync,
   runUserPushSync,
 } from "@/lib/sync-engine";
+import {
+  purgeStaleHttpCachesOnUpgrade,
+  runVaultUpgradeBackfill,
+} from "@/lib/vault-upgrade-backfill";
 import type { BridgeJobProgress } from "@/lib/types";
 
 const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 15_000;
@@ -360,6 +366,13 @@ async function processArenaBridgeJob(job: Job) {
       });
     }
 
+    case "backfill-vault-upgrade": {
+      const data = (job.data ?? {}) as BackfillVaultUpgradeJobData;
+      return runVaultUpgradeBackfill({
+        forceCachePurge: Boolean(data.forceCachePurge),
+      });
+    }
+
     default:
       throw new Error(`Unknown arena-bridge job name: "${job.name}"`);
   }
@@ -447,6 +460,39 @@ async function main() {
   console.log(
     `[worker:arena-bridge] Listening on queues "${ARENA_INTERACTIVE_QUEUE_NAME}" (concurrency=4) and "${ARENA_SYNC_QUEUE_NAME}" (concurrency=2)`
   );
+
+  // Automatic container-upgrade cache busting + zero-network local media LQIP backfill
+  try {
+    const upgradeRes = await purgeStaleHttpCachesOnUpgrade();
+    if (upgradeRes.upgraded) {
+      console.log(
+        `[worker:arena-bridge] Detected build upgrade (${upgradeRes.previousRevision ?? "initial"} -> ${upgradeRes.currentRevision}); purged stale HTTP caches (redisKeys=${upgradeRes.redisKeysDeleted}).`
+      );
+      // Opportunistically reconcile collaborator grants & channel metadata for connected users
+      const connectedUsers = await listUsersForAutopilotTick().catch(() => []);
+      for (const entry of connectedUsers) {
+        const activeRun = await findActiveSyncRunForUser(entry.userId).catch(
+          () => null
+        );
+        if (activeRun) continue;
+        const direction = entry.scope === "write" ? "bidirectional" : "pull";
+        await enqueueAutopilotUserSync(direction, entry.userId).catch(() => false);
+      }
+    }
+    const queuedBackfill = await enqueueVaultUpgradeBackfill({
+      reason: upgradeRes.upgraded ? "container-upgrade" : "startup-check",
+    });
+    if (queuedBackfill) {
+      console.log(
+        "[worker:arena-bridge] Queued background local media LQIP & block repair backfill."
+      );
+    }
+  } catch (err) {
+    console.warn(
+      "[worker:arena-bridge] Startup upgrade backfill check skipped:",
+      err instanceof Error ? err.message : String(err)
+    );
+  }
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {

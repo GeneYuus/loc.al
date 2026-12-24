@@ -3,6 +3,7 @@ import { checkDatabaseHealth } from "@/db";
 import { getDemoRuntimeStatus, isDemoModeEnabled } from "@/lib/demo-mode";
 import { ensureDemoStoreLoaded } from "@/lib/demo-store";
 import { getSharedRedisClient, markSharedRedisUnavailable } from "@/lib/redis";
+import { getBuildRevision } from "@/lib/build-revision";
 import packageJson from "../../../../package.json";
 
 export const runtime = "nodejs";
@@ -62,6 +63,7 @@ async function checkRedisHealth(): Promise<RedisHealthState> {
 }
 
 export async function GET() {
+  const buildRevision = getBuildRevision();
   if (isDemoModeEnabled()) {
     try {
       await ensureDemoStoreLoaded();
@@ -75,6 +77,7 @@ export async function GET() {
           demoMediaFallback: status.demoMediaFallback,
           latencyMs: 0,
           version: APP_VERSION,
+          buildRevision,
         },
         { status: 200 }
       );
@@ -87,6 +90,7 @@ export async function GET() {
           redis: "disabled" as RedisHealthState,
           error: sanitizeDbError(error),
           version: APP_VERSION,
+          buildRevision,
         },
         { status: 500 }
       );
@@ -106,6 +110,7 @@ export async function GET() {
         redis: redisStatus,
         latencyMs: result.latencyMs,
         version: APP_VERSION,
+        buildRevision,
       },
       { status: 200 }
     );
@@ -116,6 +121,7 @@ export async function GET() {
         db: "disconnected",
         error: sanitizeDbError(error),
         version: APP_VERSION,
+        buildRevision,
       },
       { status: 503 }
     );

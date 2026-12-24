@@ -891,6 +891,42 @@ export async function generateBlurDataUrl(
   }
 }
 
+const LQIP_RASTER_EXT_RE = /\.(?:webp|jpe?g|jfif|pjpeg|png|apng|gif|avif|tiff?|heic|heif)$/i;
+
+/**
+ * Generates a tiny 24px inline WebP LQIP directly from an existing relative path
+ * inside MEDIA_ROOT (zero external network fetches). Returns `null` for non-raster
+ * assets, remote URLs, missing files, or paths escaping MEDIA_ROOT.
+ */
+export async function generateBlurDataUrlFromMediaPath(
+  relativePath: string | null | undefined
+): Promise<string | null> {
+  if (!relativePath || typeof relativePath !== "string") return null;
+  const trimmed = relativePath.trim();
+  if (!trimmed || /^https?:\/\//i.test(trimmed)) return null;
+  if (!LQIP_RASTER_EXT_RE.test(trimmed)) return null;
+
+  let absolutePath: string;
+  try {
+    absolutePath = resolveMediaPath(trimmed);
+  } catch {
+    return null;
+  }
+
+  try {
+    const stat = await fs.stat(absolutePath);
+    if (!stat.isFile() || stat.size <= 0) return null;
+    const pipeline = sharp(absolutePath, {
+      animated: false,
+      failOn: "none",
+      limitInputPixels: SHARP_MAX_INPUT_PIXELS,
+    });
+    return await generateBlurDataUrl(pipeline);
+  } catch {
+    return null;
+  }
+}
+
 async function generatePreviewAndSpecs(params: {
   absoluteOriginalPath: string;
   inMemoryBuffer?: Buffer;

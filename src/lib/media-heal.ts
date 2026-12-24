@@ -17,7 +17,11 @@ import {
 import { invalidateMediaAuthCache } from "@/lib/media-access";
 import { isSafeHttpUrl, toMediaUrl } from "@/lib/media-url";
 import { ssrfSafeFetch } from "@/lib/scraper";
-import { mediaFileExistsAndNonEmpty, storeMediaBuffer } from "@/lib/storage";
+import {
+  generateBlurDataUrlFromMediaPath,
+  mediaFileExistsAndNonEmpty,
+  storeMediaBuffer,
+} from "@/lib/storage";
 
 if (typeof window !== "undefined") {
   throw new Error("media-heal.ts must never be imported in client code.");
@@ -86,6 +90,7 @@ export async function healVaultBlockMedia(params: {
       title: blocks.title,
       localFilePath: blocks.localFilePath,
       thumbFilePath: blocks.thumbFilePath,
+      blurDataUrl: blocks.blurDataUrl,
       mimeType: blocks.mimeType,
       fileSizeBytes: blocks.fileSizeBytes,
       arenaBlockId: blocks.arenaBlockId,
@@ -131,6 +136,17 @@ export async function healVaultBlockMedia(params: {
   }
 
   if (mode === "image" && (thumbExists || localExists)) {
+    if (!row.blurDataUrl) {
+      const lqipSource = thumbExists ? row.thumbFilePath : row.localFilePath;
+      const generatedLqip = await generateBlurDataUrlFromMediaPath(lqipSource);
+      if (generatedLqip) {
+        await db
+          .update(blocks)
+          .set({ blurDataUrl: generatedLqip })
+          .where(eq(blocks.id, row.id))
+          .catch(() => {});
+      }
+    }
     return {
       healed: false,
       alreadyHealthy: true,
@@ -431,6 +447,16 @@ export async function healDiscoveryItemMedia(params: {
   ]);
 
   if (mode === "image" && thumbExists) {
+    if (!row.blurDataUrl && row.thumbPath) {
+      const generatedLqip = await generateBlurDataUrlFromMediaPath(row.thumbPath);
+      if (generatedLqip) {
+        await db
+          .update(discoveryItems)
+          .set({ blurDataUrl: generatedLqip })
+          .where(eq(discoveryItems.id, row.id))
+          .catch(() => {});
+      }
+    }
     return {
       healed: false,
       alreadyHealthy: true,

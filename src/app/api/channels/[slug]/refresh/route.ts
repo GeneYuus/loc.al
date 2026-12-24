@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
+import { eq, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { channels } from "@/db/schema";
@@ -9,15 +9,21 @@ import {
   isValidUuid,
 } from "@/lib/api-helpers";
 import { syncArenaChannel } from "@/lib/arena-bridge";
+import { createArenaV3ClientForUser } from "@/lib/arena-v3-client";
 import {
   canViewChannel,
   getOptionalSession,
   isAllowedCookieOrigin,
 } from "@/lib/auth";
-import { getChannelCollaboratorAccess } from "@/lib/channel-collaborators";
+import {
+  detectArenaRemoteCollaboratorCanAdd,
+  getChannelCollaboratorAccess,
+  upsertChannelCollaborator,
+} from "@/lib/channel-collaborators";
 import { refreshDemoArenaChannel } from "@/lib/demo-arena-sync";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { ensureDemoStoreLoaded } from "@/lib/demo-store";
+import { invalidateMediaAuthCache } from "@/lib/media-access";
 import { enqueueSyncChannel } from "@/lib/queue";
 import { GET as getChannelDetailRoute } from "../route";
 
@@ -239,9 +245,13 @@ export async function POST(
     const session = await getOptionalSession(request);
     const viewerId = session?.user.id ?? null;
 
+    const normalizedSlug = slug.trim().toLowerCase();
     const condition = isValidUuid(slug)
       ? eq(channels.id, slug)
-      : eq(channels.slug, slug);
+      : or(
+          eq(channels.slug, slug),
+          sql`lower(${channels.arenaSlug}) = ${normalizedSlug}`
+        );
     const [localChannel] = await db
       .select()
       .from(channels)
@@ -276,10 +286,53 @@ export async function POST(
       });
     }
 
-    const collabAccess =
-      localChannel.ownerId !== viewerId && viewerId
+    const isOwner = viewerId !== null && localChannel.ownerId === viewerId;
+    let collabAccess =
+      !isOwner && viewerId
         ? await getChannelCollaboratorAccess(localChannel.id, viewerId)
         : { isCollaborator: false, canAddBlocks: false };
+
+    // On-demand live Are.na self-heal for already-mirrored private collaborator channels
+    // on upgraded DBs where channel_collaborators started empty.
+    if (
+      !isOwner &&
+      !collabAccess.isCollaborator &&
+      viewerId &&
+      localChannel.visibility === "private" &&
+      typeof localChannel.arenaChannelId === "number"
+    ) {
+      try {
+        const liveClient = await createArenaV3ClientForUser(viewerId, {
+          mode: "interactive",
+          maxRetries: 0,
+          timeoutMs: 4_000,
+        });
+        if (liveClient) {
+          const remoteCh = await liveClient.channels.get(
+            localChannel.arenaChannelId
+          );
+          if (remoteCh && remoteCh.id === localChannel.arenaChannelId) {
+            const canAdd = detectArenaRemoteCollaboratorCanAdd(
+              remoteCh as unknown as Parameters<
+                typeof detectArenaRemoteCollaboratorCanAdd
+              >[0],
+              { fromUserProfileContents: true }
+            );
+            await upsertChannelCollaborator({
+              channelId: localChannel.id,
+              userId: viewerId,
+              canAddBlocks: canAdd,
+              source: "arena_self_heal",
+            });
+            invalidateMediaAuthCache();
+            collabAccess = { isCollaborator: true, canAddBlocks: canAdd };
+          }
+        }
+      } catch {
+        // Fail closed: keep channel hidden if Are.na rejects access or times out
+      }
+    }
+
     if (
       !canViewChannel(
         { ...localChannel, isCollaborator: collabAccess.isCollaborator },

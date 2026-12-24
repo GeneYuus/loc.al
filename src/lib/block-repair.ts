@@ -1,4 +1,4 @@
-import { eq, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, or, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db";
 import { blocks } from "@/db/schema";
 import {
@@ -17,6 +17,8 @@ export const BLOCK_REPAIR_VERSION = 2;
 
 const DEFAULT_SCRAPE_BATCH_LIMIT = 12;
 const DEFAULT_SCRAPE_CONCURRENCY = 3;
+const REPAIR_PAGE_SIZE = 400;
+const DEFAULT_MAX_SCAN_BLOCKS = 4_000;
 
 export interface BlockRepairSummary {
   scanned: number;
@@ -28,6 +30,8 @@ export interface BlockRepairSummary {
 export interface RepairDatabaseBlocksOptions {
   /** Maximum number of Link/Media blocks to enrich over HTTP in a single pass. */
   maxWebEnrich?: number;
+  /** Maximum total blocks to scan across paginated deterministic batches. */
+  maxScan?: number;
   /** Skip network scraping and run only zero-cost deterministic repairs. */
   deterministicOnly?: boolean;
   /** Optional dependency injection for unit tests. */
@@ -49,7 +53,7 @@ function readSnapshotRecord(
  *
  * - Stage 1 (zero external network): deterministically re-classifies type,
  *   recovers source URLs and allowlisted embeds from columns + stored snapshots,
- *   and strips placeholder bookmark text.
+ *   and strips placeholder bookmark text across paginated cursor batches.
  * - Stage 2 (bounded, SSRF-safe): enriches Link/Media blocks missing a web
  *   snippet or thumbnail via `scrapeUrl`, stamping `webEnrichAttemptedAt` so
  *   each block is attempted at most once.
@@ -61,21 +65,21 @@ export async function repairDatabaseBlocks(
     0,
     options.maxWebEnrich ?? DEFAULT_SCRAPE_BATCH_LIMIT
   );
+  const maxScan = Math.max(
+    1,
+    options.maxScan ?? DEFAULT_MAX_SCAN_BLOCKS
+  );
   const scrapeFn = options.scrapeFn ?? ((url: string) => scrapeUrl(url));
 
-  const candidates = await db
-    .select()
-    .from(blocks)
-    .where(
-      or(
-        inArray(blocks.type, ["Link", "Media", "Text"]),
-        isNotNull(blocks.sourceUrl),
-        sql`coalesce((${blocks.arenaSnapshotJson}->>'blockRepairVersion')::int, 0) < ${BLOCK_REPAIR_VERSION}`
-      )
-    )
-    .limit(400);
+  const baseFilter = or(
+    inArray(blocks.type, ["Link", "Media", "Text"]),
+    isNotNull(blocks.sourceUrl),
+    sql`coalesce((${blocks.arenaSnapshotJson}->>'blockRepairVersion')::int, 0) < ${BLOCK_REPAIR_VERSION}`
+  );
 
+  let scanned = 0;
   let deterministicFixed = 0;
+  let cursorId: string | null = null;
   const webEnrichQueue: Array<{
     row: typeof blocks.$inferSelect;
     sourceUrl: string;
@@ -87,96 +91,121 @@ export async function repairDatabaseBlocks(
     snapshot: Record<string, unknown>;
   }> = [];
 
-  for (const row of candidates) {
-    const snapshot = readSnapshotRecord(row.arenaSnapshotJson);
-    const prevVersion =
-      typeof snapshot.blockRepairVersion === "number"
-        ? snapshot.blockRepairVersion
-        : 0;
-    const alreadyScraped = typeof snapshot.webEnrichAttemptedAt === "string";
+  while (scanned < maxScan) {
+    const pageLimit = Math.min(REPAIR_PAGE_SIZE, maxScan - scanned);
+    const whereClause: SQL | undefined = cursorId
+      ? and(baseFilter, gt(blocks.id, cursorId))
+      : baseFilter;
 
-    const classified = inferCanonicalBlockClassification({
-      type: row.type,
-      title: row.title,
-      sourceUrl: row.sourceUrl,
-      embedHtml: row.embedHtml,
-      mimeType: row.mimeType,
-      localFilePath: row.localFilePath,
-      thumbFilePath: row.thumbFilePath,
-      contentMd: row.contentMd,
-      descriptionMd: row.descriptionMd,
-      linkedChannelId: row.linkedChannelId,
-      arenaSnapshotJson: snapshot,
-    });
+    const batch = await db
+      .select()
+      .from(blocks)
+      .where(whereClause)
+      .orderBy(asc(blocks.id))
+      .limit(pageLimit);
 
-    const nextLocalFilePath =
-      row.localFilePath || classified.recoveredLocalFilePath || null;
-    const nextMimeType = row.mimeType || classified.recoveredMimeType || null;
-    const isAnimatedGif =
-      nextMimeType?.toLowerCase() === "image/gif" ||
-      /\.gif(?:$|\?|#)/i.test(nextLocalFilePath ?? "");
-    const nextThumbFilePath =
-      isAnimatedGif &&
-      row.thumbFilePath &&
-      /\.webp(?:$|\?|#)/i.test(row.thumbFilePath)
-        ? null
-        : row.thumbFilePath || classified.recoveredThumbFilePath || null;
-
-    const deterministicChanged =
-      classified.type !== row.type ||
-      classified.sourceUrl !== row.sourceUrl ||
-      classified.embedHtml !== row.embedHtml ||
-      classified.descriptionMd !== row.descriptionMd ||
-      classified.contentMd !== row.contentMd ||
-      nextLocalFilePath !== row.localFilePath ||
-      nextThumbFilePath !== row.thumbFilePath ||
-      nextMimeType !== row.mimeType;
-
-    const shouldStampVersion = prevVersion < BLOCK_REPAIR_VERSION;
-
-    if (deterministicChanged || shouldStampVersion) {
-      const nextSnapshot: Record<string, unknown> = {
-        ...snapshot,
-        blockRepairVersion: BLOCK_REPAIR_VERSION,
-      };
-      await db
-        .update(blocks)
-        .set({
-          type: classified.type,
-          sourceUrl: classified.sourceUrl,
-          embedHtml: classified.embedHtml,
-          descriptionMd: classified.descriptionMd,
-          contentMd: classified.contentMd,
-          localFilePath: nextLocalFilePath,
-          thumbFilePath: nextThumbFilePath,
-          mimeType: nextMimeType,
-          arenaSnapshotJson: nextSnapshot,
-        })
-        .where(eq(blocks.id, row.id));
-
-      if (deterministicChanged) {
-        deterministicFixed += 1;
-      }
-      snapshot.blockRepairVersion = BLOCK_REPAIR_VERSION;
+    if (batch.length === 0) {
+      break;
     }
 
-    if (
-      !options.deterministicOnly &&
-      !alreadyScraped &&
-      classified.needsWebEnrichment &&
-      classified.sourceUrl &&
-      webEnrichQueue.length < maxWebEnrich
-    ) {
-      webEnrichQueue.push({
-        row,
-        sourceUrl: classified.sourceUrl,
-        currentType: classified.type,
-        currentTitle: row.title,
-        currentDescription: classified.descriptionMd,
-        currentContent: classified.contentMd,
-        currentEmbedHtml: classified.embedHtml,
-        snapshot,
+    scanned += batch.length;
+    cursorId = batch[batch.length - 1]!.id;
+
+    for (const row of batch) {
+      const snapshot = readSnapshotRecord(row.arenaSnapshotJson);
+      const prevVersion =
+        typeof snapshot.blockRepairVersion === "number"
+          ? snapshot.blockRepairVersion
+          : 0;
+      const alreadyScraped = typeof snapshot.webEnrichAttemptedAt === "string";
+
+      const classified = inferCanonicalBlockClassification({
+        type: row.type,
+        title: row.title,
+        sourceUrl: row.sourceUrl,
+        embedHtml: row.embedHtml,
+        mimeType: row.mimeType,
+        localFilePath: row.localFilePath,
+        thumbFilePath: row.thumbFilePath,
+        contentMd: row.contentMd,
+        descriptionMd: row.descriptionMd,
+        linkedChannelId: row.linkedChannelId,
+        arenaSnapshotJson: snapshot,
       });
+
+      const nextLocalFilePath =
+        row.localFilePath || classified.recoveredLocalFilePath || null;
+      const nextMimeType = row.mimeType || classified.recoveredMimeType || null;
+      const isAnimatedGif =
+        nextMimeType?.toLowerCase() === "image/gif" ||
+        /\.gif(?:$|\?|#)/i.test(nextLocalFilePath ?? "");
+      const nextThumbFilePath =
+        isAnimatedGif &&
+        row.thumbFilePath &&
+        /\.webp(?:$|\?|#)/i.test(row.thumbFilePath)
+          ? null
+          : row.thumbFilePath || classified.recoveredThumbFilePath || null;
+
+      const deterministicChanged =
+        classified.type !== row.type ||
+        classified.sourceUrl !== row.sourceUrl ||
+        classified.embedHtml !== row.embedHtml ||
+        classified.descriptionMd !== row.descriptionMd ||
+        classified.contentMd !== row.contentMd ||
+        nextLocalFilePath !== row.localFilePath ||
+        nextThumbFilePath !== row.thumbFilePath ||
+        nextMimeType !== row.mimeType;
+
+      const shouldStampVersion = prevVersion < BLOCK_REPAIR_VERSION;
+
+      if (deterministicChanged || shouldStampVersion) {
+        const nextSnapshot: Record<string, unknown> = {
+          ...snapshot,
+          blockRepairVersion: BLOCK_REPAIR_VERSION,
+        };
+        await db
+          .update(blocks)
+          .set({
+            type: classified.type,
+            sourceUrl: classified.sourceUrl,
+            embedHtml: classified.embedHtml,
+            descriptionMd: classified.descriptionMd,
+            contentMd: classified.contentMd,
+            localFilePath: nextLocalFilePath,
+            thumbFilePath: nextThumbFilePath,
+            mimeType: nextMimeType,
+            arenaSnapshotJson: nextSnapshot,
+          })
+          .where(eq(blocks.id, row.id));
+
+        if (deterministicChanged) {
+          deterministicFixed += 1;
+        }
+        snapshot.blockRepairVersion = BLOCK_REPAIR_VERSION;
+      }
+
+      if (
+        !options.deterministicOnly &&
+        !alreadyScraped &&
+        classified.needsWebEnrichment &&
+        classified.sourceUrl &&
+        webEnrichQueue.length < maxWebEnrich
+      ) {
+        webEnrichQueue.push({
+          row,
+          sourceUrl: classified.sourceUrl,
+          currentType: classified.type,
+          currentTitle: row.title,
+          currentDescription: classified.descriptionMd,
+          currentContent: classified.contentMd,
+          currentEmbedHtml: classified.embedHtml,
+          snapshot,
+        });
+      }
+    }
+
+    if (batch.length < pageLimit) {
+      break;
     }
   }
 
@@ -260,7 +289,7 @@ export async function repairDatabaseBlocks(
   }
 
   return {
-    scanned: candidates.length,
+    scanned,
     deterministicFixed,
     webEnriched,
     scrapeAttempted,

@@ -70,6 +70,11 @@ export interface ReclaimMediaJobData {
   reason?: string;
 }
 
+export interface BackfillVaultUpgradeJobData {
+  forceCachePurge?: boolean;
+  reason?: string;
+}
+
 export type ArenaBridgeJobData =
   | BridgeBlockJobData
   | SyncChannelJobData
@@ -79,7 +84,8 @@ export type ArenaBridgeJobData =
   | AutoPruneAccountJobData
   | DiscoveryCacheGcJobData
   | DiscoveryMinifluxSyncJobData
-  | ReclaimMediaJobData;
+  | ReclaimMediaJobData
+  | BackfillVaultUpgradeJobData;
 
 export class RedisUnavailableError extends Error {
   readonly code = "REDIS_UNAVAILABLE";
@@ -288,7 +294,8 @@ async function serializeJob(job: Job): Promise<BridgeJobStatus> {
     job.name === "auto-prune-account" ||
     job.name === "discovery-cache-gc" ||
     job.name === "discovery-miniflux-sync" ||
-    job.name === "reclaim-media"
+    job.name === "reclaim-media" ||
+    job.name === "backfill-vault-upgrade"
       ? job.name
       : "bridge-block";
 
@@ -437,6 +444,38 @@ export async function enqueueReclaimMedia(
       },
       removeOnComplete: { count: 20, age: 86_400 },
       removeOnFail: { count: 20, age: 86_400 },
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const VAULT_UPGRADE_BACKFILL_JOB_ID = "loc-al-vault-upgrade-backfill";
+
+/**
+ * Enqueues a deduplicated background job to backfill local media LQIP blur previews
+ * and run full-vault deterministic block repairs after container boot or upgrade.
+ */
+export async function enqueueVaultUpgradeBackfill(
+  data: BackfillVaultUpgradeJobData = {}
+): Promise<boolean> {
+  try {
+    await assertRedisAvailable();
+    const queue = getArenaSyncQueue();
+    const existing = await findLiveJobByIds(queue, [VAULT_UPGRADE_BACKFILL_JOB_ID]);
+    if (existing) {
+      return false;
+    }
+    await queue.add("backfill-vault-upgrade", data, {
+      jobId: VAULT_UPGRADE_BACKFILL_JOB_ID,
+      attempts: 2,
+      backoff: {
+        type: "exponential",
+        delay: 5_000,
+      },
+      removeOnComplete: { count: 10, age: 86_400 },
+      removeOnFail: { count: 10, age: 86_400 },
     });
     return true;
   } catch {

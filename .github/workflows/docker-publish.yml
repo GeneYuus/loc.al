@@ -105,6 +105,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             NODE_BUILD_HEAP_MB=4096
+            LOC_AL_BUILD_REVISION=${{ github.sha }}
           cache-from: type=gha,scope=loc-al-amd64
           cache-to: type=gha,mode=max,scope=loc-al-amd64
 

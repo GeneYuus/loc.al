@@ -5,6 +5,7 @@ import { AuthProvider } from "@/components/AuthProvider";
 import { LightboxNavProvider } from "@/components/LightboxNavProvider";
 import { MotionShell } from "@/components/MotionShell";
 import { VaultOverlayProvider } from "@/components/VaultOverlayProvider";
+import { getBuildRevision } from "@/lib/build-revision";
 import "./globals.css";
 
 const areal = localFont({
@@ -43,9 +44,11 @@ export default function RootLayout({
   children: React.ReactNode;
   modal: React.ReactNode;
 }) {
+  const buildRevision = getBuildRevision();
   return (
     <html lang="en" className={areal.variable} suppressHydrationWarning>
       <head>
+        <meta name="loc-al-build" content={buildRevision} />
         <link
           rel="preconnect"
           href="https://d2w9rnfcy7mm78.cloudfront.net"

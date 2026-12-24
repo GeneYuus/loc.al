@@ -1829,3 +1829,40 @@
 - **ESLint (`npm run lint`)**: Exit code `0` (`0 errors, 0 warnings`).
 - **Production Build (`npm run build`)**: Exit code `0`, `Compiled successfully in 59s`, `Generating static pages (26/26)` (`0 errors`).
 - **Unresolved Items**: None.
+
+---
+
+## Pass 77 — Docker Container Upgrade Vault Backfill, Stale Cache Invalidation & Collaborator Refresh Self-Heal
+
+### Summary of Changes
+1. **Zero-Network Local LQIP Backfill & Full-Vault Repair Pagination**:
+   - `src/lib/storage.ts`: Exported worker-safe `generateBlurDataUrlFromMediaPath(relativePath)` with strict `resolveMediaPath()` confinement and raster-only filtering to generate 24px WebP q20 `blurDataUrl` previews directly from existing `/data/media` files without re-downloading from Are.na.
+   - `src/lib/block-repair.ts`: Upgraded `repairDatabaseBlocks()` to cursor-paginate by `blocks.id` in batches of 400 (up to 4,000 rows per sweep) so vaults with more than 400 blocks no longer leave older mirrored blocks unrepaired.
+   - `src/lib/media-heal.ts` & `src/lib/sync-engine.ts`: Backfilled missing `blurDataUrl` locally from existing healthy files on disk during media healing and channel sync fast-paths.
+   - `src/lib/vault-upgrade-backfill.ts` (NEW, worker-safe) & `src/lib/build-revision.ts` (NEW, zero-dependency): Added `getBuildRevision()`, `purgeStaleHttpCachesOnUpgrade()` (scoped exclusively to `arena:v3:*` Redis keys + non-sentinel `arena_http_cache` rows while leaving BullMQ queues untouched), `backfillLocalMediaBlurDataUrls()`, and `runVaultUpgradeBackfill()`.
+2. **Automatic Worker Boot Upgrade Pipeline & Revision-Aware Cache Busting**:
+   - `src/lib/types.ts`, `src/lib/queue.ts`, `src/worker/index.ts`: Added `"backfill-vault-upgrade"` BullMQ job; on container startup, the worker detects new `LOC_AL_BUILD_REVISION` deployments, purges stale Redis/PostgreSQL Are.na HTTP caches, enqueues a deduplicated `backfill-vault-upgrade` sweep, and opportunistically triggers autopilot sync for connected users to populate collaborator grants and fresh metadata.
+   - `.github/workflows/docker-publish.yml` & `docker/Dockerfile`: Injected `LOC_AL_BUILD_REVISION=${{ github.sha }}` (100% pure ASCII).
+   - `src/app/api/health/route.ts` & `src/app/layout.tsx`: Exposed `buildRevision` in `/api/health` and emitted `<meta name="loc-al-build">` in `<head>`.
+   - `src/lib/route-cache.ts`: Added `ROUTE_CACHE_BUILD_VERSION_KEY` (`loc_al_rc_build`) and `syncRouteCacheBuildRevision()` so browsers automatically discard pre-upgrade `sessionStorage["loc_al_rc_v1"]` payloads on container updates while preserving the existing array format.
+3. **Collaborator Refresh Self-Heal, On-Demand Maintenance Route & Demo Mode Parity**:
+   - `src/app/api/channels/[slug]/refresh/route.ts`: Added `arenaSlug` lookup fallback and fail-closed on-demand Are.na collaborator self-heal before `canViewChannel(...)` so upgrading an existing DB no longer causes false `404`s when refreshing mirrored private collaborator channels.
+   - `src/lib/demo-store.ts` & `src/app/api/sync/backfill/route.ts` (NEW): Added `backfillDemoVaultMedia()` for Demo Mode parity and an authenticated, same-origin `POST /api/sync/backfill` maintenance endpoint.
+   - `src/components/settings/ArenaConnectionSection.tsx`: Added a quiet matte `"Backfill media & caches"` action inside **Settings -> Account & Are.na -> Sync options** that invokes `POST /api/sync/backfill`, invalidates client route caches, and reports exact backfilled/repaired counts.
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/build-revision.ts`, `src/lib/vault-upgrade-backfill.ts`, `src/app/api/sync/backfill/route.ts`, `src/lib/pass77.test.ts` (5 `node:test` cases)
+- **Modified**:
+  - `src/lib/storage.ts`, `src/lib/block-repair.ts`, `src/lib/media-heal.ts`, `src/lib/sync-engine.ts`, `src/lib/types.ts`, `src/lib/queue.ts`, `src/worker/index.ts`, `src/lib/route-cache.ts`, `src/lib/demo-store.ts`
+  - `src/app/layout.tsx`, `src/app/api/health/route.ts`, `src/app/api/channels/[slug]/refresh/route.ts`, `src/components/settings/ArenaConnectionSection.tsx`
+  - `docker/Dockerfile`, `.github/workflows/docker-publish.yml`, `HANDOFF.md`
+
+### Exact Verification Outputs (Pass 77)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **470 pass, 0 fail** across 75 files in `7.88s`.
+- **Docker & CI Bundle Audit (`node --test src/lib/docker-ci.test.ts`)**: **5 pass, 0 fail** (including Node 22 `worker.mjs` & `migrate.cjs` smoke test and pure-ASCII check).
+- **ESLint (`npm run lint` / `lint_applet`)**: Exit code `0` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: Clean compile (`0 errors`).
+- **Unresolved Items**: None.
+

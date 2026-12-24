@@ -35,8 +35,10 @@ RUN if [ -f package-lock.json ]; then npm ci --omit=dev; else npm install --omit
 # -----------------------------------------------------------------------------
 FROM base AS builder
 ARG NODE_BUILD_HEAP_MB=4096
+ARG LOC_AL_BUILD_REVISION=unknown
 ENV NODE_ENV=production
 ENV LOCAL_DOCKER_BUILD=true
+ENV LOC_AL_BUILD_REVISION=${LOC_AL_BUILD_REVISION}
 ENV NODE_OPTIONS="--max-old-space-size=${NODE_BUILD_HEAP_MB}"
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
@@ -67,8 +69,10 @@ RUN npx --no-install esbuild src/worker/index.ts \
 # Stage 4: Minimal non-root production runner
 # -----------------------------------------------------------------------------
 FROM base AS runner
+ARG LOC_AL_BUILD_REVISION=unknown
 LABEL org.opencontainers.image.source="https://github.com/GeneYuus/loc.al"
 ENV NODE_ENV=production
+ENV LOC_AL_BUILD_REVISION=${LOC_AL_BUILD_REVISION}
 ENV PORT=3080
 ENV HOSTNAME=0.0.0.0
 ENV TZ=America/New_York

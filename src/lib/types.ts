@@ -358,7 +358,8 @@ export type BridgeJobName =
   | "auto-prune-account"
   | "discovery-cache-gc"
   | "discovery-miniflux-sync"
-  | "reclaim-media";
+  | "reclaim-media"
+  | "backfill-vault-upgrade";
 
 export interface BridgeJobProgress {
   phase: string;

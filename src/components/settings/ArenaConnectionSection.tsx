@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
   ChevronDown,
   ChevronUp,
+  Database,
   KeyRound,
   RefreshCw,
   Unlink,
@@ -39,6 +40,7 @@ export function ArenaConnectionSection({
   const [forceFull, setForceFull] = useState(false);
   const [showAdvancedSync, setShowAdvancedSync] = useState(false);
   const [repairBusy, setRepairBusy] = useState(false);
+  const [backfillBusy, setBackfillBusy] = useState(false);
 
   const [manageTokenOpen, setManageTokenOpen] = useState(false);
   const [patInput, setPatInput] = useState("");
@@ -230,6 +232,56 @@ export function ArenaConnectionSection({
       setError("Network error while repairing ownership.");
     } finally {
       setRepairBusy(false);
+    }
+  };
+
+  const handleBackfillMediaAndCaches = async () => {
+    setBackfillBusy(true);
+    setError(null);
+    setNotice("Backfilling local media previews and clearing stale caches…");
+    try {
+      const res = await fetch("/api/sync/backfill", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await safeReadJson<{
+        blocksLqipBackfilled?: number;
+        discoveryLqipBackfilled?: number;
+        blocksDeterministicallyRepaired?: number;
+        redisKeysDeleted?: number;
+        httpCachePurged?: boolean;
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        setNotice(null);
+        setError(data?.error ?? "Unable to backfill media and caches.");
+        return;
+      }
+
+      const previewsTotal =
+        (data?.blocksLqipBackfilled ?? 0) + (data?.discoveryLqipBackfilled ?? 0);
+      const blocksRepaired = data?.blocksDeterministicallyRepaired ?? 0;
+      const summaryParts = [
+        `${previewsTotal} ${previewsTotal === 1 ? "preview" : "previews"} backfilled`,
+        `${blocksRepaired} ${blocksRepaired === 1 ? "block" : "blocks"} repaired`,
+        data?.httpCachePurged ? "caches cleared" : "caches verified",
+      ];
+      setNotice(`Vault maintenance complete (${summaryParts.join(" · ")}).`);
+
+      invalidateRouteCache("/api/channels");
+      invalidateRouteCache("/api/feed");
+      invalidateRouteCache("/api/users");
+      invalidateRouteCache("/api/blocks");
+      invalidateRouteCache("/api/sync");
+      emitVaultMutation({ kind: "sync-completed" });
+
+      await onRefreshStatus(true);
+    } catch {
+      setNotice(null);
+      setError("Network error while backfilling media and caches.");
+    } finally {
+      setBackfillBusy(false);
     }
   };
 
@@ -447,13 +499,24 @@ export function ArenaConnectionSection({
                     </button>
                     <button
                       type="button"
-                      disabled={repairBusy}
+                      disabled={repairBusy || backfillBusy}
                       onClick={() => void handleRepairOwnership()}
                       className="arena-settings-btn border border-arena-border bg-arena-bg text-arena-fg hover:border-arena-border-strong"
                     >
                       <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>
                         {repairBusy ? "Repairing…" : "Repair attribution"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={backfillBusy || repairBusy}
+                      onClick={() => void handleBackfillMediaAndCaches()}
+                      className="arena-settings-btn border border-arena-border bg-arena-bg text-arena-fg hover:border-arena-border-strong"
+                    >
+                      <Database className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>
+                        {backfillBusy ? "Backfilling…" : "Backfill media & caches"}
                       </span>
                     </button>
                   </div>

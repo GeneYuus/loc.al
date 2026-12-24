@@ -66,6 +66,7 @@ import { inferCanonicalBlockClassification } from "@/lib/block-media";
 import { BLOCK_REPAIR_VERSION, repairDatabaseBlocks } from "@/lib/block-repair";
 import { sanitizeEmbedHtml, ssrfSafeFetch } from "@/lib/scraper";
 import {
+  generateBlurDataUrlFromMediaPath,
   mediaFileExistsAndNonEmpty,
   readMediaFile,
   storeMediaBuffer,
@@ -908,19 +909,29 @@ async function pullSingleRemoteBlock(params: {
       existingUpdatedAt: existing.updatedAt,
       fallbackNow: nowForFastPath,
     });
-    if (
+    const shouldUpdateFastTimestamps =
       Math.abs(
         existing.createdAt.getTime() - fastCanonicalBlockTimes.createdAt.getTime()
       ) > 1000 ||
       Math.abs(
         existing.updatedAt.getTime() - fastCanonicalBlockTimes.updatedAt.getTime()
-      ) > 1000
-    ) {
+      ) > 1000;
+    if (!blurDataUrl && (thumbFilePath || localFilePath)) {
+      blurDataUrl =
+        (await generateBlurDataUrlFromMediaPath(thumbFilePath)) ??
+        (await generateBlurDataUrlFromMediaPath(localFilePath));
+    }
+    if (shouldUpdateFastTimestamps || (blurDataUrl && !existing.blurDataUrl)) {
       await db
         .update(blocks)
         .set({
-          createdAt: fastCanonicalBlockTimes.createdAt,
-          updatedAt: fastCanonicalBlockTimes.updatedAt,
+          ...(shouldUpdateFastTimestamps
+            ? {
+                createdAt: fastCanonicalBlockTimes.createdAt,
+                updatedAt: fastCanonicalBlockTimes.updatedAt,
+              }
+            : {}),
+          ...(blurDataUrl && !existing.blurDataUrl ? { blurDataUrl } : {}),
         })
         .where(eq(blocks.id, existing.id));
     }
@@ -1165,6 +1176,13 @@ async function pullSingleRemoteBlock(params: {
         thumbFilePath = previewCandidates[0];
       }
     }
+  }
+
+  // Backfill missing blurDataUrl locally from existing disk files (zero network)
+  if (!blurDataUrl && (thumbFilePath || localFilePath)) {
+    blurDataUrl =
+      (await generateBlurDataUrlFromMediaPath(thumbFilePath)) ??
+      (await generateBlurDataUrlFromMediaPath(localFilePath));
   }
 
   // Clear static .webp thumbnails on animated GIFs so they animate directly

@@ -13,6 +13,7 @@ export const ROUTE_CACHE_DEFAULT_STALE_MS = 30_000;
 export const ROUTE_CACHE_DEFAULT_MAX_AGE_MS = 300_000;
 export const ROUTE_PREFETCH_DEBOUNCE_MS = 80;
 export const ROUTE_CACHE_SESSION_STORAGE_KEY = "loc_al_rc_v1";
+export const ROUTE_CACHE_BUILD_VERSION_KEY = "loc_al_rc_build";
 export const ROUTE_CACHE_SESSION_MAX_ENTRIES = 24;
 export const ROUTE_CACHE_SESSION_MAX_ENTRY_BYTES = 131_072;
 
@@ -136,6 +137,51 @@ export function isPersistableHotRouteKey(key: string): boolean {
   );
 }
 
+function readDomBuildRevision(): string | null {
+  try {
+    if (typeof document === "undefined") return null;
+    const meta = document.querySelector('meta[name="loc-al-build"]');
+    const content = meta?.getAttribute("content")?.trim();
+    return content || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Compares the active server build revision against `sessionStorage` and clears
+ * cached route payloads whenever a newer container/build revision is detected.
+ * Returns `true` if stale entries were discarded.
+ */
+export function syncRouteCacheBuildRevision(
+  buildRevision: string | null | undefined
+): boolean {
+  const normalized = typeof buildRevision === "string" ? buildRevision.trim() : "";
+  if (!normalized) return false;
+  const storage = getSessionStorageSafe();
+  if (!storage) return false;
+
+  try {
+    const stored = storage.getItem(ROUTE_CACHE_BUILD_VERSION_KEY);
+    if (stored === normalized) {
+      return false;
+    }
+    const hadLegacyOrPriorCache =
+      stored !== null || storage.getItem(ROUTE_CACHE_SESSION_STORAGE_KEY) !== null;
+    storage.setItem(ROUTE_CACHE_BUILD_VERSION_KEY, normalized);
+    if (hadLegacyOrPriorCache) {
+      routeCache.clear();
+      inflightRequests.clear();
+      invalidationEpoch += 1;
+      storage.removeItem(ROUTE_CACHE_SESSION_STORAGE_KEY);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Lazily hydrates hot read-route entries from `sessionStorage` once per browser
  * reload so recent feed, channel, and profile views render instantaneously.
@@ -147,6 +193,10 @@ export function hydrateRouteCacheFromSession(now: number = Date.now()): void {
   sessionHydrated = true;
 
   try {
+    const domRevision = readDomBuildRevision();
+    if (domRevision && syncRouteCacheBuildRevision(domRevision)) {
+      return;
+    }
     const raw = storage.getItem(ROUTE_CACHE_SESSION_STORAGE_KEY);
     if (!raw) return;
     const parsed = JSON.parse(raw) as unknown;
