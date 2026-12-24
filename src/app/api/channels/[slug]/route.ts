@@ -14,6 +14,7 @@ import {
   inspectArenaTarget,
   remotePreviewToBlockSummary,
 } from "@/lib/arena-bridge";
+import { createArenaV3ClientForUser } from "@/lib/arena-v3-client";
 import {
   canMutateOwnedResource,
   canViewChannel,
@@ -22,6 +23,11 @@ import {
   requireWriteActor,
   visibleChannelSql,
 } from "@/lib/auth";
+import {
+  detectArenaRemoteCollaboratorCanAdd,
+  getChannelCollaboratorAccess,
+  upsertChannelCollaborator,
+} from "@/lib/channel-collaborators";
 import { computeCanonicalBlockConnectionCount } from "@/lib/count-utils";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import {
@@ -430,7 +436,58 @@ export async function GET(
       }
     }
 
-    if (!canViewChannel(found.channel, viewerId)) {
+    const isOwner = viewerId !== null && found.channel.ownerId === viewerId;
+    let collabAccess =
+      !isOwner && viewerId
+        ? await getChannelCollaboratorAccess(found.channel.id, viewerId)
+        : { isCollaborator: false, canAddBlocks: false };
+
+    // On-demand live Are.na self-heal for already-mirrored private collaborator channels
+    if (
+      !isOwner &&
+      !collabAccess.isCollaborator &&
+      viewerId &&
+      found.channel.visibility === "private" &&
+      typeof found.channel.arenaChannelId === "number"
+    ) {
+      try {
+        const liveClient = await createArenaV3ClientForUser(viewerId, {
+          mode: "interactive",
+          maxRetries: 0,
+          timeoutMs: 4_000,
+        });
+        if (liveClient) {
+          const remoteCh = await liveClient.channels.get(
+            found.channel.arenaChannelId
+          );
+          if (remoteCh && remoteCh.id === found.channel.arenaChannelId) {
+            const canAdd = detectArenaRemoteCollaboratorCanAdd(
+              remoteCh as unknown as Parameters<
+                typeof detectArenaRemoteCollaboratorCanAdd
+              >[0],
+              { fromUserProfileContents: true }
+            );
+            await upsertChannelCollaborator({
+              channelId: found.channel.id,
+              userId: viewerId,
+              canAddBlocks: canAdd,
+              source: "arena_self_heal",
+            });
+            invalidateMediaAuthCache();
+            collabAccess = { isCollaborator: true, canAddBlocks: canAdd };
+          }
+        }
+      } catch {
+        // Fail closed: keep channel hidden if Are.na rejects access or times out
+      }
+    }
+
+    if (
+      !canViewChannel(
+        { ...found.channel, isCollaborator: collabAccess.isCollaborator },
+        viewerId
+      )
+    ) {
       return NextResponse.json(
         { error: "Channel not found." },
         { status: 404 }
@@ -751,7 +808,9 @@ export async function GET(
       ownerId: found.channel.ownerId,
       ownerUsername: found.ownerUsername,
       ownerFullName: found.ownerFullName,
-      isOwnChannel: viewerId !== null && found.channel.ownerId === viewerId,
+      isOwnChannel: isOwner,
+      isCollaborator: !isOwner && collabAccess.isCollaborator,
+      canAddBlocks: isOwner || collabAccess.canAddBlocks,
       slug: found.channel.slug,
       title: found.channel.title,
       descriptionMd: found.channel.descriptionMd,

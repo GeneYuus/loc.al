@@ -9,6 +9,7 @@ import {
   createArenaV3Client,
   type ArenaV3Client,
 } from "@/lib/arena-v3-client";
+import { detectArenaRemoteCollaboratorCanAdd } from "@/lib/channel-collaborators";
 import {
   getDemoArenaConnectionSummary,
   getDemoArenaResolvedToken,
@@ -20,6 +21,7 @@ import {
   repairDemoSyncedOwnership,
   repairDemoSyncedTimestamps,
   upsertDemoArenaChannelAndBlocks,
+  upsertDemoChannelCollaborator,
 } from "@/lib/demo-store";
 import { isChannelSyncUpToDate } from "@/lib/sync-dedupe";
 import type {
@@ -227,6 +229,21 @@ export async function runDemoArenaSync(
             localBlockCount: existing.blockCount,
           })
         ) {
+          const normCheck = normalizeRemoteChannel(remoteChannel);
+          const isExternalProfileChannel =
+            (myArenaUserId !== null &&
+              normCheck.ownerArenaUserId !== null &&
+              normCheck.ownerArenaUserId !== myArenaUserId) ||
+            (Boolean(normCheck.ownerSlug) &&
+              normCheck.ownerSlug?.toLowerCase() !== targetSlug.toLowerCase());
+          if (isExternalProfileChannel) {
+            await upsertDemoChannelCollaborator({
+              channelId: existing.id,
+              canAddBlocks: detectArenaRemoteCollaboratorCanAdd(remoteChannel, {
+                fromUserProfileContents: true,
+              }),
+            });
+          }
           channelsSkippedUnchanged += 1;
           continue;
         }
@@ -252,6 +269,15 @@ export async function runDemoArenaSync(
           myArenaUserId,
           myArenaSlug: targetSlug,
         });
+
+        if (upserted.channel.isOwnChannel === false) {
+          await upsertDemoChannelCollaborator({
+            channelId: upserted.channel.id,
+            canAddBlocks: detectArenaRemoteCollaboratorCanAdd(remoteChannel, {
+              fromUserProfileContents: true,
+            }),
+          });
+        }
 
         run.channelsSynced += 1;
         run.blocksPulled += upserted.blocksUpserted;

@@ -19,6 +19,7 @@ import {
   visibleBlockSql,
   visibleChannelSql,
 } from "@/lib/auth";
+import { getChannelCollaboratorAccess } from "@/lib/channel-collaborators";
 import {
   applyCorsHeaders,
   authorizeLocalApiRequest,
@@ -612,6 +613,7 @@ export async function POST(request: NextRequest) {
         title: string;
         bridgeSyncMode: "none" | "pull_mirror" | "bidirectional";
         arenaChannelId: number | null;
+        canAddBlocks: boolean;
       } | null;
     } = { current: null };
     let linkedChannel: LinkedChannelSummary | null = null;
@@ -635,7 +637,19 @@ export async function POST(request: NextRequest) {
         .where(eq(channels.id, channelId))
         .limit(1);
 
-      if (!targetCh || !canViewChannel(targetCh, owner.id)) {
+      const collabAccess =
+        targetCh && targetCh.ownerId !== owner.id
+          ? await getChannelCollaboratorAccess(targetCh.id, owner.id)
+          : { isCollaborator: false, canAddBlocks: false };
+      const targetWithCollab = targetCh
+        ? {
+            ...targetCh,
+            isCollaborator: collabAccess.isCollaborator,
+            canAddBlocks: collabAccess.canAddBlocks,
+          }
+        : null;
+
+      if (!targetWithCollab || !canViewChannel(targetWithCollab, owner.id)) {
         return applyCorsHeaders(
           NextResponse.json(
             { error: "Target channel not found." },
@@ -645,7 +659,7 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      if (!canConnectToChannel(targetCh, owner)) {
+      if (!canConnectToChannel(targetWithCollab, owner)) {
         return applyCorsHeaders(
           NextResponse.json(
             { error: "You do not have permission to add blocks to this channel." },
@@ -660,6 +674,7 @@ export async function POST(request: NextRequest) {
         title: targetCh.title,
         bridgeSyncMode: targetCh.bridgeSyncMode,
         arenaChannelId: targetCh.arenaChannelId,
+        canAddBlocks: targetCh.ownerId === owner.id || collabAccess.canAddBlocks,
       };
       return null;
     };
@@ -911,7 +926,17 @@ export async function POST(request: NextRequest) {
           .where(eq(channels.id, data.linkedChannelId))
           .limit(1);
 
-        if (!target || !canViewChannel(target, owner.id)) {
+        const linkedCollab =
+          target && target.ownerId !== owner.id
+            ? await getChannelCollaboratorAccess(target.id, owner.id)
+            : { isCollaborator: false, canAddBlocks: false };
+        if (
+          !target ||
+          !canViewChannel(
+            { ...target, isCollaborator: linkedCollab.isCollaborator },
+            owner.id
+          )
+        ) {
           return applyCorsHeaders(
             NextResponse.json(
               { error: "Referenced channel does not exist." },
@@ -984,7 +1009,15 @@ export async function POST(request: NextRequest) {
       }
 
       let arenaSync;
-      if (targetSyncInfo && targetSyncInfo.ownerId === owner.id) {
+      const isOwnTarget =
+        Boolean(targetSyncInfo) && targetSyncInfo!.ownerId === owner.id;
+      const canCollabWriteThrough =
+        Boolean(targetSyncInfo) &&
+        !isOwnTarget &&
+        targetSyncInfo!.canAddBlocks &&
+        Boolean(targetSyncInfo!.arenaChannelId);
+
+      if (targetSyncInfo && (isOwnTarget || canCollabWriteThrough)) {
         if (!pushEligibility.eligible) {
           arenaSync = {
             status: "local_only" as const,
@@ -1014,6 +1047,7 @@ export async function POST(request: NextRequest) {
               arenaChannelId: targetSyncInfo.arenaChannelId,
             },
             linkedArenaChannelId,
+            allowCollaboratorWrite: canCollabWriteThrough,
           });
           arenaSync = writeThrough.feedback;
 
@@ -1031,7 +1065,7 @@ export async function POST(request: NextRequest) {
               arenaConnectionId:
                 writeThrough.arenaConnectionId ?? conn.arenaConnectionId,
             };
-          } else if (writeThrough.needsQueue) {
+          } else if (writeThrough.needsQueue && isOwnTarget) {
             void scheduleDebouncedUserPush(targetSyncInfo.ownerId);
           }
         }

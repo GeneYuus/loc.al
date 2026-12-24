@@ -1791,3 +1791,41 @@
 - **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **447 pass, 0 fail** across 71 files (`node --test src/lib/docker-ci.test.ts` also 100% pass).
 - **ESLint (`npm run lint` / `lint_applet`)**: `0 errors, 0 warnings`.
 - **Production Build (`compile_applet` / `npm run build`)**: Clean compile (`0 errors`).
+
+
+---
+
+## Pass 76 — Mirrored Collaborator Channel Access & Contributions, Dual-Source User Search, PDF.js v6 Crash Fix & Virtualized Long-Document PDF Viewer
+
+### Summary of Changes
+1. **Mirrored External Collaborator Channels & Block Additions**:
+   - `src/db/schema.ts` & `src/db/migrate.ts`: Added `channel_collaborators` join table (`channel_id`, `user_id`, `can_add_blocks`, `source`, `synced_at` + composite PK & lookup indexes) with idempotent startup DDL.
+   - `src/lib/channel-collaborators.ts` (NEW, worker-safe): Added `detectArenaRemoteCollaboratorCanAdd`, `upsertChannelCollaborator`, `getChannelCollaboratorAccess`, and `getCollaboratorAccessMapForChannels`.
+   - `src/lib/auth-policy.ts`, `src/lib/auth.ts`, `src/lib/media-access.ts`: Authorized explicit collaborators to view private mirrored channels, read their mirrored private media, and add/connect blocks (`canAddBlocks`) while keeping channel management strictly owner-only.
+   - `src/lib/sync-engine.ts`, `src/lib/arena-bridge-core.ts`, `src/lib/demo-store.ts`, `src/lib/demo-arena-sync.ts`: Persisted collaborator grants during profile pulls and channel mirrors (in both PostgreSQL and Demo Mode) and enabled Are.na write-through for collaborator block additions when write scope is available.
+   - `src/app/api/channels/[slug]/route.ts`, `src/app/api/channels/route.ts`, `src/app/api/media/[...key]/route.ts`, `src/app/api/connections/route.ts`, `src/app/api/blocks/route.ts`, `src/app/api/blocks/upload/route.ts`, `src/app/api/bridge/connect/route.ts`, `src/app/api/discovery/connect/route.ts`, `src/app/api/channels/[slug]/refresh/route.ts`, `src/app/api/export/[slug]/route.ts`, `src/app/api/blocks/[id]/route.ts`: Wired collaborator access, added on-demand live Are.na self-heal for already-mirrored private collaborator channels, and exposed `isCollaborator` / `canAddBlocks`.
+   - `src/components/ChannelWorkspace.tsx`, `src/components/ChannelHeader.tsx`, `src/components/ConnectPopover.tsx`, `src/components/DiscoveryConnectPopover.tsx`, `src/components/BridgeConnectPopover.tsx`, `src/components/BlockLightbox.tsx`, `src/lib/create-flow.ts`: Enabled collaborator block additions, drag-and-drop uploads, and channel picker selection while keeping owner-only channel editing/reordering locked.
+2. **Dual-Source User Search (Local + Live Are.na)**:
+   - `src/lib/types.ts`, `src/lib/search-query.ts`, `src/lib/demo-store.ts`, `src/app/api/search/route.ts`: Added `"User"` search type, `SearchUserResult`, local PG/Demo user matching, concurrent live Are.na `search.querySafe({ type: ["User"] })` with direct `users.get(slug)` fallback on HTTP 403, and deduplicated local+remote merging.
+   - `src/components/TopBar.tsx` & `src/components/SearchWorkspace.tsx`: Added Users results to the instant search dropdown, added `"User"` to the `/search` Type filter rail, and rendered a matte Users grid linking directly to `/[username]`.
+3. **PDF.js v6 Runtime Crash Fix & Virtualized Long-Document PDF Viewer**:
+   - `src/lib/pdf-viewer-utils.ts` (NEW): Added `safeDestroyPdfDocument` (preventing `t.destroy is not a function` on `pdfjs-dist@6.5.438`), `computeSafePdfCanvasDimensions` (clamping canvas edge <= 8192px and area <= 12,000,000px^2), `buildPdfDocumentOptions` (256 KiB Range streaming for `/api/media/`), and `computeVisiblePageWindow` (bounding active canvases to <= 10).
+   - `src/app/api/media/[...key]/route.ts`: Exported HTTP `HEAD` handler sharing auth, ETag, `Accept-Ranges: bytes`, and `Content-Length` with `GET` for PDF.js byte-range streaming.
+   - `src/components/viewers/InlinePdfViewer.tsx` & `src/components/PresentationMode.tsx`: Upgraded to virtualized continuous multi-page scroll (`mx-auto w-fit` zero zoom clipping, shared `IntersectionObserver` scroll-synced toolbar, per-page canvas buffer cleanup) and replaced the raw PDF iframe in `PresentationMode` with `<InlinePdfViewer>`.
+   - `scripts/run-next-build.mjs`: Enforced `NODE_ENV: 'production'` during preview builds so non-standard container `NODE_ENV` values never break Next.js static error-page prerendering.
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/channel-collaborators.ts`, `src/lib/pdf-viewer-utils.ts`, `src/lib/pass76.test.ts` (6 `node:test` cases)
+- **Modified**:
+  - `src/db/schema.ts`, `src/db/migrate.ts`, `src/lib/types.ts`, `src/lib/auth-policy.ts`, `src/lib/auth.ts`, `src/lib/media-access.ts`, `src/lib/search-query.ts`, `src/lib/sync-engine.ts`, `src/lib/arena-bridge-core.ts`, `src/lib/demo-store.ts`, `src/lib/demo-arena-sync.ts`, `src/lib/create-flow.ts`
+  - `src/app/api/channels/[slug]/route.ts`, `src/app/api/channels/route.ts`, `src/app/api/channels/[slug]/refresh/route.ts`, `src/app/api/media/[...key]/route.ts`, `src/app/api/connections/route.ts`, `src/app/api/blocks/route.ts`, `src/app/api/blocks/upload/route.ts`, `src/app/api/blocks/[id]/route.ts`, `src/app/api/bridge/connect/route.ts`, `src/app/api/discovery/connect/route.ts`, `src/app/api/export/[slug]/route.ts`, `src/app/api/search/route.ts`
+  - `src/components/ChannelWorkspace.tsx`, `src/components/ChannelHeader.tsx`, `src/components/ConnectPopover.tsx`, `src/components/DiscoveryConnectPopover.tsx`, `src/components/BridgeConnectPopover.tsx`, `src/components/BlockLightbox.tsx`, `src/components/TopBar.tsx`, `src/components/SearchWorkspace.tsx`, `src/components/viewers/InlinePdfViewer.tsx`, `src/components/PresentationMode.tsx`
+  - `scripts/run-next-build.mjs`, `src/lib/pass72.test.ts`, `HANDOFF.md`
+
+### Exact Verification Outputs (Pass 76)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **465 pass, 0 fail** across 74 files in `8.94s`.
+- **ESLint (`npm run lint`)**: Exit code `0` (`0 errors, 0 warnings`).
+- **Production Build (`npm run build`)**: Exit code `0`, `Compiled successfully in 59s`, `Generating static pages (26/26)` (`0 errors`).
+- **Unresolved Items**: None.

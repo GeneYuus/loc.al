@@ -18,6 +18,7 @@ import {
   visibleBlockSql,
   visibleChannelSql,
 } from "@/lib/auth";
+import { getChannelCollaboratorAccess } from "@/lib/channel-collaborators";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import {
   createDemoConnection,
@@ -280,13 +281,25 @@ export async function POST(request: NextRequest) {
       .from(channels)
       .where(eq(channels.id, channelId))
       .limit(1);
-    if (!targetChannel || !canViewChannel(targetChannel, owner.id)) {
+    const collabAccess =
+      targetChannel && targetChannel.ownerId !== owner.id
+        ? await getChannelCollaboratorAccess(targetChannel.id, owner.id)
+        : { isCollaborator: false, canAddBlocks: false };
+    const targetWithCollab = targetChannel
+      ? {
+          ...targetChannel,
+          isCollaborator: collabAccess.isCollaborator,
+          canAddBlocks: collabAccess.canAddBlocks,
+        }
+      : null;
+
+    if (!targetWithCollab || !canViewChannel(targetWithCollab, owner.id)) {
       return NextResponse.json(
         { error: "Target channel not found." },
         { status: 404 }
       );
     }
-    if (!canConnectToChannel(targetChannel, owner)) {
+    if (!canConnectToChannel(targetWithCollab, owner)) {
       return NextResponse.json(
         { error: "You do not have permission to connect blocks to this channel." },
         { status: 403 }
@@ -421,22 +434,28 @@ export async function POST(request: NextRequest) {
     }
 
     const isOwnTargetChannel = targetChannel.ownerId === owner.id;
-    const writeThrough = isOwnTargetChannel
-      ? await writeThroughConnectToArena({
-          userId: owner.id,
-          connectionId: created.id,
-          channel: {
-            id: targetChannel.id,
-            title: targetChannel.title,
-            bridgeSyncMode: targetChannel.bridgeSyncMode,
-            arenaChannelId: targetChannel.arenaChannelId,
-          },
-          connectableId,
-          connectableType,
-        })
-      : null;
+    const canWriteThroughCollab =
+      !isOwnTargetChannel &&
+      collabAccess.canAddBlocks &&
+      Boolean(targetChannel.arenaChannelId);
+    const writeThrough =
+      isOwnTargetChannel || canWriteThroughCollab
+        ? await writeThroughConnectToArena({
+            userId: owner.id,
+            connectionId: created.id,
+            channel: {
+              id: targetChannel.id,
+              title: targetChannel.title,
+              bridgeSyncMode: targetChannel.bridgeSyncMode,
+              arenaChannelId: targetChannel.arenaChannelId,
+            },
+            connectableId,
+            connectableType,
+            allowCollaboratorWrite: canWriteThroughCollab,
+          })
+        : null;
 
-    if (writeThrough?.needsQueue) {
+    if (writeThrough?.needsQueue && isOwnTargetChannel) {
       void scheduleDebouncedUserPush(targetChannel.ownerId);
     }
 

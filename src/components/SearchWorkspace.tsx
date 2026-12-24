@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { MessageSquare, RefreshCw, Search, X } from "lucide-react";
 import { ArenaChannelTile } from "@/components/ArenaChannelTile";
@@ -19,6 +20,7 @@ import {
 } from "@/components/SmoothTransitions";
 import { seedBlockPreviews } from "@/lib/block-cache";
 import { formatStableDate } from "@/lib/count-utils";
+import { toMediaUrl } from "@/lib/media-url";
 import {
   buildUrlWithParams,
   DEFAULT_GRID_PAGE_SIZE,
@@ -43,6 +45,7 @@ import { subscribeVaultMutation } from "@/lib/vault-events";
 
 const TYPE_OPTIONS: readonly SearchTypeFilter[] = [
   "All",
+  "User",
   "Image",
   "Text",
   "Link",
@@ -367,7 +370,7 @@ export function SearchWorkspace() {
                 type="search"
                 value={inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
-                placeholder="Search titles, notes, URLs, channels, or comments..."
+                placeholder="Search users, channels, blocks, or comments..."
                 aria-label="Search query"
                 className="w-full min-h-[44px] border-b border-arena-border bg-transparent py-2.5 pr-8 pl-7 text-[15px] text-arena-fg placeholder:text-arena-fg-subtle focus:border-arena-focus focus:outline-none"
               />
@@ -449,11 +452,16 @@ export function SearchWorkspace() {
               <p className="text-sm font-medium text-arena-fg">
                 No matching results found
               </p>
-              <p className="mt-1.5 text-xs text-arena-fg-muted">
+              <p className="mt-1.5 text-[13px] text-arena-fg-muted">
                 {activeQuery
-                  ? `No channels, blocks, or comments matched "${activeQuery}".`
+                  ? `No users, channels, blocks, or comments matched "${activeQuery}".`
                   : "Try entering a keyword or clearing active filters."}
               </p>
+              {data?.remoteUsersRestricted && activeQuery && (
+                <p className="mt-2 text-xs text-arena-fg-subtle">
+                  Live Are.na directory search requires Are.na Premium — enter an exact Are.na @handle to look up any profile directly.
+                </p>
+              )}
               {(activeQuery ||
                 activeType !== "All" ||
                 activeOrigin !== "All") && (
@@ -463,7 +471,7 @@ export function SearchWorkspace() {
                     setInputValue("");
                     updateSearchState({ q: "", type: "All", origin: "All" });
                   }}
-                  className="mt-4 cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 py-1.5 text-xs font-medium text-arena-fg hover:border-arena-border-strong"
+                  className="mt-4 cursor-pointer rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 py-1.5 text-[13px] font-medium text-arena-fg hover:border-arena-border-strong"
                 >
                   Reset filters
                 </button>
@@ -471,6 +479,100 @@ export function SearchWorkspace() {
             </div>
           ) : (
             <div className="space-y-12 pt-8">
+              {/* Users Group */}
+              {(data.users?.length ?? 0) > 0 && (
+                <section aria-label="Matching users">
+                  <div className="mb-4 flex items-baseline justify-between border-b border-arena-border pb-2">
+                    <h2 className="text-sm font-medium text-arena-fg">Users</h2>
+                    <span className="arena-mono-axis text-xs text-arena-fg-muted">
+                      {data.counts.users > data.users.length
+                        ? `${data.users.length} of ${data.counts.users}`
+                        : data.counts.users}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4 min-[521px]:grid-cols-2 lg:grid-cols-3">
+                    {data.users.map((u) => {
+                      const avatar =
+                        toMediaUrl(u.avatarPath) || u.avatarUrl || null;
+                      const displayName = u.fullName || u.username;
+                      const initials = displayName
+                        .trim()
+                        .slice(0, 2)
+                        .toUpperCase();
+                      const metaParts: string[] = [];
+                      if (typeof u.channelCount === "number") {
+                        metaParts.push(
+                          `${u.channelCount} ${u.channelCount === 1 ? "channel" : "channels"}`
+                        );
+                      }
+                      if (
+                        typeof u.blockCount === "number" &&
+                        u.source === "local"
+                      ) {
+                        metaParts.push(
+                          `${u.blockCount} ${u.blockCount === 1 ? "block" : "blocks"}`
+                        );
+                      }
+                      if (typeof u.followerCount === "number") {
+                        metaParts.push(
+                          `${u.followerCount} ${u.followerCount === 1 ? "follower" : "followers"}`
+                        );
+                      }
+
+                      return (
+                        <Link
+                          key={u.id}
+                          href={`/${encodeURIComponent(u.username)}`}
+                          className="group flex flex-col justify-between gap-3 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg p-4 transition-colors duration-[180ms] hover:border-arena-border-strong"
+                        >
+                          <div className="flex items-start gap-3">
+                            <span className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border border-arena-border bg-arena-surface text-[13px] font-medium text-arena-fg-muted">
+                              {avatar ? (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img
+                                  src={avatar}
+                                  alt=""
+                                  referrerPolicy="no-referrer"
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                initials
+                              )}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate text-[15px] font-medium text-arena-fg">
+                                  {displayName}
+                                </span>
+                                {(u.source === "arena_remote" ||
+                                  u.arenaUserId != null) && (
+                                  <ArenaOriginMark />
+                                )}
+                              </div>
+                              <p className="arena-mono-axis truncate text-[13px] text-arena-fg-muted">
+                                @{u.username}
+                              </p>
+                              {u.bio && (
+                                <p className="mt-1.5 line-clamp-2 text-[13px] leading-relaxed text-arena-fg-secondary">
+                                  {u.bio}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          {metaParts.length > 0 && (
+                            <div className="arena-mono-axis flex flex-wrap items-center gap-x-2 text-xs text-arena-fg-muted">
+                              <span>{metaParts.join(" · ")}</span>
+                            </div>
+                          )}
+                        </Link>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
               {/* Channels Group */}
               {data.channels.length > 0 && (
                 <section aria-label="Matching channels">

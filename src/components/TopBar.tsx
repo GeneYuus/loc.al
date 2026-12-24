@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { useAppChromeSearch } from "@/components/AppChrome";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
+import { ArenaOriginMark } from "@/components/ArenaOriginMark";
 import { useAuth } from "@/components/AuthProvider";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { LiquidGlassSurface } from "@/components/LiquidGlassSurface";
@@ -46,6 +47,7 @@ import type {
   BlockSummary,
   ChannelSummary,
   NotificationsResponse,
+  SearchUserResult,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import {
@@ -131,6 +133,7 @@ const TopBarSearchBox = React.memo(function TopBarSearchBox({
 
   const [localQuery, setLocalQuery] = useState(effectiveSearchQuery ?? "");
   const [searchFocused, setSearchFocused] = useState(false);
+  const [previewUsers, setPreviewUsers] = useState<SearchUserResult[]>([]);
   const [previewChannels, setPreviewChannels] = useState<ChannelSummary[]>([]);
   const [previewBlocks, setPreviewBlocks] = useState<BlockSummary[]>([]);
   const [previewLoadedQuery, setPreviewLoadedQuery] = useState("");
@@ -222,11 +225,13 @@ const TopBarSearchBox = React.memo(function TopBarSearchBox({
         .then(
           (
             data: {
+              users?: SearchUserResult[];
               channels?: ChannelSummary[];
               blocks?: BlockSummary[];
             } | null
           ) => {
             if (cancelled) return;
+            setPreviewUsers((data?.users ?? []).slice(0, 4));
             setPreviewChannels((data?.channels ?? []).slice(0, 4));
             setPreviewBlocks((data?.blocks ?? []).slice(0, 4));
             setPreviewLoadedQuery(trimmedQuery);
@@ -236,6 +241,7 @@ const TopBarSearchBox = React.memo(function TopBarSearchBox({
           if (cancelled || (err instanceof Error && err.name === "AbortError")) {
             return;
           }
+          setPreviewUsers([]);
           setPreviewChannels([]);
           setPreviewBlocks([]);
           setPreviewLoadedQuery(trimmedQuery);
@@ -302,7 +308,7 @@ const TopBarSearchBox = React.memo(function TopBarSearchBox({
           onFocus={() => setSearchFocused(true)}
           onChange={(e) => handleQueryInput(e.target.value)}
           placeholder="Search loc.al"
-          aria-label="Search loc.al channels and blocks"
+          aria-label="Search loc.al users, channels, and blocks"
           className="h-9 w-full rounded-[var(--arena-radius-1)] border-0 bg-transparent px-2.5 pr-8 text-[15px] text-arena-fg placeholder:text-arena-fg-muted transition-colors hover:bg-arena-surface/70 focus:bg-arena-surface focus:outline-none"
         />
         {activeQuery ? (
@@ -351,13 +357,74 @@ const TopBarSearchBox = React.memo(function TopBarSearchBox({
                     <p className="px-3.5 py-4 text-[13px] text-arena-fg-muted">
                       Searching &ldquo;{trimmedQuery}&rdquo;...
                     </p>
-                  ) : previewChannels.length === 0 &&
+                  ) : previewUsers.length === 0 &&
+                    previewChannels.length === 0 &&
                     previewBlocks.length === 0 ? (
                     <p className="px-3.5 py-4 text-[13px] text-arena-fg-muted">
                       No quick matches for &ldquo;{trimmedQuery}&rdquo;.
                     </p>
                   ) : (
                     <div className="max-h-[420px] divide-y divide-arena-border overflow-y-auto">
+                      {previewUsers.length > 0 && (
+                        <div className="py-1.5">
+                          <p className="px-3.5 py-1 text-[11px] font-medium uppercase tracking-wider text-arena-fg-subtle">
+                            Users
+                          </p>
+                          {previewUsers.map((u) => {
+                            const avatar =
+                              toMediaUrl(u.avatarPath) || u.avatarUrl || null;
+                            const displayName = u.fullName || u.username;
+                            const initials = displayName
+                              .trim()
+                              .slice(0, 2)
+                              .toUpperCase();
+                            return (
+                              <Link
+                                key={u.id}
+                                href={`/${encodeURIComponent(u.username)}`}
+                                onClick={() => setSearchFocused(false)}
+                                className="flex items-center justify-between gap-2.5 px-3.5 py-2 text-[13px] transition-colors hover:bg-arena-surface"
+                              >
+                                <span className="flex min-w-0 items-center gap-2.5">
+                                  <span className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full border border-arena-border bg-arena-surface text-[11px] font-medium text-arena-fg-muted">
+                                    {avatar ? (
+                                      // eslint-disable-next-line @next/next/no-img-element
+                                      <img
+                                        src={avatar}
+                                        alt=""
+                                        referrerPolicy="no-referrer"
+                                        className="h-full w-full object-cover"
+                                      />
+                                    ) : (
+                                      initials
+                                    )}
+                                  </span>
+                                  <span className="min-w-0">
+                                    <span className="block truncate font-medium text-arena-fg">
+                                      {displayName}
+                                    </span>
+                                    <span className="arena-mono-axis block truncate text-xs text-arena-fg-muted">
+                                      @{u.username}
+                                    </span>
+                                  </span>
+                                </span>
+                                <span className="flex shrink-0 items-center gap-1.5 text-xs text-arena-fg-muted">
+                                  {(u.source === "arena_remote" ||
+                                    u.arenaUserId != null) && (
+                                    <ArenaOriginMark />
+                                  )}
+                                  {typeof u.channelCount === "number" && (
+                                    <span className="arena-mono-axis">
+                                      {u.channelCount}
+                                    </span>
+                                  )}
+                                </span>
+                              </Link>
+                            );
+                          })}
+                        </div>
+                      )}
+
                       {previewChannels.length > 0 && (
                         <div className="py-1.5">
                           <p className="px-3.5 py-1 text-[11px] font-medium uppercase tracking-wider text-arena-fg-subtle">

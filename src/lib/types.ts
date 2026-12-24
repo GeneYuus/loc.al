@@ -138,6 +138,8 @@ export interface ChannelSummary {
   archivedCount?: number;
   pendingPushCount?: number;
   isOwnChannel?: boolean;
+  isCollaborator?: boolean;
+  canAddBlocks?: boolean;
   previewBlocks?: BlockSummary[];
 }
 
@@ -386,8 +388,22 @@ export interface BridgeJobStatus {
   data?: Record<string, unknown>;
 }
 
-export type SearchTypeFilter = "All" | BlockType;
+export type SearchTypeFilter = "All" | "User" | BlockType;
 export type SearchOriginFilter = "All" | BlockOrigin;
+
+export interface SearchUserResult {
+  id: string;
+  username: string;
+  fullName: string | null;
+  avatarPath: string | null;
+  avatarUrl?: string | null;
+  bio?: string | null;
+  source: "local" | "arena_remote";
+  arenaUserId?: number | null;
+  channelCount?: number | null;
+  blockCount?: number | null;
+  followerCount?: number | null;
+}
 
 export interface SearchCommentResult {
   id: string;
@@ -407,10 +423,13 @@ export interface SearchResponse {
   type: SearchTypeFilter;
   origin: SearchOriginFilter;
   trigramEnabled: boolean;
+  users: SearchUserResult[];
+  remoteUsersRestricted?: boolean;
   channels: ChannelSummary[];
   blocks: BlockSummary[];
   comments: SearchCommentResult[];
   counts: {
+    users: number;
     channels: number;
     blocks: number;
     comments: number;

@@ -13,6 +13,7 @@ import {
   canViewChannel,
   requireWriteActor,
 } from "@/lib/auth";
+import { getChannelCollaboratorAccess } from "@/lib/channel-collaborators";
 import {
   DEMO_MAX_UPLOAD_BYTES,
   isDemoModeEnabled,
@@ -198,6 +199,7 @@ export async function POST(request: NextRequest) {
       title: string;
       bridgeSyncMode: "none" | "pull_mirror" | "bidirectional";
       arenaChannelId: number | null;
+      canAddBlocks: boolean;
     } | null = null;
 
     if (rawChannelId) {
@@ -223,7 +225,19 @@ export async function POST(request: NextRequest) {
         .where(eq(channels.id, rawChannelId))
         .limit(1);
 
-      if (!targetCh || !canViewChannel(targetCh, owner.id)) {
+      const collabAccess =
+        targetCh && targetCh.ownerId !== owner.id
+          ? await getChannelCollaboratorAccess(targetCh.id, owner.id)
+          : { isCollaborator: false, canAddBlocks: false };
+      const targetWithCollab = targetCh
+        ? {
+            ...targetCh,
+            isCollaborator: collabAccess.isCollaborator,
+            canAddBlocks: collabAccess.canAddBlocks,
+          }
+        : null;
+
+      if (!targetWithCollab || !canViewChannel(targetWithCollab, owner.id)) {
         return applyCorsHeaders(
           NextResponse.json(
             { error: "Target channel not found." },
@@ -232,7 +246,7 @@ export async function POST(request: NextRequest) {
           corsHeaders
         );
       }
-      if (!canConnectToChannel(targetCh, owner)) {
+      if (!canConnectToChannel(targetWithCollab, owner)) {
         return applyCorsHeaders(
           NextResponse.json(
             { error: "You do not have permission to add blocks to this channel." },
@@ -247,6 +261,7 @@ export async function POST(request: NextRequest) {
         title: targetCh.title,
         bridgeSyncMode: targetCh.bridgeSyncMode,
         arenaChannelId: targetCh.arenaChannelId,
+        canAddBlocks: targetCh.ownerId === owner.id || collabAccess.canAddBlocks,
       };
     }
 
@@ -361,7 +376,13 @@ export async function POST(request: NextRequest) {
       }
 
       let arenaSync: ArenaSyncFeedback | undefined;
-      if (targetChannelSync.ownerId === owner.id) {
+      const isOwnTarget = targetChannelSync.ownerId === owner.id;
+      const canCollabWriteThrough =
+        !isOwnTarget &&
+        targetChannelSync.canAddBlocks &&
+        Boolean(targetChannelSync.arenaChannelId);
+
+      if (isOwnTarget || canCollabWriteThrough) {
         if (!pushEligibility.eligible) {
           arenaSync = {
             status: "local_only",
@@ -391,6 +412,7 @@ export async function POST(request: NextRequest) {
               arenaChannelId: targetChannelSync.arenaChannelId,
             },
             linkedArenaChannelId: null,
+            allowCollaboratorWrite: canCollabWriteThrough,
           });
           arenaSync = writeThrough.feedback;
 

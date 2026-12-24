@@ -11,6 +11,7 @@ import {
   getOptionalSession,
   visibleChannelSql,
 } from "@/lib/auth";
+import { getChannelCollaboratorAccess } from "@/lib/channel-collaborators";
 import {
   buildChannelExportHtml,
   buildChannelExportJson,
@@ -224,7 +225,17 @@ export async function GET(
       .where(eq(channels.slug, slug))
       .limit(1);
 
-    if (!channelRow || !canViewChannel(channelRow.channel, viewerId)) {
+    const collabAccess =
+      channelRow && viewerId && channelRow.channel.ownerId !== viewerId
+        ? await getChannelCollaboratorAccess(channelRow.channel.id, viewerId)
+        : { isCollaborator: false, canAddBlocks: false };
+    if (
+      !channelRow ||
+      !canViewChannel(
+        { ...channelRow.channel, isCollaborator: collabAccess.isCollaborator },
+        viewerId
+      )
+    ) {
       return NextResponse.json({ error: "Channel not found." }, { status: 404 });
     }
 

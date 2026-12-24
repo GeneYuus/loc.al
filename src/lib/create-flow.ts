@@ -69,7 +69,7 @@ export function resolveCurrentOwnedChannel(
   return (
     channels.find(
       (ch) =>
-        ch.isOwnChannel !== false &&
+        (ch.isOwnChannel !== false || ch.canAddBlocks === true) &&
         ch.ownerUsername.toLowerCase() === targetUser &&
         ch.slug.toLowerCase() === targetSlug
     ) ?? null
@@ -77,14 +77,16 @@ export function resolveCurrentOwnedChannel(
 }
 
 /**
- * Filters channels strictly to user-owned writable channels and pins the
- * currently viewed channel (if any) to the top of the picker list.
+ * Filters channels strictly to writable channels (owned or collaborator-writable)
+ * and pins the currently viewed channel (if any) to the top of the picker list.
  */
 export function orderOwnedChannelsForPicker(
   channels: readonly ChannelSummary[],
   currentChannelId: string | null
 ): ChannelSummary[] {
-  const ownChannels = channels.filter((ch) => ch.isOwnChannel !== false);
+  const ownChannels = channels.filter(
+    (ch) => ch.isOwnChannel !== false || ch.canAddBlocks === true
+  );
   if (!currentChannelId) return ownChannels;
 
   const current = ownChannels.find((ch) => ch.id === currentChannelId);

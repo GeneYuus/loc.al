@@ -267,6 +267,31 @@ export const channels = pgTable(
   ]
 );
 
+export const channelCollaborators = pgTable(
+  "channel_collaborators",
+  {
+    channelId: uuid("channel_id")
+      .notNull()
+      .references(() => channels.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    canAddBlocks: boolean("can_add_blocks").notNull().default(true),
+    source: text("source").notNull().default("arena_sync"),
+    syncedAt: timestamp("synced_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    primaryKey({
+      name: "channel_collaborators_pk",
+      columns: [table.channelId, table.userId],
+    }),
+    index("channel_collaborators_user_id_idx").on(table.userId),
+    index("channel_collaborators_channel_id_idx").on(table.channelId),
+  ]
+);
+
 export const blocks = pgTable(
   "blocks",
   {
@@ -697,7 +722,22 @@ export const channelsRelations = relations(channels, ({ one, many }) => ({
   }),
   connections: many(connections),
   linkedByBlocks: many(blocks),
+  collaborators: many(channelCollaborators),
 }));
+
+export const channelCollaboratorsRelations = relations(
+  channelCollaborators,
+  ({ one }) => ({
+    channel: one(channels, {
+      fields: [channelCollaborators.channelId],
+      references: [channels.id],
+    }),
+    user: one(users, {
+      fields: [channelCollaborators.userId],
+      references: [users.id],
+    }),
+  })
+);
 
 export const blocksRelations = relations(blocks, ({ one, many }) => ({
   author: one(users, {
@@ -767,3 +807,6 @@ export type ArenaSocialConnectionRow =
   typeof arenaSocialConnections.$inferSelect;
 export type NewArenaSocialConnectionRow =
   typeof arenaSocialConnections.$inferInsert;
+export type ChannelCollaboratorRow = typeof channelCollaborators.$inferSelect;
+export type NewChannelCollaboratorRow =
+  typeof channelCollaborators.$inferInsert;

@@ -4,7 +4,14 @@ import { Readable } from "node:stream";
 import { eq, inArray, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { blocks, channels, connections, discoveryItems, users } from "@/db/schema";
+import {
+  blocks,
+  channelCollaborators,
+  channels,
+  connections,
+  discoveryItems,
+  users,
+} from "@/db/schema";
 import {
   getOptionalSession,
   LEGACY_SESSION_COOKIE_NAME,
@@ -219,6 +226,7 @@ async function resolveProductionMediaAccess(
     db
       .select({
         blockAuthorId: blocks.authorId,
+        channelId: channels.id,
         channelVisibility: channels.visibility,
         channelOwnerId: channels.ownerId,
       })
@@ -229,6 +237,7 @@ async function resolveProductionMediaAccess(
     db
       .select({
         blockAuthorId: blocks.authorId,
+        channelId: channels.id,
         channelVisibility: channels.visibility,
         channelOwnerId: channels.ownerId,
       })
@@ -238,16 +247,43 @@ async function resolveProductionMediaAccess(
       .where(inArray(blocks.thumbFilePath, keyCandidates)),
   ]);
 
+  const rawRows = [...localRows, ...thumbRows];
+  const privateChannelIds = Array.from(
+    new Set(
+      rawRows
+        .filter((r) => r.channelVisibility === "private" && r.channelId)
+        .map((r) => r.channelId!)
+    )
+  );
+  const collaboratorsByChannel = new Map<string, string[]>();
+  if (privateChannelIds.length > 0) {
+    const collabRows = await db
+      .select({
+        channelId: channelCollaborators.channelId,
+        userId: channelCollaborators.userId,
+      })
+      .from(channelCollaborators)
+      .where(inArray(channelCollaborators.channelId, privateChannelIds));
+    for (const cr of collabRows) {
+      const list = collaboratorsByChannel.get(cr.channelId) ?? [];
+      list.push(cr.userId);
+      collaboratorsByChannel.set(cr.channelId, list);
+    }
+  }
+
   const seenRefs = new Set<string>();
   const references: MediaReferenceRecord[] = [];
-  for (const row of [...localRows, ...thumbRows]) {
-    const dedupeKey = `${row.blockAuthorId}:${row.channelVisibility ?? "none"}:${row.channelOwnerId ?? "none"}`;
+  for (const row of rawRows) {
+    const dedupeKey = `${row.blockAuthorId}:${row.channelId ?? "none"}:${row.channelVisibility ?? "none"}:${row.channelOwnerId ?? "none"}`;
     if (seenRefs.has(dedupeKey)) continue;
     seenRefs.add(dedupeKey);
     references.push({
       blockAuthorId: row.blockAuthorId,
       channelVisibility: row.channelVisibility ?? null,
       channelOwnerId: row.channelOwnerId ?? null,
+      collaboratorUserIds: row.channelId
+        ? collaboratorsByChannel.get(row.channelId)
+        : undefined,
     });
   }
 
@@ -298,8 +334,11 @@ async function resolveProductionMediaAccess(
   const ownerIds = new Set<string>();
   for (const ref of references) {
     if (ref.blockAuthorId) ownerIds.add(ref.blockAuthorId);
-    if (ref.channelVisibility === "private" && ref.channelOwnerId) {
-      ownerIds.add(ref.channelOwnerId);
+    if (ref.channelVisibility === "private") {
+      if (ref.channelOwnerId) ownerIds.add(ref.channelOwnerId);
+      if (ref.collaboratorUserIds) {
+        for (const uid of ref.collaboratorUserIds) ownerIds.add(uid);
+      }
     }
   }
 
@@ -318,9 +357,10 @@ async function resolveProductionMediaAccess(
   return evaluateMediaAccessPolicy(references, viewerId);
 }
 
-export async function GET(
+async function handleMediaRequest(
   request: NextRequest,
-  context: { params: Promise<{ key: string[] }> }
+  context: { params: Promise<{ key: string[] }> },
+  headOnly: boolean
 ) {
   const demoMode = isDemoModeEnabled();
   if (demoMode) {
@@ -491,6 +531,16 @@ export async function GET(
     });
   }
 
+  if (headOnly) {
+    return new NextResponse(null, {
+      status: 200,
+      headers: {
+        ...baseHeaders,
+        "Content-Length": String(stat.size),
+      },
+    });
+  }
+
   const nodeStream = createReadStream(absolutePath);
   attachAbortDestroy(request, nodeStream);
   const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
@@ -502,4 +552,18 @@ export async function GET(
       "Content-Length": String(stat.size),
     },
   });
+}
+
+export async function GET(
+  request: NextRequest,
+  context: { params: Promise<{ key: string[] }> }
+) {
+  return handleMediaRequest(request, context, false);
+}
+
+export async function HEAD(
+  request: NextRequest,
+  context: { params: Promise<{ key: string[] }> }
+) {
+  return handleMediaRequest(request, context, true);
 }

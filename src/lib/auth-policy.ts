@@ -185,16 +185,19 @@ export function isPublicRegistrationOpen(
 /**
  * Channel visibility policy:
  * - `open` and `closed` channels are readable by guests and all users.
- * - `private` channels are readable ONLY by their owner.
+ * - `private` channels are readable ONLY by their owner or a verified collaborator.
  */
 export function canViewChannel(
-  channel: { visibility: string; ownerId: string },
+  channel: { visibility: string; ownerId: string; isCollaborator?: boolean },
   viewerId: string | null
 ): boolean {
   if (channel.visibility !== "private") {
     return true;
   }
-  return viewerId !== null && channel.ownerId === viewerId;
+  if (viewerId === null) {
+    return false;
+  }
+  return channel.ownerId === viewerId || channel.isCollaborator === true;
 }
 
 export function canEditOwnedResource(
@@ -217,13 +220,23 @@ export function canMutateOwnedResource(
 }
 
 export function canConnectToChannel(
-  channel: { visibility: string; ownerId: string; arenaChannelId?: number | null },
+  channel: {
+    visibility: string;
+    ownerId: string;
+    arenaChannelId?: number | null;
+    isCollaborator?: boolean;
+    canAddBlocks?: boolean;
+  },
   actor: { id: string; role: string }
 ): boolean {
   if (actor.id === channel.ownerId) {
     return true;
   }
+  if (channel.canAddBlocks === true) {
+    return true;
+  }
   // External mirrored Are.na channels owned by remote users are read-only locally
+  // unless the actor is a verified collaborator with block-addition rights.
   if (channel.arenaChannelId) {
     return false;
   }

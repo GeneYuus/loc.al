@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { ArenaOriginMark } from "@/components/ArenaOriginMark";
 import { ProgressiveBlockImage } from "@/components/ProgressiveBlockImage";
+import { InlinePdfViewer } from "@/components/viewers/InlinePdfViewer";
 import {
   useDismissFloatingLayersOnOpen,
   useFullscreenOverlayRegistration,
@@ -322,12 +323,20 @@ export function PresentationMode({
                       />
                     </div>
                   ) : isPdf && presentation?.originalMediaUrl ? (
-                    <iframe
-                      key={activeBlock.id}
-                      src={presentation.originalMediaUrl}
-                      title={presentation.displayTitle}
-                      className="h-full max-h-[78dvh] w-full max-w-4xl rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg"
-                    />
+                    <div className="flex w-full max-w-4xl items-center justify-center">
+                      <InlinePdfViewer
+                        key={activeBlock.id}
+                        url={presentation.originalMediaUrl}
+                        title={presentation.displayTitle}
+                        fileSizeBytes={activeBlock.fileSizeBytes}
+                        coverImageUrl={previewImageUrl}
+                        arenaUrl={
+                          activeBlock.arenaBlockId
+                            ? `https://www.are.na/block/${activeBlock.arenaBlockId}`
+                            : null
+                        }
+                      />
+                    </div>
                   ) : effectiveType === "Media" && safeIframe ? (
                     <div className="aspect-video w-full max-w-4xl overflow-hidden rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg">
                       <iframe

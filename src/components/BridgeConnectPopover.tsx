@@ -119,7 +119,9 @@ export function BridgeConnectPopover({
         }
         setError(null);
         setChannels(
-          (data.channels ?? []).filter((c) => c.isOwnChannel !== false)
+          (data.channels ?? []).filter(
+            (c) => c.isOwnChannel !== false || c.canAddBlocks === true
+          )
         );
       })
       .catch(() => {

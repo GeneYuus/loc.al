@@ -179,6 +179,17 @@ const STARTUP_DDL_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS channels_owner_updated_idx ON channels(owner_id, updated_at);`,
   `CREATE INDEX IF NOT EXISTS channels_visibility_idx ON channels(visibility);`,
 
+  `CREATE TABLE IF NOT EXISTS channel_collaborators (
+    channel_id uuid NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    can_add_blocks boolean NOT NULL DEFAULT true,
+    source text NOT NULL DEFAULT 'arena_sync',
+    synced_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (channel_id, user_id)
+  );`,
+  `CREATE INDEX IF NOT EXISTS channel_collaborators_user_id_idx ON channel_collaborators(user_id);`,
+  `CREATE INDEX IF NOT EXISTS channel_collaborators_channel_id_idx ON channel_collaborators(channel_id);`,
+
   `CREATE TABLE IF NOT EXISTS blocks (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     author_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,

@@ -15,6 +15,7 @@ import {
   canViewChannel,
   requireWriteActor,
 } from "@/lib/auth";
+import { getCollaboratorAccessMapForChannels } from "@/lib/channel-collaborators";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import {
   connectDemoBridgedBlock,
@@ -112,7 +113,21 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    for (const ch of targetChannels) {
+    const collabMap = await getCollaboratorAccessMapForChannels(
+      targetChannels.map((ch) => ch.id),
+      writeAuth.actor.id
+    );
+    const enrichedTargetChannels = targetChannels.map((ch) => {
+      const collab = collabMap.get(ch.id);
+      return {
+        ...ch,
+        isCollaborator: Boolean(collab?.isCollaborator),
+        canAddBlocks:
+          ch.ownerId === writeAuth.actor.id || Boolean(collab?.canAddBlocks),
+      };
+    });
+
+    for (const ch of enrichedTargetChannels) {
       if (!canViewChannel(ch, writeAuth.actor.id)) {
         return NextResponse.json(
           { error: "One or more selected local channels do not exist." },
@@ -131,7 +146,7 @@ export async function POST(request: NextRequest) {
       await writeThroughBridgeConnectToArena({
         userId: writeAuth.actor.id,
         arenaBlockId: parsed.data.arenaBlockId,
-        targetChannels,
+        targetChannels: enrichedTargetChannels,
       });
 
     const job = await enqueueBridgeBlock({

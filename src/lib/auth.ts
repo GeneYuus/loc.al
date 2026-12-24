@@ -363,17 +363,23 @@ export async function requireWriteActor(
  */
 export function visibleChannelSql(viewerId: string | null): SQL {
   if (viewerId) {
-    return or(
-      ne(channels.visibility, "private"),
-      eq(channels.ownerId, viewerId)
-    )!;
+    return sql`(
+      ${channels.visibility} <> 'private'
+      OR ${channels.ownerId} = ${viewerId}
+      OR EXISTS (
+        SELECT 1
+        FROM channel_collaborators cc
+        WHERE cc.channel_id = ${channels.id}
+          AND cc.user_id = ${viewerId}
+      )
+    )`;
   }
   return ne(channels.visibility, "private");
 }
 
 /**
  * Drizzle SQL condition ensuring blocks exclusively attached to other users' `private`
- * channels are never leaked to guests or non-owners.
+ * channels are never leaked to guests or non-owners (while allowing verified collaborators).
  */
 export function visibleBlockSql(viewerId: string | null): SQL {
   if (viewerId) {
@@ -384,7 +390,16 @@ export function visibleBlockSql(viewerId: string | null): SQL {
         FROM connections c
         INNER JOIN channels ch ON ch.id = c.channel_id
         WHERE c.block_id = ${blocks.id}
-          AND (ch.visibility <> 'private' OR ch.owner_id = ${viewerId})
+          AND (
+            ch.visibility <> 'private'
+            OR ch.owner_id = ${viewerId}
+            OR EXISTS (
+              SELECT 1
+              FROM channel_collaborators cc
+              WHERE cc.channel_id = ch.id
+                AND cc.user_id = ${viewerId}
+            )
+          )
       )
       OR NOT EXISTS (
         SELECT 1 FROM connections c WHERE c.block_id = ${blocks.id}

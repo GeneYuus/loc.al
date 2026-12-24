@@ -48,6 +48,10 @@ import {
   DEFAULT_INTERACTIVE_PER,
   type ArenaV3Client,
 } from "@/lib/arena-v3-client";
+import {
+  detectArenaRemoteCollaboratorCanAdd,
+  upsertChannelCollaborator,
+} from "@/lib/channel-collaborators";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { inferCanonicalBlockClassification } from "@/lib/block-media";
 import { sanitizeEmbedHtml, scrapeUrl, ssrfSafeFetch } from "@/lib/scraper";
@@ -2504,6 +2508,29 @@ export async function syncArenaChannel(
         .where(eq(channels.id, localChannel.id));
     }
 
+    if (
+      isExternalChannel &&
+      params.actorUserId &&
+      (mappedVisibility === "private" ||
+        detectArenaRemoteCollaboratorCanAdd(
+          remoteChannel as unknown as Parameters<
+            typeof detectArenaRemoteCollaboratorCanAdd
+          >[0]
+        ))
+    ) {
+      await upsertChannelCollaborator({
+        channelId: localChannel.id,
+        userId: params.actorUserId,
+        canAddBlocks: detectArenaRemoteCollaboratorCanAdd(
+          remoteChannel as unknown as Parameters<
+            typeof detectArenaRemoteCollaboratorCanAdd
+          >[0],
+          { fromUserProfileContents: mappedVisibility === "private" }
+        ),
+        source: "arena_channel_sync",
+      });
+    }
+
     const [channelOwnerRow] = await db
       .select({ username: users.username })
       .from(users)
@@ -2578,6 +2605,29 @@ export async function syncArenaChannel(
       })
       .returning();
     localChannel = created;
+  }
+
+  if (
+    isExternalChannel &&
+    params.actorUserId &&
+    (mappedVisibility === "private" ||
+      detectArenaRemoteCollaboratorCanAdd(
+        remoteChannel as unknown as Parameters<
+          typeof detectArenaRemoteCollaboratorCanAdd
+        >[0]
+      ))
+  ) {
+    await upsertChannelCollaborator({
+      channelId: localChannel.id,
+      userId: params.actorUserId,
+      canAddBlocks: detectArenaRemoteCollaboratorCanAdd(
+        remoteChannel as unknown as Parameters<
+          typeof detectArenaRemoteCollaboratorCanAdd
+        >[0],
+        { fromUserProfileContents: mappedVisibility === "private" }
+      ),
+      source: "arena_channel_sync",
+    });
   }
 
   const totalExpected = remoteChannel.counts?.contents ?? 0;

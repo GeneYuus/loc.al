@@ -149,7 +149,7 @@ export function ConnectPopover({
           } else {
             setError(null);
             const ownChannels = (channelsData.channels ?? []).filter(
-              (c) => c.isOwnChannel !== false
+              (c) => c.isOwnChannel !== false || c.canAddBlocks === true
             );
             setChannels(
               isChannelNestMode

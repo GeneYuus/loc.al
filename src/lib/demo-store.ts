@@ -80,6 +80,7 @@ import type {
   SearchOriginFilter,
   SearchResponse,
   SearchTypeFilter,
+  SearchUserResult,
   SortDirection,
   SyncState,
   UserPreferencesSummary,
@@ -216,12 +217,19 @@ export interface DemoSocialConnectionRecord {
   syncedAt: string;
 }
 
+interface DemoChannelCollaboratorRecord {
+  channelId: string;
+  userId: string;
+  canAddBlocks: boolean;
+}
+
 interface DemoStoreData {
   version: 1;
   user: DemoUserRecord;
   remoteUsers?: DemoUserRecord[];
   preferences: UserPreferencesSummary;
   channels: DemoChannelRecord[];
+  collaborators?: DemoChannelCollaboratorRecord[];
   blocks: DemoBlockRecord[];
   connections: DemoConnectionRecord[];
   comments: DemoCommentRecord[];
@@ -1685,12 +1693,23 @@ function toChannelSummary(
       .map((b) => toBlockSummary(store, b));
   }
 
+  const isOwn = channel.ownerId === store.user.id;
+  const collabEntry = !isOwn
+    ? store.collaborators?.find(
+        (c) => c.channelId === channel.id && c.userId === store.user.id
+      )
+    : undefined;
+  const isCollaborator = !isOwn && Boolean(collabEntry);
+  const canAddBlocks = isOwn || Boolean(collabEntry?.canAddBlocks);
+
   return {
     id: channel.id,
     ownerId: channel.ownerId,
     ownerUsername: channel.ownerUsername || owner.username,
     ownerFullName: channel.ownerFullName ?? owner.fullName,
-    isOwnChannel: channel.ownerId === store.user.id,
+    isOwnChannel: isOwn,
+    isCollaborator,
+    canAddBlocks,
     slug: channel.slug,
     title: channel.title,
     descriptionMd: channel.descriptionMd,
@@ -1708,6 +1727,31 @@ function toChannelSummary(
     pendingPushCount: 0,
     previewBlocks,
   };
+}
+
+export async function upsertDemoChannelCollaborator(input: {
+  channelId: string;
+  userId?: string;
+  canAddBlocks: boolean;
+}): Promise<void> {
+  const store = await ensureDemoStoreLoaded();
+  const targetUserId = input.userId || store.user.id;
+  if (!store.collaborators) {
+    store.collaborators = [];
+  }
+  const existing = store.collaborators.find(
+    (c) => c.channelId === input.channelId && c.userId === targetUserId
+  );
+  if (existing) {
+    existing.canAddBlocks = input.canAddBlocks;
+  } else {
+    store.collaborators.push({
+      channelId: input.channelId,
+      userId: targetUserId,
+      canAddBlocks: input.canAddBlocks,
+    });
+  }
+  await persistDemoStore(store);
 }
 
 export async function syncDemoUserWithArenaIdentity(input: {
@@ -2680,8 +2724,43 @@ export async function searchDemoVault(options: {
       ? Math.min(50, Math.floor(options.limit))
       : 50;
 
+  const shouldQueryUsers = options.type === "All" || options.type === "User";
   const shouldQueryChannels =
     options.type === "All" || options.type === "Channel";
+  const shouldQueryBlocks = options.type !== "User";
+
+  const allDemoUsers = [store.user, ...(store.remoteUsers ?? [])];
+  const allMatchedUsers: SearchUserResult[] = shouldQueryUsers
+    ? allDemoUsers
+        .filter((u) => {
+          const isArenaBacked =
+            typeof u.arenaUserId === "number" || !u.isLocalOwner;
+          if (options.origin === "local" && !u.isLocalOwner && isArenaBacked) {
+            return false;
+          }
+          if (options.origin === "arena_bridged" && !isArenaBacked) {
+            return false;
+          }
+          if (!q) return true;
+          const normQ = q.replace(/^@+/, "");
+          return (
+            u.username.toLowerCase().includes(normQ) ||
+            (u.fullName?.toLowerCase().includes(normQ) ?? false) ||
+            (u.bio?.toLowerCase().includes(normQ) ?? false)
+          );
+        })
+        .map((u) => ({
+          id: u.id,
+          username: u.username,
+          fullName: u.fullName ?? null,
+          avatarPath: u.avatarPath ?? null,
+          bio: u.bio ?? null,
+          source: "local" as const,
+          arenaUserId: u.arenaUserId ?? null,
+          channelCount: store.channels.filter((c) => c.ownerId === u.id).length,
+          blockCount: store.blocks.filter((b) => b.authorId === u.id).length,
+        }))
+    : [];
 
   const allMatchedChannels = shouldQueryChannels
     ? store.channels
@@ -2702,41 +2781,47 @@ export async function searchDemoVault(options: {
         .map((c) => toChannelSummary(store, c, true))
     : [];
 
-  const allMatchedBlocks = store.blocks
-    .filter((b) => {
-      if (options.type !== "All" && b.type !== options.type) return false;
-      if (options.origin !== "All" && b.origin !== options.origin) return false;
-      if (!q) return true;
-      return (
-        (b.title?.toLowerCase().includes(q) ?? false) ||
-        (b.descriptionMd?.toLowerCase().includes(q) ?? false) ||
-        (b.contentMd?.toLowerCase().includes(q) ?? false) ||
-        (b.sourceUrl?.toLowerCase().includes(q) ?? false)
-      );
-    })
-    .map((b) => toBlockSummary(store, b));
+  const allMatchedBlocks = shouldQueryBlocks
+    ? store.blocks
+        .filter((b) => {
+          if (options.type !== "All" && b.type !== options.type) return false;
+          if (options.origin !== "All" && b.origin !== options.origin)
+            return false;
+          if (!q) return true;
+          return (
+            (b.title?.toLowerCase().includes(q) ?? false) ||
+            (b.descriptionMd?.toLowerCase().includes(q) ?? false) ||
+            (b.contentMd?.toLowerCase().includes(q) ?? false) ||
+            (b.sourceUrl?.toLowerCase().includes(q) ?? false)
+          );
+        })
+        .map((b) => toBlockSummary(store, b))
+    : [];
 
   const allMatchedComments: SearchCommentResult[] = [];
-  for (const comment of store.comments) {
-    if (q && !comment.bodyMd.toLowerCase().includes(q)) continue;
-    const block = store.blocks.find((b) => b.id === comment.blockId);
-    if (!block) continue;
-    if (options.type !== "All" && block.type !== options.type) continue;
-    if (options.origin !== "All" && block.origin !== options.origin) continue;
-    allMatchedComments.push({
-      id: comment.id,
-      blockId: block.id,
-      blockTitle: block.title,
-      blockType: block.type,
-      blockOrigin: block.origin,
-      authorId: comment.authorId,
-      authorUsername: store.user.username,
-      authorFullName: store.user.fullName,
-      bodyMd: comment.bodyMd,
-      createdAt: comment.createdAt,
-    });
+  if (shouldQueryBlocks) {
+    for (const comment of store.comments) {
+      if (q && !comment.bodyMd.toLowerCase().includes(q)) continue;
+      const block = store.blocks.find((b) => b.id === comment.blockId);
+      if (!block) continue;
+      if (options.type !== "All" && block.type !== options.type) continue;
+      if (options.origin !== "All" && block.origin !== options.origin) continue;
+      allMatchedComments.push({
+        id: comment.id,
+        blockId: block.id,
+        blockTitle: block.title,
+        blockType: block.type,
+        blockOrigin: block.origin,
+        authorId: comment.authorId,
+        authorUsername: store.user.username,
+        authorFullName: store.user.fullName,
+        bodyMd: comment.bodyMd,
+        createdAt: comment.createdAt,
+      });
+    }
   }
 
+  const matchedUsers = allMatchedUsers.slice(0, limit);
   const matchedChannels = allMatchedChannels.slice(0, limit);
   const matchedBlocks = allMatchedBlocks.slice(0, limit);
   const matchedComments = allMatchedComments.slice(0, limit);
@@ -2746,14 +2831,17 @@ export async function searchDemoVault(options: {
     type: options.type,
     origin: options.origin,
     trigramEnabled: false,
+    users: matchedUsers,
     channels: matchedChannels,
     blocks: matchedBlocks,
     comments: matchedComments,
     counts: {
+      users: allMatchedUsers.length,
       channels: allMatchedChannels.length,
       blocks: allMatchedBlocks.length,
       comments: allMatchedComments.length,
       total:
+        allMatchedUsers.length +
         allMatchedChannels.length +
         allMatchedBlocks.length +
         allMatchedComments.length,

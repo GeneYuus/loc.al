@@ -32,6 +32,7 @@ import {
   getOptionalSession,
   requireWriteActor,
 } from "@/lib/auth";
+import { getCollaboratorAccessMapForChannels } from "@/lib/channel-collaborators";
 import {
   computeCanonicalBlockConnectionCount,
   dedupeRemoteChannelsWithLocal,
@@ -137,9 +138,23 @@ async function loadBlockDetail(
       .orderBy(asc(comments.createdAt)),
   ]);
 
+  const lr = linkedRowList[0] ?? null;
+  const checkCollabIds = [
+    ...allBacklinkRows.map((b) => b.channelId),
+    ...(lr ? [lr.id] : []),
+  ];
+  const collabMap = await getCollaboratorAccessMapForChannels(
+    checkCollabIds,
+    viewerId
+  );
+
   const visibleBacklinkRows = allBacklinkRows.filter((b) =>
     canViewChannel(
-      { visibility: b.visibility, ownerId: b.channelOwnerId },
+      {
+        visibility: b.visibility,
+        ownerId: b.channelOwnerId,
+        isCollaborator: Boolean(collabMap.get(b.channelId)?.isCollaborator),
+      },
       viewerId
     )
   );
@@ -153,8 +168,17 @@ async function loadBlockDetail(
     return null;
   }
 
-  const lr = linkedRowList[0] ?? null;
-  const visibleLinked = lr && canViewChannel(lr, viewerId) ? lr : null;
+  const visibleLinked =
+    lr &&
+    canViewChannel(
+      {
+        ...lr,
+        isCollaborator: Boolean(collabMap.get(lr.id)?.isCollaborator),
+      },
+      viewerId
+    )
+      ? lr
+      : null;
   const countChannelIds = Array.from(
     new Set([
       ...(visibleLinked ? [visibleLinked.id] : []),

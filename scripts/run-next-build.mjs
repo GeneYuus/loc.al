@@ -77,6 +77,7 @@ const exitCode = withTaskLock('build', () => {
     const buildEnv = applyHeapCap(
       {
         ...process.env,
+        NODE_ENV: 'production',
         NEXT_DIST_DIR: isolatedDistDir,
         SKIP_NEXT_TYPECHECK: 'true',
       },

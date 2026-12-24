@@ -50,6 +50,9 @@ export function parseSearchType(
 ): SearchTypeFilter {
   if (!raw) return "All";
   const trimmed = raw.trim();
+  if (trimmed.toLowerCase() === "user" || trimmed.toLowerCase() === "users") {
+    return "User";
+  }
   if ((VALID_BLOCK_TYPES as readonly string[]).includes(trimmed)) {
     return trimmed as BlockType;
   }

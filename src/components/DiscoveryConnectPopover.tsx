@@ -97,7 +97,10 @@ export function DiscoveryConnectPopover({
   }, [open, onClose, triggerRef]);
 
   const ownChannels = useMemo(
-    () => channels.filter((c) => c.isOwnChannel !== false),
+    () =>
+      channels.filter(
+        (c) => c.isOwnChannel !== false || c.canAddBlocks === true
+      ),
     [channels]
   );
 

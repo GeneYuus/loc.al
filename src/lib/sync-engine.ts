@@ -44,6 +44,10 @@ import { syncLocalUserWithArenaIdentity } from "@/lib/arena-identity";
 import { extractArenaAvatarUrl, extractArenaBio } from "@/lib/arena-oauth";
 import { syncArenaSocialGraph } from "@/lib/arena-social-sync";
 import {
+  detectArenaRemoteCollaboratorCanAdd,
+  upsertChannelCollaborator,
+} from "@/lib/channel-collaborators";
+import {
   parseArenaTimestamp,
   resolveCanonicalBlockTimestamps,
   resolveCanonicalChannelTimestamps,
@@ -1690,6 +1694,7 @@ export async function runUserPullSync(params: {
 
     const remoteChannels: ArenaChannel[] = [];
     const seenRemoteChannelIds = new Set<number>();
+    const profileRemoteChannelIds = new Set<number>();
     let chPage = 1;
     let hasMoreChannels = true;
 
@@ -1705,6 +1710,7 @@ export async function runUserPullSync(params: {
       for (const item of items) {
         if (item.type === "Channel" && !seenRemoteChannelIds.has(item.id)) {
           seenRemoteChannelIds.add(item.id);
+          profileRemoteChannelIds.add(item.id);
           remoteChannels.push(item);
         }
       }
@@ -1854,6 +1860,27 @@ export async function runUserPullSync(params: {
           localBlockCount: localActiveBlockCount,
         })
       ) {
+        if (
+          isExternalChannel &&
+          (profileRemoteChannelIds.has(remoteChannel.id) ||
+            mapArenaVisibility(remoteChannel.visibility) === "private")
+        ) {
+          await upsertChannelCollaborator({
+            channelId: existingChannel.id,
+            userId: params.userId,
+            canAddBlocks: detectArenaRemoteCollaboratorCanAdd(
+              remoteChannel as unknown as Parameters<
+                typeof detectArenaRemoteCollaboratorCanAdd
+              >[0],
+              {
+                fromUserProfileContents: profileRemoteChannelIds.has(
+                  remoteChannel.id
+                ),
+              }
+            ),
+            source: "arena_pull_sync",
+          });
+        }
         // Still upgrade owned pull_mirror Are.na channels to bidirectional when write scope is active
         if (
           !isExternalChannel &&
@@ -1930,6 +1957,28 @@ export async function runUserPullSync(params: {
           })
           .returning();
         localChannel = created;
+      }
+
+      if (
+        isExternalChannel &&
+        (profileRemoteChannelIds.has(remoteChannel.id) ||
+          mapArenaVisibility(remoteChannel.visibility) === "private")
+      ) {
+        await upsertChannelCollaborator({
+          channelId: localChannel.id,
+          userId: params.userId,
+          canAddBlocks: detectArenaRemoteCollaboratorCanAdd(
+            remoteChannel as unknown as Parameters<
+              typeof detectArenaRemoteCollaboratorCanAdd
+            >[0],
+            {
+              fromUserProfileContents: profileRemoteChannelIds.has(
+                remoteChannel.id
+              ),
+            }
+          ),
+          source: "arena_pull_sync",
+        });
       }
 
       const seenRemoteConnectionIds = new Set<number>();
@@ -3199,13 +3248,17 @@ export async function writeThroughConnectToArena(params: {
   };
   connectableId: number | null;
   connectableType: "Block" | "Channel";
+  allowCollaboratorWrite?: boolean;
   clientOverride?: ArenaV3Client | null;
 }): Promise<{
   feedback: ArenaSyncFeedback;
   needsQueue: boolean;
   arenaConnectionId: number | null;
 }> {
-  if (params.channel.bridgeSyncMode !== "bidirectional") {
+  if (
+    params.channel.bridgeSyncMode !== "bidirectional" &&
+    !params.allowCollaboratorWrite
+  ) {
     return {
       feedback: {
         status: "local_only",
@@ -3316,6 +3369,7 @@ export async function writeThroughBridgeConnectToArena(params: {
     title: string;
     bridgeSyncMode: BridgeSyncMode;
     arenaChannelId: number | null;
+    canAddBlocks?: boolean;
   }>;
   clientOverride?: ArenaV3Client | null;
 }): Promise<{
@@ -3323,14 +3377,16 @@ export async function writeThroughBridgeConnectToArena(params: {
   preSyncedConnections: Record<string, number>;
 }> {
   const ownedTargets = params.targetChannels.filter(
-    (ch) => ch.ownerId === params.userId
+    (ch) => ch.ownerId === params.userId || ch.canAddBlocks === true
   );
   if (ownedTargets.length === 0) {
     return { feedback: null, preSyncedConnections: {} };
   }
 
   const bidirTargets = ownedTargets.filter(
-    (ch) => ch.bridgeSyncMode === "bidirectional"
+    (ch) =>
+      ch.bridgeSyncMode === "bidirectional" ||
+      (ch.canAddBlocks === true && Boolean(ch.arenaChannelId))
   );
   const summaryTitle =
     bidirTargets.length === 1
@@ -3572,6 +3628,7 @@ export async function writeThroughCreateBlockToArena(params: {
     arenaChannelId: number | null;
   };
   linkedArenaChannelId?: number | null;
+  allowCollaboratorWrite?: boolean;
   clientOverride?: ArenaV3Client | null;
 }): Promise<{
   feedback: ArenaSyncFeedback;
@@ -3581,7 +3638,10 @@ export async function writeThroughCreateBlockToArena(params: {
   arenaConnectionId: number | null;
   synced: boolean;
 }> {
-  if (params.channel.bridgeSyncMode !== "bidirectional") {
+  if (
+    params.channel.bridgeSyncMode !== "bidirectional" &&
+    !params.allowCollaboratorWrite
+  ) {
     return {
       feedback: {
         status: "local_only",

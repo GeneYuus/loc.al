@@ -6,6 +6,7 @@ import { blocks, channels, connections } from "@/db/schema";
 import { apiErrorResponse, ensureDbAndOwner } from "@/lib/api-helpers";
 import { mirrorAndUpsertArenaBlock } from "@/lib/arena-bridge-core";
 import { canConnectToChannel, requireWriteActor } from "@/lib/auth";
+import { getCollaboratorAccessMapForChannels } from "@/lib/channel-collaborators";
 import {
   getDiscoveryItemById,
   isEphemeralDiscoveryThumbPath,
@@ -118,9 +119,21 @@ export async function POST(request: NextRequest) {
       .from(channels)
       .where(inArray(channels.id, uniqueChannelIds));
 
-    const permittedChannels = targetChannels.filter((ch) =>
-      canConnectToChannel(ch, actor)
+    const collabMap = await getCollaboratorAccessMapForChannels(
+      targetChannels.map((ch) => ch.id),
+      actor.id
     );
+    const permittedChannels = targetChannels.filter((ch) => {
+      const collab = collabMap.get(ch.id);
+      return canConnectToChannel(
+        {
+          ...ch,
+          isCollaborator: Boolean(collab?.isCollaborator),
+          canAddBlocks: Boolean(collab?.canAddBlocks),
+        },
+        actor
+      );
+    });
     if (permittedChannels.length === 0) {
       return NextResponse.json(
         { error: "No permitted target channels found." },

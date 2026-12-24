@@ -14,6 +14,7 @@ import {
   getOptionalSession,
   isAllowedCookieOrigin,
 } from "@/lib/auth";
+import { getChannelCollaboratorAccess } from "@/lib/channel-collaborators";
 import { refreshDemoArenaChannel } from "@/lib/demo-arena-sync";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { ensureDemoStoreLoaded } from "@/lib/demo-store";
@@ -275,7 +276,16 @@ export async function POST(
       });
     }
 
-    if (!canViewChannel(localChannel, viewerId)) {
+    const collabAccess =
+      localChannel.ownerId !== viewerId && viewerId
+        ? await getChannelCollaboratorAccess(localChannel.id, viewerId)
+        : { isCollaborator: false, canAddBlocks: false };
+    if (
+      !canViewChannel(
+        { ...localChannel, isCollaborator: collabAccess.isCollaborator },
+        viewerId
+      )
+    ) {
       return NextResponse.json({ error: "Channel not found." }, { status: 404 });
     }
 

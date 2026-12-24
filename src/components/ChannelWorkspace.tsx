@@ -827,6 +827,9 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
 
   const isOwnChannel =
     channel?.source !== "arena_remote" && channel?.isOwnChannel !== false;
+  const canContribute =
+    isOwnChannel ||
+    (channel?.source !== "arena_remote" && channel?.canAddBlocks === true);
   const connectionsRef = useRef<ConnectionWithBlock[]>(connections);
   const siblingBlockIdsRef = useRef<string[]>(siblingBlockIds);
   const draggedConnectionIdRef = useRef<string | null>(draggedConnectionId);
@@ -1236,7 +1239,7 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
 
       const currentChannel = channelRef.current;
       const droppedFiles = Array.from(files);
-      if (!isOwnChannel || droppedFiles.length === 0 || !currentChannel) {
+      if (!canContribute || droppedFiles.length === 0 || !currentChannel) {
         return;
       }
 
@@ -1470,12 +1473,12 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
         scheduleUploadToastDismiss(2200);
       }
     },
-    [authenticated, handleBlockAdded, isOwnChannel, promptSignIn, slug]
+    [authenticated, canContribute, handleBlockAdded, promptSignIn, slug]
   );
 
   // Full-channel drag-and-drop file upload handlers (zero 60Hz setState in dragover)
   const handleCanvasDragEnter = (e: React.DragEvent) => {
-    if (!isOwnChannel || !hasDraggedFiles(e.dataTransfer)) return;
+    if (!canContribute || !hasDraggedFiles(e.dataTransfer)) return;
     dragDepthRef.current += 1;
     if (dragDepthRef.current === 1) {
       setIsFileDragging(true);
@@ -1483,7 +1486,7 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
   };
 
   const handleCanvasDragOver = (e: React.DragEvent) => {
-    if (!isOwnChannel || !hasDraggedFiles(e.dataTransfer)) return;
+    if (!canContribute || !hasDraggedFiles(e.dataTransfer)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
   };
@@ -1500,7 +1503,7 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
     dragDepthRef.current = 0;
     setIsFileDragging(false);
     if (
-      !isOwnChannel ||
+      !canContribute ||
       !e.dataTransfer.files ||
       e.dataTransfer.files.length === 0 ||
       !channel
@@ -1615,7 +1618,7 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
                     aria-busy={isRefreshing || undefined}
                   >
                     <div className="arena-block-grid">
-                      {isOwnChannel && (
+                      {canContribute && (
                         <AddBlockCard
                           channelId={channel.id}
                           onBlockAdded={handleBlockAdded}

@@ -190,7 +190,11 @@ describe("Pass 72: Unified Feed, Interruptible Reversal Motion & Are.na Archival
 
       cleanup();
     } finally {
-      Object.defineProperty(globalThis, "window", { configurable: true, value: origWindow });
+      Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        writable: true,
+        value: origWindow,
+      });
     }
   });
 

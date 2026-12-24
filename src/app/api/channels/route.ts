@@ -22,6 +22,10 @@ import {
   visibleChannelSql,
 } from "@/lib/auth";
 import {
+  getCollaboratorAccessMapForChannels,
+  type ChannelCollaboratorAccess,
+} from "@/lib/channel-collaborators";
+import {
   applyCorsHeaders,
   authorizeLocalApiRequest,
   localApiOptionsResponse,
@@ -161,6 +165,7 @@ export async function GET(request: NextRequest) {
     const channelIds = rows.map((r) => r.id);
     const blockCountMap = new Map<string, number>();
     const previewsByChannel = new Map<string, BlockSummary[]>();
+    const collaboratorAccessMap = new Map<string, ChannelCollaboratorAccess>();
 
     if (channelIds.length > 0) {
       const countQuery = db
@@ -230,9 +235,10 @@ export async function GET(request: NextRequest) {
           `)
         : Promise.resolve(null);
 
-      const [countRows, previewResult] = await Promise.all([
+      const [countRows, previewResult, collabMap] = await Promise.all([
         countQuery,
         previewQuery,
+        getCollaboratorAccessMapForChannels(channelIds, viewerId),
       ]);
 
       for (const cr of countRows) {
@@ -282,31 +288,41 @@ export async function GET(request: NextRequest) {
           previewsByChannel.set(pr.channel_id, list);
         }
       }
+
+      for (const [chId, access] of collabMap.entries()) {
+        collaboratorAccessMap.set(chId, access);
+      }
     }
 
-    const result: ChannelSummary[] = rows.map((row) => ({
-      id: row.id,
-      ownerId: row.ownerId,
-      ownerUsername: row.ownerUsername,
-      ownerFullName: row.ownerFullName,
-      slug: row.slug,
-      title: row.title,
-      descriptionMd: row.descriptionMd,
-      visibility: row.visibility,
-      arenaChannelId: row.arenaChannelId,
-      arenaSlug: row.arenaSlug,
-      bridgeSyncMode: row.bridgeSyncMode,
-      protectFromPrune: row.protectFromPrune,
-      lastSyncedAt: row.lastSyncedAt ? row.lastSyncedAt.toISOString() : null,
-      localAddedAt: row.localAddedAt.toISOString(),
-      createdAt: row.createdAt.toISOString(),
-      updatedAt: row.updatedAt.toISOString(),
-      blockCount: blockCountMap.get(row.id) ?? 0,
-      isOwnChannel: viewerId ? row.ownerId === viewerId : false,
-      previewBlocks: includePreviews
-        ? (previewsByChannel.get(row.id) ?? [])
-        : undefined,
-    }));
+    const result: ChannelSummary[] = rows.map((row) => {
+      const isOwn = viewerId ? row.ownerId === viewerId : false;
+      const collab = !isOwn ? collaboratorAccessMap.get(row.id) : undefined;
+      return {
+        id: row.id,
+        ownerId: row.ownerId,
+        ownerUsername: row.ownerUsername,
+        ownerFullName: row.ownerFullName,
+        slug: row.slug,
+        title: row.title,
+        descriptionMd: row.descriptionMd,
+        visibility: row.visibility,
+        arenaChannelId: row.arenaChannelId,
+        arenaSlug: row.arenaSlug,
+        bridgeSyncMode: row.bridgeSyncMode,
+        protectFromPrune: row.protectFromPrune,
+        lastSyncedAt: row.lastSyncedAt ? row.lastSyncedAt.toISOString() : null,
+        localAddedAt: row.localAddedAt.toISOString(),
+        createdAt: row.createdAt.toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
+        blockCount: blockCountMap.get(row.id) ?? 0,
+        isOwnChannel: isOwn,
+        isCollaborator: !isOwn && Boolean(collab?.isCollaborator),
+        canAddBlocks: isOwn || Boolean(collab?.canAddBlocks),
+        previewBlocks: includePreviews
+          ? (previewsByChannel.get(row.id) ?? [])
+          : undefined,
+      };
+    });
 
     return applyCorsHeaders(
       NextResponse.json({

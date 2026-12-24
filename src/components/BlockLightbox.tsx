@@ -1314,7 +1314,9 @@ export function BlockLightbox({
   const safeIframe = blockPresentation?.safeIframe ?? null;
 
   const filteredDiscChannels = useMemo(() => {
-    const own = discChannels.filter((c) => c.isOwnChannel !== false);
+    const own = discChannels.filter(
+      (c) => c.isOwnChannel !== false || c.canAddBlocks === true
+    );
     const q = discQuery.trim().toLowerCase();
     if (!q) return own;
     return own.filter(

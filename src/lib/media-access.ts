@@ -4,6 +4,7 @@ export interface MediaReferenceRecord {
   blockAuthorId: string;
   channelVisibility: "open" | "closed" | "private" | null;
   channelOwnerId: string | null;
+  collaboratorUserIds?: readonly string[];
 }
 
 export interface MediaAccessDecision {
@@ -21,8 +22,9 @@ export interface MediaAccessDecision {
  * - If the file is linked to at least one `open` or `closed` channel (or has no
  *   private channel links), it remains publicly streamable (`isPrivateOnly: false`).
  * - If every linked channel is `private`, only a signed-in viewer who owns at
- *   least one of those private channels or authored a referencing block is allowed;
- *   all other callers are denied (and the route returns 404 to prevent existence leaks).
+ *   least one of those private channels, is a verified collaborator on one of
+ *   those private channels, or authored a referencing block is allowed; all
+ *   other callers are denied (and the route returns 404 to prevent existence leaks).
  */
 export function evaluateMediaAccessPolicy(
   references: readonly MediaReferenceRecord[],
@@ -57,7 +59,9 @@ export function evaluateMediaAccessPolicy(
   const authorized = references.some(
     (ref) =>
       ref.blockAuthorId === viewerUserId ||
-      (ref.channelVisibility === "private" && ref.channelOwnerId === viewerUserId)
+      (ref.channelVisibility === "private" &&
+        (ref.channelOwnerId === viewerUserId ||
+          Boolean(ref.collaboratorUserIds?.includes(viewerUserId))))
   );
 
   return {

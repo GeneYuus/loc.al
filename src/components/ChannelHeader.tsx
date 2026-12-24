@@ -562,7 +562,11 @@ export function ChannelHeader({
               <>
                 <span aria-hidden="true">·</span>
                 <span className="font-medium text-arena-fg-secondary">
-                  Mirrored from @{channel.ownerUsername} on Are.na · Read-only
+                  {channel.canAddBlocks ? (
+                    <>Collaborator · @{channel.ownerUsername} on Are.na</>
+                  ) : (
+                    <>Mirrored from @{channel.ownerUsername} on Are.na · Read-only</>
+                  )}
                 </span>
               </>
             ) : null}
