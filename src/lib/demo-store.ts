@@ -1868,12 +1868,38 @@ export async function listDemoChannels(options?: {
 export async function getDemoChannelDetail(
   slugOrId: string,
   sort: ChannelApiSortField = "manual",
-  dir?: SortDirection
+  dir?: SortDirection,
+  ownerHint?: string | null
 ): Promise<ChannelDetail | null> {
   const store = await ensureDemoStoreLoaded();
-  const channel = store.channels.find(
-    (c) => c.slug === slugOrId || c.id === slugOrId
+  const normalizedTarget = slugOrId.trim().toLowerCase();
+  const normalizedOwner = ownerHint?.trim().toLowerCase() || null;
+
+  const candidates = store.channels.filter(
+    (c) =>
+      c.id === slugOrId ||
+      c.slug === slugOrId ||
+      c.slug.toLowerCase() === normalizedTarget ||
+      (typeof c.arenaSlug === "string" &&
+        c.arenaSlug.toLowerCase() === normalizedTarget)
   );
+  if (candidates.length === 0) return null;
+
+  const scoreCandidate = (c: DemoChannelRecord): number => {
+    const ownerUsername = (
+      c.ownerUsername || resolveDemoUserById(store, c.ownerId).username
+    ).toLowerCase();
+    let score = 0;
+    if (c.id === slugOrId) score += 100;
+    if (normalizedOwner && ownerUsername === normalizedOwner) score += 20;
+    if (c.slug === slugOrId) score += 10;
+    else if (c.slug.toLowerCase() === normalizedTarget) score += 8;
+    else if (c.arenaSlug?.toLowerCase() === normalizedTarget) score += 5;
+    return score;
+  };
+
+  candidates.sort((a, b) => scoreCandidate(b) - scoreCandidate(a));
+  const channel = candidates[0];
   if (!channel) return null;
 
   const effectiveDir: SortDirection =
@@ -4584,7 +4610,7 @@ export async function lookupDemoLocalImports(params: {
           imported: true,
           localChannelId: ch.id,
           localChannelSlug: ch.slug,
-          localOwnerUsername: owner.username,
+          localOwnerUsername: ch.ownerUsername || owner.username,
           importedBlockCount: blockCountByChannelId.get(ch.id) ?? 0,
           lastSyncedAt: ch.lastSyncedAt ?? ch.updatedAt ?? null,
         });

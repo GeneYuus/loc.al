@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, ArrowUpRight, Check, Download, ExternalLink, Pencil, RefreshCw } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Download, ExternalLink, Pencil, RefreshCw } from "lucide-react";
 import { useChromeChannelCreated } from "@/components/AppChrome";
 import { ArenaFilterRail } from "@/components/ArenaFilterRail";
 import { useAuth } from "@/components/AuthProvider";
@@ -566,6 +566,8 @@ export function ProfileWorkspace({
         invalidateRouteCache("/api/feed");
         invalidateRouteCache("/api/users");
         invalidateRouteCache("/api/sync");
+        invalidateRouteCache("/api/arena/following");
+        invalidateRouteCache("/api/arena/groups");
       } catch {
         setMirrorActionError("Network error while queueing channel mirror.");
       } finally {
@@ -1689,10 +1691,15 @@ export function ProfileWorkspace({
                 ) : (
                   <div className="flex flex-col gap-6">
                     {visibleChannels.map((channel, channelIdx) => {
-                      const isUnmirroredRemote = channel.id.startsWith("arena-ch-");
+                      const isUnmirroredRemote =
+                        channel.id.startsWith("arena-ch-") &&
+                        channel.bridgeSyncMode === "none";
                       const mirroring = mirroringChannelId === channel.id;
                       const mirrored = Boolean(mirroredChannelIds[channel.id]);
-                      const channelHref = `/${encodeURIComponent(channel.ownerUsername)}/${encodeURIComponent(channel.arenaSlug || channel.slug)}`;
+                      const channelSlugForHref = isUnmirroredRemote
+                        ? channel.arenaSlug || channel.slug
+                        : channel.slug;
+                      const channelHref = `/${encodeURIComponent(channel.ownerUsername)}/${encodeURIComponent(channelSlugForHref)}`;
                       const previewBlocks = (channel.previewBlocks ?? []).slice(0, 3);
                       const relativeUpdated = formatRelativeTime(
                         channel.updatedAt || channel.createdAt
@@ -1811,36 +1818,25 @@ export function ProfileWorkspace({
                             </div>
                           </Link>
 
-                          {isUnmirroredRemote && (
+                          {isUnmirroredRemote && !mirrored && (
                             <div className="flex items-center justify-between gap-2 border-t border-arena-border/70 px-5 py-2.5 text-[11px]">
                               <span className="text-arena-fg-muted">
                                 Live from Are.na
                               </span>
                               <button
                                 type="button"
-                                disabled={mirroring || mirrored}
+                                disabled={mirroring}
                                 onClick={() =>
                                   void handleMirrorRemoteChannel(channel)
                                 }
                                 className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1 font-medium text-arena-fg transition-colors hover:border-arena-border-strong disabled:cursor-default disabled:opacity-60"
                               >
-                                {mirrored ? (
-                                  <Check
-                                    className="h-3 w-3 text-arena-open-fg"
-                                    aria-hidden="true"
-                                  />
-                                ) : (
-                                  <Download
-                                    className="h-3 w-3"
-                                    aria-hidden="true"
-                                  />
-                                )}
+                                <Download
+                                  className="h-3 w-3"
+                                  aria-hidden="true"
+                                />
                                 <span>
-                                  {mirrored
-                                    ? "Mirrored"
-                                    : mirroring
-                                      ? "Mirroring…"
-                                      : "Mirror"}
+                                  {mirroring ? "Mirroring…" : "Mirror"}
                                 </span>
                               </button>
                             </div>

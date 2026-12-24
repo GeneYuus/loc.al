@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { blocks, channels, comments, connections, users } from "@/db/schema";
@@ -28,6 +28,7 @@ import {
   deleteDemoChannel,
   ensureDemoStoreLoaded,
   getDemoChannelDetail,
+  lookupDemoLocalImports,
   repairDemoBlocks,
   updateDemoChannel,
 } from "@/lib/demo-store";
@@ -94,11 +95,74 @@ const updateChannelSchema = z.object({
   protectFromPrune: z.boolean().optional(),
 });
 
-async function findChannelBySlugOrId(slugOrId: string) {
-  const condition = isValidUuid(slugOrId)
-    ? eq(channels.id, slugOrId)
-    : eq(channels.slug, slugOrId);
+type FoundLocalChannelRow = {
+  channel: typeof channels.$inferSelect;
+  ownerUsername: string;
+  ownerFullName: string | null;
+};
 
+async function findChannelBySlugOrId(
+  slugOrId: string,
+  ownerHint?: string | null
+): Promise<FoundLocalChannelRow | null> {
+  const trimmed = slugOrId.trim();
+  if (!trimmed) return null;
+
+  if (isValidUuid(trimmed)) {
+    const [row] = await db
+      .select({
+        channel: channels,
+        ownerUsername: users.username,
+        ownerFullName: users.fullName,
+      })
+      .from(channels)
+      .innerJoin(users, eq(channels.ownerId, users.id))
+      .where(eq(channels.id, trimmed))
+      .limit(1);
+    return row ?? null;
+  }
+
+  const lower = trimmed.toLowerCase();
+  const rows = await db
+    .select({
+      channel: channels,
+      ownerUsername: users.username,
+      ownerFullName: users.fullName,
+    })
+    .from(channels)
+    .innerJoin(users, eq(channels.ownerId, users.id))
+    .where(
+      or(
+        eq(channels.slug, trimmed),
+        sql`lower(${channels.slug}) = ${lower}`,
+        sql`lower(${channels.arenaSlug}) = ${lower}`
+      )
+    )
+    .limit(10);
+
+  if (rows.length === 0) return null;
+  if (rows.length === 1) return rows[0];
+
+  const lowerOwner = ownerHint?.trim().toLowerCase() || null;
+  const scoreRow = (row: FoundLocalChannelRow): number => {
+    let score = 0;
+    if (lowerOwner && row.ownerUsername.toLowerCase() === lowerOwner) {
+      score += 20;
+    }
+    if (row.channel.slug === trimmed) score += 10;
+    else if (row.channel.slug.toLowerCase() === lower) score += 8;
+    else if (row.channel.arenaSlug?.toLowerCase() === lower) score += 5;
+    return score;
+  };
+
+  rows.sort((a, b) => scoreRow(b) - scoreRow(a));
+  return rows[0] ?? null;
+}
+
+async function findVisibleChannelByArenaId(
+  arenaChannelId: number,
+  viewerId: string | null
+): Promise<FoundLocalChannelRow | null> {
   const [row] = await db
     .select({
       channel: channels,
@@ -107,13 +171,23 @@ async function findChannelBySlugOrId(slugOrId: string) {
     })
     .from(channels)
     .innerJoin(users, eq(channels.ownerId, users.id))
-    .where(condition)
+    .where(
+      and(
+        eq(channels.arenaChannelId, arenaChannelId),
+        visibleChannelSql(viewerId)
+      )
+    )
     .limit(1);
-
   return row ?? null;
 }
 
 const REMOTE_CHANNEL_TIMEOUT_MS = 6_000;
+
+type RemoteFallbackOutcome =
+  | { kind: "response"; response: NextResponse }
+  | { kind: "local_pg"; found: FoundLocalChannelRow }
+  | { kind: "local_demo"; detail: ChannelDetail }
+  | null;
 
 async function resolveRemoteArenaChannelFallback(params: {
   slug: string;
@@ -122,7 +196,10 @@ async function resolveRemoteArenaChannelFallback(params: {
   per: number | null;
   actorUserId: string | null;
   refresh?: boolean;
-}): Promise<NextResponse | null> {
+  demoMode?: boolean;
+  sort?: ChannelApiSortField;
+  dir?: SortDirection;
+}): Promise<RemoteFallbackOutcome> {
   const cleanedSlug = params.slug.trim();
   if (!cleanedSlug || isValidUuid(cleanedSlug)) {
     return null;
@@ -151,6 +228,37 @@ async function resolveRemoteArenaChannelFallback(params: {
     }
 
     const remoteCh = inspected.channel;
+
+    // If this remote Are.na channel is already mirrored locally (even under a
+    // different/deduplicated local slug), serve the local mirrored channel instead
+    // so mirrored channels never fall back to an unmirrored arena_remote header.
+    if (typeof remoteCh.arenaChannelId === "number" && remoteCh.arenaChannelId > 0) {
+      if (params.demoMode) {
+        const lookup = await lookupDemoLocalImports({
+          arenaChannelIds: [remoteCh.arenaChannelId],
+        });
+        const localImport = lookup.channelsByArenaId.get(remoteCh.arenaChannelId);
+        if (localImport?.imported) {
+          const demoDetail = await getDemoChannelDetail(
+            localImport.localChannelId,
+            params.sort ?? "manual",
+            params.dir
+          );
+          if (demoDetail) {
+            return { kind: "local_demo", detail: demoDetail };
+          }
+        }
+      } else {
+        const localRow = await findVisibleChannelByArenaId(
+          remoteCh.arenaChannelId,
+          params.actorUserId
+        );
+        if (localRow) {
+          return { kind: "local_pg", found: localRow };
+        }
+      }
+    }
+
     const nowIso = new Date().toISOString();
     const channelId = `arena-ch-${remoteCh.arenaChannelId}`;
 
@@ -208,12 +316,15 @@ async function resolveRemoteArenaChannelFallback(params: {
       connections: connectionsList,
     };
 
-    return NextResponse.json({
-      channel: detail,
-      totalConnections,
-      page: params.page,
-      per: effectivePer,
-    });
+    return {
+      kind: "response",
+      response: NextResponse.json({
+        channel: detail,
+        totalConnections,
+        page: params.page,
+        per: effectivePer,
+      }),
+    };
   } catch {
     return null;
   } finally {
@@ -246,7 +357,7 @@ export async function GET(
 
     if (isDemoModeEnabled()) {
       await repairDemoBlocks().catch(() => undefined);
-      const detail = await getDemoChannelDetail(slug, sort, dir);
+      let detail = await getDemoChannelDetail(slug, sort, dir, ownerHint);
       if (!detail) {
         const remoteFallback = await resolveRemoteArenaChannelFallback({
           slug,
@@ -255,14 +366,21 @@ export async function GET(
           per,
           actorUserId: null,
           refresh,
+          demoMode: true,
+          sort,
+          dir,
         });
-        if (remoteFallback) {
-          return remoteFallback;
+        if (remoteFallback?.kind === "response") {
+          return remoteFallback.response;
         }
-        return NextResponse.json(
-          { error: "Channel not found." },
-          { status: 404 }
-        );
+        if (remoteFallback?.kind === "local_demo") {
+          detail = remoteFallback.detail;
+        } else {
+          return NextResponse.json(
+            { error: "Channel not found." },
+            { status: 404 }
+          );
+        }
       }
       if (isPaginated && per !== null) {
         const totalConnections = detail.connections.length;
@@ -282,11 +400,12 @@ export async function GET(
 
     await ensureDbAndOwner();
     triggerBackgroundBlockRepairOnce();
-    const [session, found] = await Promise.all([
+    const [session, initialFound] = await Promise.all([
       getOptionalSession(request),
-      findChannelBySlugOrId(slug),
+      findChannelBySlugOrId(slug, ownerHint),
     ]);
     const viewerId = session?.user.id ?? null;
+    let found = initialFound;
 
     if (!found) {
       const remoteFallback = await resolveRemoteArenaChannelFallback({
@@ -296,14 +415,19 @@ export async function GET(
         per,
         actorUserId: viewerId,
         refresh,
+        demoMode: false,
       });
-      if (remoteFallback) {
-        return remoteFallback;
+      if (remoteFallback?.kind === "response") {
+        return remoteFallback.response;
       }
-      return NextResponse.json(
-        { error: "Channel not found." },
-        { status: 404 }
-      );
+      if (remoteFallback?.kind === "local_pg") {
+        found = remoteFallback.found;
+      } else {
+        return NextResponse.json(
+          { error: "Channel not found." },
+          { status: 404 }
+        );
+      }
     }
 
     if (!canViewChannel(found.channel, viewerId)) {

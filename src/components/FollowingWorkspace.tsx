@@ -240,6 +240,9 @@ export function FollowingWorkspace({
     initialCached?.groups ?? []
   );
   const [mirroringSlug, setMirroringSlug] = useState<string | null>(null);
+  const [mirroredChannelIds, setMirroredChannelIds] = useState<
+    Record<number, boolean>
+  >({});
 
   const requestKey = `${routeKey}|${reloadTick}`;
   const loading = authLoading || loadedKey !== requestKey;
@@ -551,6 +554,14 @@ export function FollowingWorkspace({
         setError(json?.error ?? "Failed to queue channel mirror.");
         return;
       }
+      setMirroredChannelIds((prev) => ({
+        ...prev,
+        [channel.arenaChannelId]: true,
+      }));
+      invalidateRouteCache("/api/arena/following");
+      invalidateRouteCache("/api/arena/groups");
+      invalidateRouteCache("/api/channels");
+      invalidateRouteCache("/api/users");
       setBanner(
         `Queued pull mirror for “${channel.title}”. Assets are being archived locally.`
       );
@@ -713,7 +724,12 @@ export function FollowingWorkspace({
                   </span>
                 </div>
                 <div className="arena-block-grid">
-                  {visibleChannels.map((ch) => (
+                  {visibleChannels.map((ch) => {
+                    const isMirrored = Boolean(
+                      ch.localImport?.imported ||
+                        mirroredChannelIds[ch.arenaChannelId]
+                    );
+                    return (
                     <article
                       key={ch.arenaChannelId}
                       className="group flex min-w-0 flex-col"
@@ -731,21 +747,21 @@ export function FollowingWorkspace({
                       />
 
                       <div className="mt-2.5 flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 px-1 text-xs text-arena-fg-muted">
-                        <button
-                          type="button"
-                          disabled={mirroringSlug === ch.slug}
-                          onClick={() => void handleMirrorChannel(ch)}
-                          className="cursor-pointer font-medium text-arena-fg-secondary transition-colors hover:text-arena-fg hover:underline disabled:opacity-50"
-                        >
-                          {mirroringSlug === ch.slug
-                            ? "Queuing…"
-                            : ch.localImport?.imported
-                              ? "Re-sync"
-                              : "Mirror"}
-                        </button>
-                        <span aria-hidden="true" className="text-arena-fg-subtle">
-                          ·
-                        </span>
+                        {!isMirrored && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={mirroringSlug === ch.slug}
+                              onClick={() => void handleMirrorChannel(ch)}
+                              className="cursor-pointer font-medium text-arena-fg-secondary transition-colors hover:text-arena-fg hover:underline disabled:opacity-50"
+                            >
+                              {mirroringSlug === ch.slug ? "Queuing…" : "Mirror"}
+                            </button>
+                            <span aria-hidden="true" className="text-arena-fg-subtle">
+                              ·
+                            </span>
+                          </>
+                        )}
                         {ch.localImport?.imported ? (
                           <Link
                             href={`/${encodeURIComponent(ch.localImport.localOwnerUsername)}/${encodeURIComponent(ch.localImport.localChannelSlug)}`}
@@ -765,7 +781,8 @@ export function FollowingWorkspace({
                         )}
                       </div>
                     </article>
-                  ))}
+                    );
+                  })}
                 </div>
               </section>
             )}

@@ -192,6 +192,9 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
   const [mirroringChannelSlug, setMirroringChannelSlug] = useState<
     string | null
   >(null);
+  const [mirroredChannelIds, setMirroredChannelIds] = useState<
+    Record<number, boolean>
+  >({});
   const connectTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [openConnectBlockId, setOpenConnectBlockId] = useState<number | null>(
     null
@@ -473,6 +476,14 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
         setError(json?.error ?? "Failed to queue channel mirror.");
         return;
       }
+      setMirroredChannelIds((prev) => ({
+        ...prev,
+        [channel.arenaChannelId]: true,
+      }));
+      invalidateRouteCache(`/api/arena/groups/${encodeURIComponent(slug)}`);
+      invalidateRouteCache("/api/arena/following");
+      invalidateRouteCache("/api/channels");
+      invalidateRouteCache("/api/users");
       setBanner(
         `Queued pull mirror for “${channel.title}”. Assets are being archived into /data/media.`
       );
@@ -713,6 +724,16 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                           {visibleChannels.map((ch) => {
                             const ownerSlug =
                               ch.ownerSlug || data.group.ownerSlug || "are.na";
+                            const isMirrored = Boolean(
+                              ch.localImport?.imported ||
+                                mirroredChannelIds[ch.arenaChannelId]
+                            );
+                            const tileHref = ch.localImport?.imported
+                              ? `/${encodeURIComponent(ch.localImport.localOwnerUsername)}/${encodeURIComponent(ch.localImport.localChannelSlug)}`
+                              : `/${encodeURIComponent(ownerSlug)}/${encodeURIComponent(ch.slug)}`;
+                            const prefetchSlug = ch.localImport?.imported
+                              ? ch.localImport.localChannelSlug
+                              : ch.slug;
                             return (
                               <article
                                 key={ch.arenaChannelId}
@@ -724,29 +745,31 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                                   blockCount={ch.blockCount}
                                   visibility={ch.visibility}
                                   subtitle={ch.descriptionMd || undefined}
-                                  href={`/${encodeURIComponent(ownerSlug)}/${encodeURIComponent(ch.slug)}`}
+                                  href={tileHref}
                                   prefetchHandlers={createRoutePrefetchHandlers(
-                                    channelRouteKey(ch.slug)
+                                    channelRouteKey(prefetchSlug)
                                   )}
                                 />
-                                <div className="mt-[10px] flex min-h-[36px] items-center justify-center px-1">
-                                  <button
-                                    type="button"
-                                    disabled={mirroringChannelSlug === ch.slug}
-                                    onClick={() => void handleMirrorChannel(ch)}
-                                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg disabled:opacity-50"
-                                  >
-                                    <Download
-                                      className="h-3 w-3 shrink-0"
-                                      aria-hidden="true"
-                                    />
-                                    <span>
-                                      {mirroringChannelSlug === ch.slug
-                                        ? "Queuing..."
-                                        : "Mirror Locally"}
-                                    </span>
-                                  </button>
-                                </div>
+                                {!isMirrored && (
+                                  <div className="mt-[10px] flex min-h-[36px] items-center justify-center px-1">
+                                    <button
+                                      type="button"
+                                      disabled={mirroringChannelSlug === ch.slug}
+                                      onClick={() => void handleMirrorChannel(ch)}
+                                      className="inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg disabled:opacity-50"
+                                    >
+                                      <Download
+                                        className="h-3 w-3 shrink-0"
+                                        aria-hidden="true"
+                                      />
+                                      <span>
+                                        {mirroringChannelSlug === ch.slug
+                                          ? "Queuing..."
+                                          : "Mirror Locally"}
+                                      </span>
+                                    </button>
+                                  </div>
+                                )}
                               </article>
                             );
                           })}

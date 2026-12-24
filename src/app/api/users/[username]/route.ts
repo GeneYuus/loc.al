@@ -36,6 +36,7 @@ import {
 } from "@/lib/count-utils";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { getDemoProfile } from "@/lib/demo-store";
+import { annotateRemoteLocalImports } from "@/lib/local-import-lookup";
 import { BLOCK_SUMMARY_COLUMNS } from "@/lib/serializers";
 import { normalizeUsernameParam } from "@/lib/url-utils";
 import type {
@@ -192,26 +193,38 @@ async function resolveRemoteArenaUserFallback(params: {
     const remoteUser = inspected.user;
     const nowIso = new Date().toISOString();
 
+    await annotateRemoteLocalImports({
+      viewerUserId: actorUserId,
+      channels: inspected.channels,
+    }).catch(() => undefined);
+
     const mappedChannels: ChannelSummary[] = inspected.channels
-      .map((ch): ChannelSummary => ({
-        id: `arena-ch-${ch.arenaChannelId}`,
-        ownerId: `arena-user-${remoteUser.arenaUserId}`,
-        ownerUsername: ch.ownerSlug || remoteUser.slug,
-        ownerFullName: ch.ownerName || remoteUser.name,
-        isOwnChannel: false,
-        slug: ch.slug,
-        title: ch.title,
-        descriptionMd: ch.descriptionMd,
-        visibility: ch.visibility,
-        arenaChannelId: ch.arenaChannelId,
-        arenaSlug: ch.slug,
-        bridgeSyncMode: "none",
-        lastSyncedAt: null,
-        createdAt: ch.createdAt || ch.updatedAt || nowIso,
-        updatedAt: ch.updatedAt || nowIso,
-        blockCount: ch.blockCount,
-        previewBlocks: [],
-      }))
+      .map((ch): ChannelSummary => {
+        const localImp = ch.localImport?.imported ? ch.localImport : null;
+        return {
+          id: localImp ? localImp.localChannelId : `arena-ch-${ch.arenaChannelId}`,
+          ownerId: `arena-user-${remoteUser.arenaUserId}`,
+          ownerUsername: localImp
+            ? localImp.localOwnerUsername
+            : ch.ownerSlug || remoteUser.slug,
+          ownerFullName: ch.ownerName || remoteUser.name,
+          isOwnChannel: false,
+          slug: localImp ? localImp.localChannelSlug : ch.slug,
+          title: ch.title,
+          descriptionMd: ch.descriptionMd,
+          visibility: ch.visibility,
+          arenaChannelId: ch.arenaChannelId,
+          arenaSlug: ch.slug,
+          bridgeSyncMode: localImp ? "pull_mirror" : "none",
+          lastSyncedAt: localImp?.lastSyncedAt ?? null,
+          createdAt: ch.createdAt || ch.updatedAt || nowIso,
+          updatedAt: ch.updatedAt || nowIso,
+          blockCount: localImp
+            ? Math.max(ch.blockCount, localImp.importedBlockCount)
+            : ch.blockCount,
+          previewBlocks: [],
+        };
+      })
       .filter((ch) => {
         if (
           (visibility === "open" ||
@@ -1126,9 +1139,18 @@ export async function GET(
               .filter((id): id is number => typeof id === "number")
           );
           const existingSlugs = new Set<string>(
-            hydratedChannels.map((ch) => ch.slug.toLowerCase())
+            hydratedChannels.flatMap((ch) =>
+              [ch.slug, ch.arenaSlug]
+                .filter((s): s is string => Boolean(s))
+                .map((s) => s.toLowerCase())
+            )
           );
           const nowIso = new Date().toISOString();
+
+          await annotateRemoteLocalImports({
+            viewerUserId: viewerId,
+            channels: remoteInspected.channels,
+          }).catch(() => undefined);
 
           const extraRemoteChannels: ChannelSummary[] = remoteInspected.channels
             .filter(
@@ -1136,25 +1158,32 @@ export async function GET(
                 !existingArenaIds.has(ch.arenaChannelId) &&
                 !existingSlugs.has(ch.slug.toLowerCase())
             )
-            .map((ch): ChannelSummary => ({
-              id: `arena-ch-${ch.arenaChannelId}`,
-              ownerId: `arena-user-${remoteUser.arenaUserId}`,
-              ownerUsername: ch.ownerSlug || remoteUser.slug,
-              ownerFullName: ch.ownerName || remoteUser.name,
-              isOwnChannel: false,
-              slug: ch.slug,
-              title: ch.title,
-              descriptionMd: ch.descriptionMd,
-              visibility: ch.visibility,
-              arenaChannelId: ch.arenaChannelId,
-              arenaSlug: ch.slug,
-              bridgeSyncMode: "none",
-              lastSyncedAt: null,
-              createdAt: ch.createdAt || ch.updatedAt || nowIso,
-              updatedAt: ch.updatedAt || nowIso,
-              blockCount: ch.blockCount,
-              previewBlocks: [],
-            }))
+            .map((ch): ChannelSummary => {
+              const localImp = ch.localImport?.imported ? ch.localImport : null;
+              return {
+                id: localImp ? localImp.localChannelId : `arena-ch-${ch.arenaChannelId}`,
+                ownerId: `arena-user-${remoteUser.arenaUserId}`,
+                ownerUsername: localImp
+                  ? localImp.localOwnerUsername
+                  : ch.ownerSlug || remoteUser.slug,
+                ownerFullName: ch.ownerName || remoteUser.name,
+                isOwnChannel: false,
+                slug: localImp ? localImp.localChannelSlug : ch.slug,
+                title: ch.title,
+                descriptionMd: ch.descriptionMd,
+                visibility: ch.visibility,
+                arenaChannelId: ch.arenaChannelId,
+                arenaSlug: ch.slug,
+                bridgeSyncMode: localImp ? "pull_mirror" : "none",
+                lastSyncedAt: localImp?.lastSyncedAt ?? null,
+                createdAt: ch.createdAt || ch.updatedAt || nowIso,
+                updatedAt: ch.updatedAt || nowIso,
+                blockCount: localImp
+                  ? Math.max(ch.blockCount, localImp.importedBlockCount)
+                  : ch.blockCount,
+                previewBlocks: [],
+              };
+            })
             .filter((ch) => {
               if (
                 (visibility === "open" ||

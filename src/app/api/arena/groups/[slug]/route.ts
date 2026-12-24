@@ -13,6 +13,7 @@ import {
 import { createArenaV3ClientForUser } from "@/lib/arena-v3-client";
 import { getOptionalSession } from "@/lib/auth";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
+import { annotateRemoteLocalImports } from "@/lib/local-import-lookup";
 import type {
   ArenaGroupDetailResponse,
   ArenaGroupInviteSummary,
@@ -99,6 +100,12 @@ export async function GET(
         blocks.push(normalizeRemoteBlock(item));
       }
     }
+
+    await annotateRemoteLocalImports({
+      viewerUserId: session?.user.id ?? null,
+      channels,
+      blocks,
+    }).catch(() => undefined);
 
     const members = (membersRes?.data ?? []).map((member) =>
       normalizeArenaGroupMember(member)

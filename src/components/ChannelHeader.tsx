@@ -4,7 +4,6 @@ import React, { useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
-  Check,
   Download,
   ExternalLink,
   Pencil,
@@ -100,7 +99,9 @@ export function ChannelHeader({
   const [deleting, setDeleting] = useState(false);
   const [removingMirror, setRemovingMirror] = useState(false);
   const [mirroringRemote, setMirroringRemote] = useState(false);
-  const [remoteMirrored, setRemoteMirrored] = useState(false);
+  const [mirroredRemoteChannelId, setMirroredRemoteChannelId] = useState<
+    string | null
+  >(null);
   const [mirrorNotice, setMirrorNotice] = useState<string | null>(null);
   const [mirrorError, setMirrorError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -110,6 +111,7 @@ export function ChannelHeader({
   const { authenticated, promptSignIn } = useAuth();
 
   const isRemoteArenaChannel = channel.source === "arena_remote";
+  const remoteMirrored = mirroredRemoteChannelId === channel.id;
   const isOwnChannel = !isRemoteArenaChannel && channel.isOwnChannel !== false;
   const canRefreshFromArena =
     Boolean(onRefreshFromArena) &&
@@ -150,7 +152,7 @@ export function ChannelHeader({
         setMirrorError(payload.error ?? "Unable to queue channel mirror.");
         return;
       }
-      setRemoteMirrored(true);
+      setMirroredRemoteChannelId(channel.id);
       setMirrorNotice(
         `Mirroring “${payload.channelTitle || channel.title}” into loc.al.`
       );
@@ -158,6 +160,8 @@ export function ChannelHeader({
       invalidateRouteCache("/api/feed");
       invalidateRouteCache("/api/users");
       invalidateRouteCache("/api/sync");
+      invalidateRouteCache("/api/arena/following");
+      invalidateRouteCache("/api/arena/groups");
       emitVaultMutation({
         kind: "sync-completed",
         channelSlug: slugValue,
@@ -639,25 +643,19 @@ export function ChannelHeader({
 
           {isRemoteArenaChannel ? (
             <>
-              <button
-                type="button"
-                disabled={mirroringRemote || remoteMirrored}
-                onClick={() => void handleMirrorChannel()}
-                className="inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-3.5 text-[13px] font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface-hover disabled:cursor-default disabled:opacity-65"
-              >
-                {remoteMirrored ? (
-                  <Check className="h-3.5 w-3.5 text-arena-open-fg" aria-hidden="true" />
-                ) : (
+              {!remoteMirrored && (
+                <button
+                  type="button"
+                  disabled={mirroringRemote}
+                  onClick={() => void handleMirrorChannel()}
+                  className="inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-3.5 text-[13px] font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface-hover disabled:cursor-default disabled:opacity-65"
+                >
                   <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                <span>
-                  {remoteMirrored
-                    ? "Mirrored"
-                    : mirroringRemote
-                      ? "Mirroring…"
-                      : "Mirror channel"}
-                </span>
-              </button>
+                  <span>
+                    {mirroringRemote ? "Mirroring…" : "Mirror channel"}
+                  </span>
+                </button>
+              )}
               {channel.arenaUrl && (
                 <a
                   href={channel.arenaUrl}
