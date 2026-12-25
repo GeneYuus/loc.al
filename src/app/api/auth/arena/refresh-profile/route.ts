@@ -25,6 +25,7 @@ import {
   getDemoAuthMe,
   syncDemoUserWithArenaIdentity,
 } from "@/lib/demo-store";
+import { reconcileOwnerCollaborativeChannelsFromArena } from "@/lib/sync-engine";
 import type { ArenaConnectionSummary } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -225,13 +226,21 @@ export async function POST(request: NextRequest) {
         mode: "interactive",
       });
       if (client.isAuthenticated) {
-        const synced = await syncArenaSocialGraph({
-          userId: session.user.id,
-          client,
-          targetRef: verified.arenaUsername,
-          targetArenaUsername: verified.arenaUsername,
-          maxPagesPerRelation: REFRESH_SOCIAL_MAX_PAGES,
-        });
+        const [synced] = await Promise.all([
+          syncArenaSocialGraph({
+            userId: session.user.id,
+            client,
+            targetRef: verified.arenaUsername,
+            targetArenaUsername: verified.arenaUsername,
+            maxPagesPerRelation: REFRESH_SOCIAL_MAX_PAGES,
+          }),
+          reconcileOwnerCollaborativeChannelsFromArena({
+            userId: session.user.id,
+            arenaUsername: verified.arenaUsername,
+            myArenaUserId: verified.arenaUserId,
+            client,
+          }).catch(() => undefined),
+        ]);
         socialCounts = {
           following: synced.followingCount,
           followers: synced.followersCount,

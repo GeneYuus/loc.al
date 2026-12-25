@@ -9,7 +9,10 @@ import {
   createArenaV3Client,
   type ArenaV3Client,
 } from "@/lib/arena-v3-client";
-import { detectArenaRemoteCollaboratorCanAdd } from "@/lib/channel-collaborators";
+import {
+  detectArenaRemoteCollaboratorCanAdd,
+  discoverArenaUserProfileChannels,
+} from "@/lib/channel-collaborators";
 import {
   getDemoArenaConnectionSummary,
   getDemoArenaResolvedToken,
@@ -189,14 +192,21 @@ export async function runDemoArenaSync(
         throw new Error("Unable to determine your Are.na username from /v3/me.");
       }
 
-      const userContents = await client.users.contents(targetSlug, {
-        type: "Channel",
-        per: maxChannels,
-        sort: "updated_at_desc",
-      });
+      const discovered = await discoverArenaUserProfileChannels(
+        client,
+        targetSlug,
+        {
+          per: Math.min(maxChannels, 50),
+          maxUserPages: 2,
+          maxSearchPages: 2,
+          maxGroups: 15,
+          maxGroupPages: 2,
+          pageDelayMs: 0,
+        }
+      );
 
       const seenChannelIds = new Set<number>();
-      const remoteChannels = (userContents.data ?? [])
+      const remoteChannels = discovered.channels
         .filter(isArenaChannelObject)
         .slice(0, maxChannels);
 

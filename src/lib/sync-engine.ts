@@ -45,6 +45,7 @@ import { extractArenaAvatarUrl, extractArenaBio } from "@/lib/arena-oauth";
 import { syncArenaSocialGraph } from "@/lib/arena-social-sync";
 import {
   detectArenaRemoteCollaboratorCanAdd,
+  discoverArenaUserProfileChannels,
   upsertChannelCollaborator,
 } from "@/lib/channel-collaborators";
 import {
@@ -424,7 +425,7 @@ async function ensureUniqueChannelSlug(baseSlug: string): Promise<string> {
 }
 
 export async function upsertRemoteAuthor(
-  embeddedUser: RemoteIdentityCandidate | null | undefined,
+  embeddedUser: (RemoteIdentityCandidate & { type?: string | null }) | null | undefined,
   localOwnerUserId: string,
   myArenaUserId?: number | null,
   options?: {
@@ -433,7 +434,12 @@ export async function upsertRemoteAuthor(
     forceExternal?: boolean;
   }
 ): Promise<string> {
+  const isGroupOwner =
+    typeof embeddedUser?.type === "string" &&
+    embeddedUser.type.toLowerCase() === "group";
+
   if (
+    !isGroupOwner &&
     !options?.forceExternal &&
     isRemoteIdentityLocalOwner(embeddedUser, {
       myArenaUserId,
@@ -443,8 +449,12 @@ export async function upsertRemoteAuthor(
     return localOwnerUserId;
   }
 
+  // Group IDs on Are.na are in a separate numeric namespace from User IDs;
+  // never match or persist a Group's numeric ID in `users.arena_user_id`.
   const remoteId =
-    typeof embeddedUser?.id === "number" && Number.isFinite(embeddedUser.id)
+    !isGroupOwner &&
+    typeof embeddedUser?.id === "number" &&
+    Number.isFinite(embeddedUser.id)
       ? embeddedUser.id
       : null;
 
@@ -464,7 +474,11 @@ export async function upsertRemoteAuthor(
     embeddedUser?.username?.trim() ||
     embeddedUser?.slug?.trim() ||
     embeddedUser?.name?.trim() ||
-    (remoteId !== null ? `arena-${remoteId}` : "");
+    (remoteId !== null
+      ? `arena-${remoteId}`
+      : isGroupOwner && typeof embeddedUser?.id === "number"
+        ? `group-${embeddedUser.id}`
+        : "");
 
   if (!rawHandle) {
     if (
@@ -499,7 +513,7 @@ export async function upsertRemoteAuthor(
   }
 
   const safeUsername = taken[0]
-    ? `${baseUsername}-arena-${remoteId ?? Date.now().toString(36)}`
+    ? `${baseUsername}-${isGroupOwner ? "group" : "arena"}-${embeddedUser?.id ?? Date.now().toString(36)}`
     : baseUsername;
 
   const [created] = await db
@@ -549,9 +563,11 @@ export async function upsertRemoteAuthor(
 }
 
 function buildAuthorCacheKey(
-  embeddedUser: RemoteIdentityCandidate | null | undefined,
+  embeddedUser: (RemoteIdentityCandidate & { type?: string | null }) | null | undefined,
   fallbackExternalUserId?: string | null
 ): string {
+  const ownerType =
+    typeof embeddedUser?.type === "string" ? embeddedUser.type.toLowerCase() : "";
   const remoteId =
     typeof embeddedUser?.id === "number" && Number.isFinite(embeddedUser.id)
       ? String(embeddedUser.id)
@@ -562,11 +578,11 @@ function buildAuthorCacheKey(
     embeddedUser?.name?.trim() ||
     ""
   ).toLowerCase();
-  return `${remoteId}|${handle}|${fallbackExternalUserId ?? ""}`;
+  return `${ownerType}|${remoteId}|${handle}|${fallbackExternalUserId ?? ""}`;
 }
 
 async function upsertRemoteAuthorCached(
-  embeddedUser: RemoteIdentityCandidate | null | undefined,
+  embeddedUser: (RemoteIdentityCandidate & { type?: string | null }) | null | undefined,
   localOwnerUserId: string,
   myArenaUserId: number | null | undefined,
   options: {
@@ -1710,36 +1726,21 @@ export async function runUserPullSync(params: {
       message: `Listing Are.na channels for @${arenaUsername}…`,
     });
 
-    const remoteChannels: ArenaChannel[] = [];
-    const seenRemoteChannelIds = new Set<number>();
-    const profileRemoteChannelIds = new Set<number>();
-    let chPage = 1;
-    let hasMoreChannels = true;
-
-    while (hasMoreChannels) {
-      const res = await client.users.contents(arenaUsername, {
-        type: "Channel",
-        sort: "updated_at_desc",
-        page: chPage,
+    const discovered = await discoverArenaUserProfileChannels<ArenaChannel>(
+      client,
+      arenaUsername,
+      {
         per: DEFAULT_INTERACTIVE_PER,
-      });
-
-      const items = res.data ?? [];
-      for (const item of items) {
-        if (item.type === "Channel" && !seenRemoteChannelIds.has(item.id)) {
-          seenRemoteChannelIds.add(item.id);
-          profileRemoteChannelIds.add(item.id);
-          remoteChannels.push(item);
-        }
+        maxUserPages: 100,
+        maxSearchPages: 15,
+        maxGroups: 25,
+        maxGroupPages: 5,
+        pageDelayMs: PULL_PAGE_PACING_MS,
       }
-
-      hasMoreChannels = Boolean(res.meta?.has_more_pages && items.length > 0);
-      chPage = res.meta?.next_page ?? chPage + 1;
-      if (chPage > 100) break;
-      if (hasMoreChannels) {
-        await sleep(PULL_PAGE_PACING_MS);
-      }
-    }
+    );
+    const remoteChannels: ArenaChannel[] = [...discovered.channels];
+    const seenRemoteChannelIds = new Set<number>(discovered.profileChannelIds);
+    const profileRemoteChannelIds = discovered.profileChannelIds;
 
     // Load user-dismissed external followed channels so Autopilot skips them
     // until the user explicitly re-mirrors them.
@@ -1764,12 +1765,16 @@ export async function runUserPullSync(params: {
           if (rec.type !== "Channel" && rec.base_type !== "Channel") return false;
           if (dismissedFollowedChannelIds.has(item.id)) return false;
           const owner = (rec.owner ?? rec.user) as
-            | { id?: number; slug?: string }
+            | { id?: number; slug?: string; type?: string }
             | undefined;
-          if (myArenaUserId !== null && owner?.id === myArenaUserId) {
+          const isGroupOwner =
+            typeof owner?.type === "string" &&
+            owner.type.toLowerCase() === "group";
+          if (!isGroupOwner && myArenaUserId !== null && owner?.id === myArenaUserId) {
             return false;
           }
           if (
+            !isGroupOwner &&
             arenaUsername &&
             owner?.slug &&
             owner.slug.toLowerCase() === arenaUsername.toLowerCase()
@@ -1799,8 +1804,8 @@ export async function runUserPullSync(params: {
     for (let idx = 0; idx < remoteChannels.length; idx++) {
       const remoteChannel = remoteChannels[idx];
       const remoteChannelRec = remoteChannel as unknown as {
-        owner?: { id?: number; name?: string; slug?: string; username?: string | null };
-        user?: { id?: number; name?: string; slug?: string; username?: string | null };
+        owner?: { id?: number; type?: string; name?: string; slug?: string; username?: string | null };
+        user?: { id?: number; type?: string; name?: string; slug?: string; username?: string | null };
       };
       const embeddedOwner = remoteChannelRec.owner ?? remoteChannelRec.user ?? null;
       const channelOwnerId = await upsertRemoteAuthorCached(
@@ -1828,8 +1833,30 @@ export async function runUserPullSync(params: {
         continue;
       }
 
-      // Respect explicit opt-out ('none') on an existing local channel
+      // Respect explicit opt-out ('none') on an existing local channel, while still
+      // ensuring profile collaborator visibility metadata stays accurate.
       if (existingChannel && existingChannel.bridgeSyncMode === "none") {
+        if (
+          isExternalChannel &&
+          (profileRemoteChannelIds.has(remoteChannel.id) ||
+            mapArenaVisibility(remoteChannel.visibility) === "private")
+        ) {
+          await upsertChannelCollaborator({
+            channelId: existingChannel.id,
+            userId: params.userId,
+            canAddBlocks: detectArenaRemoteCollaboratorCanAdd(
+              remoteChannel as unknown as Parameters<
+                typeof detectArenaRemoteCollaboratorCanAdd
+              >[0],
+              {
+                fromUserProfileContents: profileRemoteChannelIds.has(
+                  remoteChannel.id
+                ),
+              }
+            ),
+            source: "arena_pull_sync",
+          });
+        }
         channelsSkippedUnchanged += 1;
         continue;
       }
@@ -4119,3 +4146,149 @@ export async function writeThroughUpdateChannelToArena(params: {
     };
   }
 }
+
+/**
+ * Lightweight metadata-only reconciliation of collaborative channels for a
+ * connected local owner. Discovers collaborative & group-owned channels across
+ * Are.na v3 (`users.contents`, `search(scope="my")`, `users.groups -> groups.contents`),
+ * upserts `channel_collaborators` grants for already-mirrored channels, and
+ * registers any newly discovered collaborative channels under their true owner
+ * so they appear immediately in the user's Profile Channels tab.
+ *
+ * Worker-safe: zero `next/*` or `server-only` imports.
+ */
+export async function reconcileOwnerCollaborativeChannelsFromArena(params: {
+  userId: string;
+  arenaUsername: string;
+  myArenaUserId?: number | null;
+  client: ArenaV3Client;
+}): Promise<{ discoveredCount: number; reconciledCollaborators: number }> {
+  const discovered = await discoverArenaUserProfileChannels<ArenaChannel>(
+    params.client,
+    params.arenaUsername,
+    {
+      per: 50,
+      maxUserPages: 4,
+      maxSearchPages: 4,
+      maxGroups: 20,
+      maxGroupPages: 3,
+      pageDelayMs: 0,
+    }
+  );
+
+  if (discovered.channels.length === 0) {
+    return { discoveredCount: 0, reconciledCollaborators: 0 };
+  }
+
+  const authorCache = new Map<string, string>();
+  const now = new Date();
+  let reconciledCollaborators = 0;
+
+  for (const remoteChannel of discovered.channels) {
+    const rec = remoteChannel as unknown as {
+      owner?: {
+        id?: number;
+        type?: string | null;
+        name?: string | null;
+        slug?: string | null;
+        username?: string | null;
+      };
+      user?: {
+        id?: number;
+        type?: string | null;
+        name?: string | null;
+        slug?: string | null;
+        username?: string | null;
+      };
+    };
+    const embeddedOwner = rec.owner ?? rec.user ?? null;
+    const channelOwnerId = await upsertRemoteAuthorCached(
+      embeddedOwner,
+      params.userId,
+      params.myArenaUserId,
+      { myArenaSlug: params.arenaUsername },
+      authorCache
+    );
+
+    // Only external/group-owned channels returned in the user's profile/my/groups
+    // footprint are collaborative channels (owned channels already match owner_id).
+    if (channelOwnerId === params.userId) {
+      continue;
+    }
+
+    const [existingChannel] = await db
+      .select()
+      .from(channels)
+      .where(eq(channels.arenaChannelId, remoteChannel.id))
+      .limit(1);
+
+    let localChannelId = existingChannel?.id ?? null;
+
+    if (!localChannelId) {
+      const canonicalTimes = resolveCanonicalChannelTimestamps({
+        remoteCreatedAt: remoteChannel.created_at,
+        remoteUpdatedAt: remoteChannel.updated_at,
+        existingCreatedAt: null,
+        existingUpdatedAt: null,
+        fallbackNow: now,
+      });
+      const uniqueSlug = await ensureUniqueChannelSlug(remoteChannel.slug);
+      const [created] = await db
+        .insert(channels)
+        .values({
+          ownerId: channelOwnerId,
+          slug: uniqueSlug,
+          title: remoteChannel.title,
+          descriptionMd: remoteChannel.description?.markdown ?? null,
+          visibility: mapArenaVisibility(remoteChannel.visibility),
+          arenaChannelId: remoteChannel.id,
+          arenaSlug: remoteChannel.slug,
+          bridgeSyncMode: "pull_mirror",
+          positionOrderVersion: CANONICAL_POSITION_ORDER_VERSION,
+          localAddedAt: now,
+          createdAt: canonicalTimes.createdAt,
+          updatedAt: canonicalTimes.updatedAt,
+        })
+        .onConflictDoNothing()
+        .returning({ id: channels.id });
+
+      if (created?.id) {
+        localChannelId = created.id;
+      } else {
+        const [reloaded] = await db
+          .select({ id: channels.id })
+          .from(channels)
+          .where(eq(channels.arenaChannelId, remoteChannel.id))
+          .limit(1);
+        localChannelId = reloaded?.id ?? null;
+      }
+    } else if (existingChannel && existingChannel.ownerId === params.userId) {
+      // Repair misattributed owner on legacy mirrored collaborative channels
+      await db
+        .update(channels)
+        .set({ ownerId: channelOwnerId })
+        .where(eq(channels.id, existingChannel.id));
+    }
+
+    if (localChannelId) {
+      await upsertChannelCollaborator({
+        channelId: localChannelId,
+        userId: params.userId,
+        canAddBlocks: detectArenaRemoteCollaboratorCanAdd(
+          remoteChannel as unknown as Parameters<
+            typeof detectArenaRemoteCollaboratorCanAdd
+          >[0],
+          { fromUserProfileContents: true }
+        ),
+        source: "arena_profile_reconcile",
+      });
+      reconciledCollaborators += 1;
+    }
+  }
+
+  return {
+    discoveredCount: discovered.channels.length,
+    reconciledCollaborators,
+  };
+}
+

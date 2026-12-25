@@ -7,7 +7,6 @@ import {
   ArrowLeft,
   Check,
   Copy,
-  Download,
   ExternalLink,
   KeyRound,
   RefreshCw,
@@ -28,6 +27,10 @@ import {
 } from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { MarkdownProse } from "@/components/MarkdownProse";
+import {
+  MirrorChannelButton,
+  refreshMirroredChannelFromArena,
+} from "@/components/MirrorChannelButton";
 import {
   SmoothBanner,
   SmoothViewStage,
@@ -452,14 +455,43 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
     }
   }, [contentsBatch, hasMoreRemote, loadNextPage]);
 
-  const handleMirrorChannel = async (channel: BridgeRemoteChannelPreview) => {
+  const handleMirrorChannel = async (
+    channel: BridgeRemoteChannelPreview,
+    alreadyMirrored = false
+  ) => {
     if (!authenticated) {
-      promptSignIn("mirror an Are.na channel locally");
+      promptSignIn(
+        alreadyMirrored
+          ? "refresh a mirrored Are.na channel"
+          : "mirror an Are.na channel locally"
+      );
       return;
     }
     setMirroringChannelSlug(channel.slug);
     setError(null);
     try {
+      if (alreadyMirrored) {
+        const refreshed = await refreshMirroredChannelFromArena({
+          localSlug: channel.localImport?.localChannelSlug,
+          arenaSlug: channel.slug,
+          ownerUsername: channel.ownerSlug,
+          title: channel.title,
+        });
+        if (refreshed.status === 401) {
+          promptSignIn("refresh a mirrored Are.na channel");
+          return;
+        }
+        if (!refreshed.ok) {
+          setError(refreshed.error ?? "Failed to refresh mirrored channel.");
+          return;
+        }
+        invalidateRouteCache(`/api/arena/groups/${encodeURIComponent(slug)}`);
+        setBanner(
+          refreshed.message ?? `Refreshed “${channel.title}” from Are.na.`
+        );
+        return;
+      }
+
       const res = await fetch("/api/bridge/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -484,11 +516,9 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
       invalidateRouteCache("/api/arena/following");
       invalidateRouteCache("/api/channels");
       invalidateRouteCache("/api/users");
-      setBanner(
-        `Queued pull mirror for “${channel.title}”. Assets are being archived into /data/media.`
-      );
+      setBanner(`Mirrored “${channel.title}” from Are.na.`);
     } catch {
-      setError("Network error while queuing channel mirror.");
+      setError("Network error while mirroring channel.");
     } finally {
       setMirroringChannelSlug(null);
     }
@@ -750,26 +780,17 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                                     channelRouteKey(prefetchSlug)
                                   )}
                                 />
-                                {!isMirrored && (
-                                  <div className="mt-[10px] flex min-h-[36px] items-center justify-center px-1">
-                                    <button
-                                      type="button"
-                                      disabled={mirroringChannelSlug === ch.slug}
-                                      onClick={() => void handleMirrorChannel(ch)}
-                                      className="inline-flex h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3 text-xs font-medium text-arena-fg-secondary transition-colors hover:border-arena-border-strong hover:text-arena-fg disabled:opacity-50"
-                                    >
-                                      <Download
-                                        className="h-3 w-3 shrink-0"
-                                        aria-hidden="true"
-                                      />
-                                      <span>
-                                        {mirroringChannelSlug === ch.slug
-                                          ? "Queuing..."
-                                          : "Mirror Locally"}
-                                      </span>
-                                    </button>
-                                  </div>
-                                )}
+                                <div className="mt-[10px] flex min-h-[36px] items-center justify-center px-1">
+                                  <MirrorChannelButton
+                                    isMirrored={isMirrored}
+                                    busy={mirroringChannelSlug === ch.slug}
+                                    size="compact"
+                                    label="Mirror Locally"
+                                    onClick={() =>
+                                      void handleMirrorChannel(ch, isMirrored)
+                                    }
+                                  />
+                                </div>
                               </article>
                             );
                           })}

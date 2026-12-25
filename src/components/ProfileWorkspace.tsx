@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, ArrowUpRight, Download, ExternalLink, Pencil, RefreshCw } from "lucide-react";
+import { ArrowRight, ArrowUpRight, ExternalLink, Pencil, RefreshCw } from "lucide-react";
 import { useChromeChannelCreated } from "@/components/AppChrome";
 import { ArenaFilterRail } from "@/components/ArenaFilterRail";
 import { useAuth } from "@/components/AuthProvider";
@@ -18,6 +18,10 @@ import {
   useInfiniteScrollBatch,
 } from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
+import {
+  MirrorChannelButton,
+  refreshMirroredChannelFromArena,
+} from "@/components/MirrorChannelButton";
 import { ProgressiveBlockImage } from "@/components/ProgressiveBlockImage";
 import {
   SmoothBanner,
@@ -526,15 +530,47 @@ export function ProfileWorkspace({
   }, [normalizedHandle, username]);
 
   const handleMirrorRemoteChannel = useCallback(
-    async (channel: ChannelSummary) => {
+    async (channel: ChannelSummary, alreadyMirrored = false) => {
       if (!authenticated) {
-        promptSignIn("mirror Are.na channels");
+        promptSignIn(
+          alreadyMirrored
+            ? "refresh mirrored Are.na channels"
+            : "mirror Are.na channels"
+        );
         return;
       }
       setMirroringChannelId(channel.id);
       setMirrorActionError(null);
       setMirrorActionNotice(null);
       try {
+        if (alreadyMirrored) {
+          const refreshed = await refreshMirroredChannelFromArena({
+            localSlug: !channel.id.startsWith("arena-ch-")
+              ? channel.slug
+              : undefined,
+            arenaSlug: channel.arenaSlug || channel.slug,
+            ownerUsername: channel.ownerUsername,
+            title: channel.title,
+          });
+          if (refreshed.status === 401) {
+            promptSignIn("refresh mirrored Are.na channels");
+            return;
+          }
+          if (!refreshed.ok) {
+            setMirrorActionError(
+              refreshed.error ?? "Unable to refresh mirrored channel."
+            );
+            return;
+          }
+          setMirrorActionNotice(
+            refreshed.message ?? `Refreshed “${channel.title}” from Are.na.`
+          );
+          invalidateRouteCache(
+            `/api/users/${encodeURIComponent(normalizedHandle || username)}`
+          );
+          return;
+        }
+
         const channelSlug = channel.arenaSlug || channel.slug;
         const channelInput = channel.ownerUsername
           ? `${channel.ownerUsername}/${channelSlug}`
@@ -560,7 +596,7 @@ export function ProfileWorkspace({
         }
         setMirroredChannelIds((prev) => ({ ...prev, [channel.id]: true }));
         setMirrorActionNotice(
-          `Mirroring “${payload.channelTitle || channel.title}” into loc.al.`
+          `Mirrored “${payload.channelTitle || channel.title}” from Are.na.`
         );
         invalidateRouteCache("/api/channels");
         invalidateRouteCache("/api/feed");
@@ -569,12 +605,12 @@ export function ProfileWorkspace({
         invalidateRouteCache("/api/arena/following");
         invalidateRouteCache("/api/arena/groups");
       } catch {
-        setMirrorActionError("Network error while queueing channel mirror.");
+        setMirrorActionError("Network error while mirroring channel.");
       } finally {
         setMirroringChannelId(null);
       }
     },
-    [authenticated, promptSignIn]
+    [authenticated, normalizedHandle, promptSignIn, username]
   );
 
   const [syncingArenaProfile, setSyncingArenaProfile] = useState(false);
@@ -1694,8 +1730,25 @@ export function ProfileWorkspace({
                       const isUnmirroredRemote =
                         channel.id.startsWith("arena-ch-") &&
                         channel.bridgeSyncMode === "none";
+                      const isMirrored = Boolean(
+                        mirroredChannelIds[channel.id] ||
+                          (!channel.id.startsWith("arena-ch-") &&
+                            channel.bridgeSyncMode !== "none")
+                      );
+                      const showMirrorFooter = Boolean(
+                        isUnmirroredRemote ||
+                          isRemoteArenaProfile ||
+                          data.mergedArenaRemote ||
+                          mirroredChannelIds[channel.id]
+                      );
+                      const isCollaboratorChannel = Boolean(
+                        channel.isCollaborator ||
+                          (data.user.username &&
+                            channel.ownerUsername &&
+                            channel.ownerUsername.toLowerCase() !==
+                              data.user.username.toLowerCase())
+                      );
                       const mirroring = mirroringChannelId === channel.id;
-                      const mirrored = Boolean(mirroredChannelIds[channel.id]);
                       const channelSlugForHref = isUnmirroredRemote
                         ? channel.arenaSlug || channel.slug
                         : channel.slug;
@@ -1733,13 +1786,23 @@ export function ProfileWorkspace({
                                 </h2>
                                 <p
                                   className={cn(
-                                    "mt-2 max-w-full truncate text-xs font-semibold",
+                                    "mt-2 flex max-w-full flex-wrap items-center justify-center gap-x-1 text-xs font-semibold",
                                     channel.visibility === "closed"
                                       ? "text-arena-fg-secondary"
                                       : VISIBILITY_TEXT[channel.visibility]
                                   )}
                                 >
-                                  by {channel.ownerUsername}
+                                  <span className="truncate">
+                                    by {channel.ownerUsername}
+                                  </span>
+                                  {isCollaboratorChannel && (
+                                    <span
+                                      data-collaborator-label="true"
+                                      className="font-normal text-arena-fg-muted"
+                                    >
+                                      · Collaborator
+                                    </span>
+                                  )}
                                 </p>
                                 <p
                                   className={cn(
@@ -1818,27 +1881,20 @@ export function ProfileWorkspace({
                             </div>
                           </Link>
 
-                          {isUnmirroredRemote && !mirrored && (
-                            <div className="flex items-center justify-between gap-2 border-t border-arena-border/70 px-5 py-2.5 text-[11px]">
-                              <span className="text-arena-fg-muted">
-                                Live from Are.na
-                              </span>
-                              <button
-                                type="button"
-                                disabled={mirroring}
+                          {showMirrorFooter && (
+                            <div className="flex items-center justify-end gap-2 border-t border-arena-border/70 px-5 py-2">
+                              <MirrorChannelButton
+                                isMirrored={isMirrored}
+                                busy={mirroring}
+                                size="compact"
+                                label="Mirror channel"
                                 onClick={() =>
-                                  void handleMirrorRemoteChannel(channel)
+                                  void handleMirrorRemoteChannel(
+                                    channel,
+                                    isMirrored
+                                  )
                                 }
-                                className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1 font-medium text-arena-fg transition-colors hover:border-arena-border-strong disabled:cursor-default disabled:opacity-60"
-                              >
-                                <Download
-                                  className="h-3 w-3"
-                                  aria-hidden="true"
-                                />
-                                <span>
-                                  {mirroring ? "Mirroring…" : "Mirror"}
-                                </span>
-                              </button>
+                              />
                             </div>
                           )}
                         </div>

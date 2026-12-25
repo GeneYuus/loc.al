@@ -1,5 +1,5 @@
 import { after, NextRequest, NextResponse } from "next/server";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import { ArenaNotFoundError, ArenaRateLimitError } from "@aredotna/sdk";
 import { db } from "@/db";
 import {
@@ -30,6 +30,7 @@ import {
   visibleBlockSql,
   visibleChannelSql,
 } from "@/lib/auth";
+import { getCollaboratorAccessMapForChannels } from "@/lib/channel-collaborators";
 import {
   computeCanonicalBlockConnectionCount,
   computeProfileChannelCount,
@@ -38,6 +39,7 @@ import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { getDemoProfile } from "@/lib/demo-store";
 import { annotateRemoteLocalImports } from "@/lib/local-import-lookup";
 import { BLOCK_SUMMARY_COLUMNS } from "@/lib/serializers";
+import { reconcileOwnerCollaborativeChannelsFromArena } from "@/lib/sync-engine";
 import { normalizeUsernameParam } from "@/lib/url-utils";
 import type {
   BlockSummary,
@@ -62,6 +64,7 @@ const ownerSocialHydrationInFlight = new Map<
 >();
 
 const ownerIdentityRefreshInFlight = new Set<string>();
+const ownerCollabReconciledAt = new Map<string, number>();
 
 function scheduleAfterResponse(task: () => Promise<void>) {
   try {
@@ -201,14 +204,22 @@ async function resolveRemoteArenaUserFallback(params: {
     const mappedChannels: ChannelSummary[] = inspected.channels
       .map((ch): ChannelSummary => {
         const localImp = ch.localImport?.imported ? ch.localImport : null;
+        const resolvedOwnerSlug = localImp
+          ? localImp.localOwnerUsername
+          : ch.ownerSlug || remoteUser.slug;
+        const isRemoteCollab = Boolean(
+          ch.ownerSlug &&
+            remoteUser.slug &&
+            ch.ownerSlug.trim().toLowerCase() !==
+              remoteUser.slug.trim().toLowerCase()
+        );
         return {
           id: localImp ? localImp.localChannelId : `arena-ch-${ch.arenaChannelId}`,
           ownerId: `arena-user-${remoteUser.arenaUserId}`,
-          ownerUsername: localImp
-            ? localImp.localOwnerUsername
-            : ch.ownerSlug || remoteUser.slug,
+          ownerUsername: resolvedOwnerSlug,
           ownerFullName: ch.ownerName || remoteUser.name,
           isOwnChannel: false,
+          isCollaborator: isRemoteCollab,
           slug: localImp ? localImp.localChannelSlug : ch.slug,
           title: ch.title,
           descriptionMd: ch.descriptionMd,
@@ -434,9 +445,19 @@ export async function GET(
       });
     }
 
-    // 1. User's Channels conditions
-    const channelConditions: SQL[] = [
+    // 1. User's Channels conditions (owned channels + channels where user is a collaborator;
+    //    always gated by visibleChannelSql(viewerId) so private collaborative channels never leak)
+    const userChannelMembershipSql = or(
       eq(channels.ownerId, user.id),
+      sql`EXISTS (
+        SELECT 1
+        FROM channel_collaborators cc
+        WHERE cc.channel_id = ${channels.id}
+          AND cc.user_id = ${user.id}
+      )`
+    )!;
+    const channelConditions: SQL[] = [
+      userChannelMembershipSql,
       visibleChannelSql(viewerId),
     ];
     if (
@@ -562,8 +583,13 @@ export async function GET(
       collectedTotalRows,
     ] = await Promise.all([
       db
-        .select()
+        .select({
+          channel: channels,
+          ownerUsername: users.username,
+          ownerFullName: users.fullName,
+        })
         .from(channels)
+        .innerJoin(users, eq(channels.ownerId, users.id))
         .where(and(...channelConditions))
         .orderBy(...channelOrder),
       db
@@ -603,7 +629,7 @@ export async function GET(
     const totalBlocks = Number(blockTotalRows[0]?.count ?? 0);
     const totalCollectedBlocks = Number(collectedTotalRows[0]?.count ?? 0);
 
-    const channelIds = channelRows.map((ch) => ch.id);
+    const channelIds = channelRows.map((row) => row.channel.id);
     const linkedIds = Array.from(
       new Set(
         blockRows
@@ -622,7 +648,7 @@ export async function GET(
       ])
     );
 
-    // Stage 2: Parallel batched GROUP BY counts, ROW_NUMBER()<=4 previews, and linked channels
+    // Stage 2: Parallel batched GROUP BY counts, ROW_NUMBER()<=4 previews, linked channels, and collaborator access
     const [
       channelCountRows,
       previewResult,
@@ -630,6 +656,7 @@ export async function GET(
       blockRemoteConnCountRows,
       blockCommentCountRows,
       linkedRows,
+      viewerCollaboratorMap,
     ] = await Promise.all([
       allChannelIdsForCounts.length > 0
         ? db
@@ -746,6 +773,7 @@ export async function GET(
               and(inArray(channels.id, linkedIds), visibleChannelSql(viewerId))
             )
         : Promise.resolve([]),
+      getCollaboratorAccessMapForChannels(channelIds, viewerId),
     ]);
 
     const channelCountMap = new Map<string, number>();
@@ -816,25 +844,34 @@ export async function GET(
       }
     }
 
-    const hydratedChannels: ChannelSummary[] = channelRows.map((ch) => ({
-      id: ch.id,
-      ownerId: ch.ownerId,
-      ownerUsername: user.username,
-      ownerFullName: user.fullName,
-      isOwnChannel: viewerId !== null && ch.ownerId === viewerId,
-      slug: ch.slug,
-      title: ch.title,
-      descriptionMd: ch.descriptionMd,
-      visibility: ch.visibility,
-      arenaChannelId: ch.arenaChannelId,
-      arenaSlug: ch.arenaSlug,
-      bridgeSyncMode: ch.bridgeSyncMode,
-      lastSyncedAt: ch.lastSyncedAt ? ch.lastSyncedAt.toISOString() : null,
-      createdAt: ch.createdAt.toISOString(),
-      updatedAt: ch.updatedAt.toISOString(),
-      blockCount: channelCountMap.get(ch.id) ?? 0,
-      previewBlocks: previewsByChannel.get(ch.id) ?? [],
-    }));
+    const hydratedChannels: ChannelSummary[] = channelRows.map((row) => {
+      const ch = row.channel;
+      const isOwn = viewerId !== null && ch.ownerId === viewerId;
+      const viewerCollab = !isOwn ? viewerCollaboratorMap.get(ch.id) : undefined;
+      const isProfileCollab = ch.ownerId !== user.id;
+      return {
+        id: ch.id,
+        ownerId: ch.ownerId,
+        ownerUsername: row.ownerUsername,
+        ownerFullName: row.ownerFullName,
+        isOwnChannel: isOwn,
+        isCollaborator:
+          isProfileCollab || (!isOwn && Boolean(viewerCollab?.isCollaborator)),
+        canAddBlocks: isOwn || Boolean(viewerCollab?.canAddBlocks),
+        slug: ch.slug,
+        title: ch.title,
+        descriptionMd: ch.descriptionMd,
+        visibility: ch.visibility,
+        arenaChannelId: ch.arenaChannelId,
+        arenaSlug: ch.arenaSlug,
+        bridgeSyncMode: ch.bridgeSyncMode,
+        lastSyncedAt: ch.lastSyncedAt ? ch.lastSyncedAt.toISOString() : null,
+        createdAt: ch.createdAt.toISOString(),
+        updatedAt: ch.updatedAt.toISOString(),
+        blockCount: channelCountMap.get(ch.id) ?? 0,
+        previewBlocks: previewsByChannel.get(ch.id) ?? [],
+      };
+    });
 
     const linkedMap = new Map<string, LinkedChannelSummary>();
     for (const lr of linkedRows) {
@@ -990,8 +1027,16 @@ export async function GET(
           !localSocial?.hasSnapshot ||
           !Number.isFinite(syncedAtMs) ||
           Date.now() - syncedAtMs > OWNER_SOCIAL_STALE_MS;
+        const lastCollabReconcileMs =
+          ownerCollabReconciledAt.get(user.id) ?? Number.NaN;
+        const collabStale =
+          !Number.isFinite(lastCollabReconcileMs) ||
+          Date.now() - lastCollabReconcileMs > OWNER_SOCIAL_STALE_MS;
         const needsOwnerRefresh =
-          !localSocial?.hasSnapshot || !ownerAvatarPath || snapshotStale;
+          !localSocial?.hasSnapshot ||
+          !ownerAvatarPath ||
+          snapshotStale ||
+          collabStale;
 
         if (needsOwnerRefresh && !ownerIdentityRefreshInFlight.has(user.id)) {
           const capturedUserId = user.id;
@@ -1001,6 +1046,7 @@ export async function GET(
           const capturedArenaUserId = user.arenaUserId;
           const capturedAvatarPath = ownerAvatarPath;
           const capturedHasSnapshot = Boolean(localSocial?.hasSnapshot);
+          const capturedCollabStale = collabStale;
           const capturedOwnerCred = {
             arenaUsername: ownerCred.arenaUsername,
             arenaUserId: ownerCred.arenaUserId,
@@ -1091,6 +1137,19 @@ export async function GET(
                 }
                 await syncPromise;
               }
+
+              if (capturedCollabStale && liveSlug) {
+                await reconcileOwnerCollaborativeChannelsFromArena({
+                  userId: capturedUserId,
+                  arenaUsername: liveSlug,
+                  myArenaUserId: liveId,
+                  client,
+                })
+                  .then(() => {
+                    ownerCollabReconciledAt.set(capturedUserId, Date.now());
+                  })
+                  .catch(() => undefined);
+              }
             } catch {
               // Keep local owner profile intact if Are.na is unreachable
             } finally {
@@ -1160,6 +1219,12 @@ export async function GET(
             )
             .map((ch): ChannelSummary => {
               const localImp = ch.localImport?.imported ? ch.localImport : null;
+              const isRemoteCollab = Boolean(
+                ch.ownerSlug &&
+                  remoteUser.slug &&
+                  ch.ownerSlug.trim().toLowerCase() !==
+                    remoteUser.slug.trim().toLowerCase()
+              );
               return {
                 id: localImp ? localImp.localChannelId : `arena-ch-${ch.arenaChannelId}`,
                 ownerId: `arena-user-${remoteUser.arenaUserId}`,
@@ -1168,6 +1233,7 @@ export async function GET(
                   : ch.ownerSlug || remoteUser.slug,
                 ownerFullName: ch.ownerName || remoteUser.name,
                 isOwnChannel: false,
+                isCollaborator: isRemoteCollab,
                 slug: localImp ? localImp.localChannelSlug : ch.slug,
                 title: ch.title,
                 descriptionMd: ch.descriptionMd,

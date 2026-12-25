@@ -6,7 +6,6 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
   ArrowRight,
-  Check,
   ExternalLink,
   RefreshCw,
 } from "lucide-react";
@@ -18,6 +17,10 @@ import {
   InfiniteScrollSentinel,
   useInfiniteScrollBatch,
 } from "@/components/InfiniteScrollSentinel";
+import {
+  MirrorChannelButton,
+  refreshMirroredChannelFromArena,
+} from "@/components/MirrorChannelButton";
 import {
   SmoothBanner,
   SmoothViewStage,
@@ -530,14 +533,42 @@ export function FollowingWorkspace({
     }
   };
 
-  const handleMirrorChannel = async (channel: BridgeRemoteChannelPreview) => {
+  const handleMirrorChannel = async (
+    channel: BridgeRemoteChannelPreview,
+    alreadyMirrored = false
+  ) => {
     if (!authenticated) {
-      promptSignIn("mirror an Are.na channel locally");
+      promptSignIn(
+        alreadyMirrored
+          ? "refresh a mirrored Are.na channel"
+          : "mirror an Are.na channel locally"
+      );
       return;
     }
     setMirroringSlug(channel.slug);
     setError(null);
     try {
+      if (alreadyMirrored) {
+        const refreshed = await refreshMirroredChannelFromArena({
+          localSlug: channel.localImport?.localChannelSlug,
+          arenaSlug: channel.slug,
+          ownerUsername: channel.ownerSlug,
+          title: channel.title,
+        });
+        if (refreshed.status === 401) {
+          promptSignIn("refresh a mirrored Are.na channel");
+          return;
+        }
+        if (!refreshed.ok) {
+          setError(refreshed.error ?? "Failed to refresh mirrored channel.");
+          return;
+        }
+        setBanner(
+          refreshed.message ?? `Refreshed “${channel.title}” from Are.na.`
+        );
+        return;
+      }
+
       const res = await fetch("/api/bridge/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -562,11 +593,9 @@ export function FollowingWorkspace({
       invalidateRouteCache("/api/arena/groups");
       invalidateRouteCache("/api/channels");
       invalidateRouteCache("/api/users");
-      setBanner(
-        `Queued pull mirror for “${channel.title}”. Assets are being archived locally.`
-      );
+      setBanner(`Mirrored “${channel.title}” from Are.na.`);
     } catch {
-      setError("Network error while queuing channel mirror.");
+      setError("Network error while mirroring channel.");
     } finally {
       setMirroringSlug(null);
     }
@@ -746,39 +775,29 @@ export function FollowingWorkspace({
                         visibility={ch.visibility}
                       />
 
-                      <div className="mt-2.5 flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 px-1 text-xs text-arena-fg-muted">
-                        {!isMirrored && (
-                          <>
-                            <button
-                              type="button"
-                              disabled={mirroringSlug === ch.slug}
-                              onClick={() => void handleMirrorChannel(ch)}
-                              className="cursor-pointer font-medium text-arena-fg-secondary transition-colors hover:text-arena-fg hover:underline disabled:opacity-50"
-                            >
-                              {mirroringSlug === ch.slug ? "Queuing…" : "Mirror"}
-                            </button>
-                            <span aria-hidden="true" className="text-arena-fg-subtle">
-                              ·
-                            </span>
-                          </>
-                        )}
-                        {ch.localImport?.imported ? (
-                          <Link
-                            href={`/${encodeURIComponent(ch.localImport.localOwnerUsername)}/${encodeURIComponent(ch.localImport.localChannelSlug)}`}
-                            className="inline-flex items-center gap-1 text-arena-fg hover:underline"
-                            title="Open imported local channel"
-                          >
-                            <Check className="h-3 w-3" aria-hidden="true" />
-                            <span>Imported</span>
-                          </Link>
-                        ) : (
-                          <Link
-                            href={`/${encodeURIComponent(ch.ownerSlug || "are.na")}/${encodeURIComponent(ch.slug)}`}
-                            className="transition-colors hover:text-arena-fg hover:underline"
-                          >
-                            Open
-                          </Link>
-                        )}
+                      <div className="mt-2.5 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 px-1 text-xs text-arena-fg-muted">
+                        <MirrorChannelButton
+                          isMirrored={isMirrored}
+                          busy={mirroringSlug === ch.slug}
+                          size="inline"
+                          label="Mirror"
+                          onClick={() =>
+                            void handleMirrorChannel(ch, isMirrored)
+                          }
+                        />
+                        <span aria-hidden="true" className="text-arena-fg-subtle">
+                          ·
+                        </span>
+                        <Link
+                          href={
+                            ch.localImport?.imported
+                              ? `/${encodeURIComponent(ch.localImport.localOwnerUsername)}/${encodeURIComponent(ch.localImport.localChannelSlug)}`
+                              : `/${encodeURIComponent(ch.ownerSlug || "are.na")}/${encodeURIComponent(ch.slug)}`
+                          }
+                          className="transition-colors hover:text-arena-fg hover:underline"
+                        >
+                          Open
+                        </Link>
                       </div>
                     </article>
                     );

@@ -92,47 +92,45 @@ describe("Pass 75 — Hide Mirror Controls on Already-Mirrored Channels Everywhe
     assert.match(groupApi, /annotateRemoteLocalImports\(/);
   });
 
-  it("completely hides Mirror controls on already-mirrored and just-mirrored channels across all 5 workspaces", () => {
+  it("tracks mirrored state accurately and renders badged MirrorChannelButton across all 5 workspaces (updated in Pass 78)", () => {
     const channelHeader = readSrc("src/components/ChannelHeader.tsx");
     const profileWs = readSrc("src/components/ProfileWorkspace.tsx");
     const groupWs = readSrc("src/components/GroupDetailWorkspace.tsx");
     const followingWs = readSrc("src/components/FollowingWorkspace.tsx");
     const hubWs = readSrc("src/components/ArenaHubWorkspace.tsx");
 
-    // ChannelHeader scopes remoteMirrored to channel.id and hides Mirror channel button once mirrored
+    // ChannelHeader scopes remoteMirrored to channel.id and renders MirrorChannelButton
     assert.match(channelHeader, /const remoteMirrored = mirroredRemoteChannelId === channel\.id;/);
-    assert.match(channelHeader, /\{!remoteMirrored && \(/);
-    assert.doesNotMatch(channelHeader, /\?\s*"Mirrored"/);
+    assert.match(channelHeader, /<MirrorChannelButton/);
 
-    // ProfileWorkspace checks bridgeSyncMode === "none" and hides Mirror footer bar once mirrored
+    // ProfileWorkspace tracks mirrored state and renders MirrorChannelButton
     assert.match(
       profileWs,
       /const isUnmirroredRemote =\s*channel\.id\.startsWith\("arena-ch-"\) &&\s*channel\.bridgeSyncMode === "none";/
     );
-    assert.match(profileWs, /\{isUnmirroredRemote && !mirrored && \(/);
-    assert.doesNotMatch(profileWs, /\?\s*"Mirrored"/);
+    assert.match(profileWs, /<MirrorChannelButton/);
 
-    // GroupDetailWorkspace hides Mirror Locally when ch.localImport?.imported or mirrored in-session
+    // GroupDetailWorkspace tracks mirrored state via localImport or in-session mirror and renders MirrorChannelButton
     assert.match(
       groupWs,
       /const isMirrored = Boolean\(\s*ch\.localImport\?\.imported \|\|\s*mirroredChannelIds\[ch\.arenaChannelId\]\s*\);/
     );
-    assert.match(groupWs, /\{!isMirrored && \(/);
+    assert.match(groupWs, /<MirrorChannelButton/);
 
-    // FollowingWorkspace hides Mirror completely (zero Re-sync replacement) when mirrored
+    // FollowingWorkspace tracks mirrored state and renders MirrorChannelButton (zero Re-sync replacement)
     assert.match(
       followingWs,
       /const isMirrored = Boolean\(\s*ch\.localImport\?\.imported \|\|\s*mirroredChannelIds\[ch\.arenaChannelId\]\s*\);/
     );
-    assert.match(followingWs, /\{!isMirrored && \(/);
+    assert.match(followingWs, /<MirrorChannelButton/);
     assert.doesNotMatch(followingWs, /"Re-sync"/);
 
-    // ArenaHubWorkspace hides Mirror Channel & Mirror → completely (zero Re-sync replacement) when mirrored
+    // ArenaHubWorkspace tracks mirrored state and renders MirrorChannelButton (zero Re-sync replacement)
     assert.match(
       hubWs,
       /const isMirrored = Boolean\(\s*ch\.localImport\?\.imported \|\|\s*mirroredChannelIds\[ch\.arenaChannelId\]\s*\);/
     );
-    assert.match(hubWs, /\{!isMirrored && \(/);
+    assert.match(hubWs, /<MirrorChannelButton/);
     assert.doesNotMatch(hubWs, /Re-sync Channel|Re-sync →/);
   });
 });

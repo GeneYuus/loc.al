@@ -20,6 +20,10 @@ import {
   type EditToggleModalSection,
 } from "@/components/EditToggleModal";
 import { MarkdownProse } from "@/components/MarkdownProse";
+import {
+  MirrorChannelButton,
+  refreshMirroredChannelFromArena,
+} from "@/components/MirrorChannelButton";
 import { SmoothBanner } from "@/components/SmoothTransitions";
 import { formatStableDate } from "@/lib/count-utils";
 import { invalidateRouteCache, safeReadJson } from "@/lib/route-cache";
@@ -113,10 +117,18 @@ export function ChannelHeader({
   const isRemoteArenaChannel = channel.source === "arena_remote";
   const remoteMirrored = mirroredRemoteChannelId === channel.id;
   const isOwnChannel = !isRemoteArenaChannel && channel.isOwnChannel !== false;
+  const isExternalMirroredLocal =
+    !isRemoteArenaChannel &&
+    !isOwnChannel &&
+    Boolean(channel.arenaChannelId || channel.arenaSlug);
   const canRefreshFromArena =
     Boolean(onRefreshFromArena) &&
     (isRemoteArenaChannel ||
       Boolean(channel.arenaChannelId || channel.arenaSlug));
+  const showStandaloneRefresh =
+    canRefreshFromArena &&
+    !isExternalMirroredLocal &&
+    !(isRemoteArenaChannel && remoteMirrored);
   const canRemoveLocalMirror =
     !isRemoteArenaChannel &&
     !isOwnChannel &&
@@ -132,6 +144,26 @@ export function ChannelHeader({
     setMirrorError(null);
     setMirrorNotice(null);
     try {
+      if (remoteMirrored) {
+        const refreshed = await refreshMirroredChannelFromArena({
+          localSlug: channel.slug,
+          arenaSlug: channel.arenaSlug || channel.slug,
+          ownerUsername: channel.ownerUsername,
+          title: channel.title,
+        });
+        if (!refreshed.ok) {
+          setMirrorError(refreshed.error ?? "Unable to refresh mirrored channel.");
+          return;
+        }
+        setMirrorNotice(
+          refreshed.message ?? `Refreshed “${channel.title}” from Are.na.`
+        );
+        if (onRefreshFromArena) {
+          await onRefreshFromArena();
+        }
+        return;
+      }
+
       const slugValue = channel.arenaSlug || channel.slug;
       const channelInput = channel.ownerUsername
         ? `${channel.ownerUsername}/${slugValue}`
@@ -154,7 +186,7 @@ export function ChannelHeader({
       }
       setMirroredRemoteChannelId(channel.id);
       setMirrorNotice(
-        `Mirroring “${payload.channelTitle || channel.title}” into loc.al.`
+        `Mirrored “${payload.channelTitle || channel.title}” from Are.na.`
       );
       invalidateRouteCache("/api/channels");
       invalidateRouteCache("/api/feed");
@@ -168,7 +200,7 @@ export function ChannelHeader({
       });
       onChannelMirrored?.();
     } catch {
-      setMirrorError("Network error while queueing channel mirror.");
+      setMirrorError("Network error while mirroring channel.");
     } finally {
       setMirroringRemote(false);
     }
@@ -618,9 +650,9 @@ export function ChannelHeader({
           </SmoothBanner>
         </div>
 
-        {/* Quiet Flat Resting Triggers: Refresh + Mirror (remote) OR Refresh + Connect Channel & Edit / Manage (local) */}
+        {/* Quiet Flat Resting Triggers: Refresh + Mirror (remote) OR Badged Mirror/Refresh + Connect Channel & Edit / Manage (local) */}
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          {canRefreshFromArena && (
+          {showStandaloneRefresh && (
             <button
               type="button"
               disabled={refreshingFromArena}
@@ -647,19 +679,12 @@ export function ChannelHeader({
 
           {isRemoteArenaChannel ? (
             <>
-              {!remoteMirrored && (
-                <button
-                  type="button"
-                  disabled={mirroringRemote}
-                  onClick={() => void handleMirrorChannel()}
-                  className="inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-3.5 text-[13px] font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface-hover disabled:cursor-default disabled:opacity-65"
-                >
-                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>
-                    {mirroringRemote ? "Mirroring…" : "Mirror channel"}
-                  </span>
-                </button>
-              )}
+              <MirrorChannelButton
+                isMirrored={remoteMirrored}
+                busy={mirroringRemote || (remoteMirrored && refreshingFromArena)}
+                label="Mirror channel"
+                onClick={() => void handleMirrorChannel()}
+              />
               {channel.arenaUrl && (
                 <a
                   href={channel.arenaUrl}
@@ -674,6 +699,20 @@ export function ChannelHeader({
             </>
           ) : (
             <>
+              {isExternalMirroredLocal && (
+                <MirrorChannelButton
+                  isMirrored
+                  busy={refreshingFromArena}
+                  label="Mirror channel"
+                  onClick={() => {
+                    if (!authenticated) {
+                      promptSignIn("refresh mirrored Are.na channels");
+                      return;
+                    }
+                    void onRefreshFromArena?.();
+                  }}
+                />
+              )}
               {/* Connect Channel -> (Channel-inside-Channel Nesting) */}
               <div className="relative">
                 <button

@@ -8,7 +8,6 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  Download,
   ExternalLink,
   FileText,
   Globe,
@@ -28,6 +27,10 @@ import {
 } from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
 import { MarkdownProse } from "@/components/MarkdownProse";
+import {
+  MirrorChannelButton,
+  refreshMirroredChannelFromArena,
+} from "@/components/MirrorChannelButton";
 import { formatRelativeTime } from "@/components/settings/settings-types";
 import { resolveBlockPresentation } from "@/lib/block-media";
 import { isSafeHttpUrl } from "@/lib/media-url";
@@ -762,15 +765,40 @@ export function ArenaHubWorkspace() {
   };
 
   const handleMirrorEntireChannel = async (
-    channel: BridgeRemoteChannelPreview
+    channel: BridgeRemoteChannelPreview,
+    alreadyMirrored = false
   ) => {
     if (!authenticated) {
-      promptSignIn("mirror an Are.na channel into loc.al");
+      promptSignIn(
+        alreadyMirrored
+          ? "refresh a mirrored Are.na channel"
+          : "mirror an Are.na channel into loc.al"
+      );
       return;
     }
     setSyncingChannel(true);
     setSyncChannelError(null);
     try {
+      if (alreadyMirrored) {
+        const refreshed = await refreshMirroredChannelFromArena({
+          localSlug: channel.localImport?.localChannelSlug,
+          arenaSlug: channel.slug,
+          ownerUsername: channel.ownerSlug,
+          title: channel.title,
+        });
+        if (refreshed.status === 401) {
+          promptSignIn("refresh a mirrored Are.na channel");
+          return;
+        }
+        if (!refreshed.ok) {
+          setSyncChannelError(
+            refreshed.error ?? "Unable to refresh mirrored channel."
+          );
+          return;
+        }
+        return;
+      }
+
       const res = await fetch("/api/bridge/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -810,7 +838,7 @@ export function ArenaHubWorkspace() {
       invalidateRouteCache("/api/arena/groups");
       handleJobQueued(data.job);
     } catch {
-      setSyncChannelError("Network error while enqueuing channel mirror.");
+      setSyncChannelError("Network error while mirroring channel.");
     } finally {
       setSyncingChannel(false);
     }
@@ -1428,40 +1456,35 @@ export function ArenaHubWorkspace() {
 
                 return (
                   <div className="flex flex-wrap items-center gap-2">
-                    {!isMirrored && (
-                      <>
-                        {isOwnInspectChannel ? (
-                          <select
-                            aria-label="Channel mirror sync mode"
-                            value={mirrorSyncMode}
-                            onChange={(e) =>
-                              setMirrorSyncMode(
-                                e.target.value as "pull_mirror" | "bidirectional"
-                              )
-                            }
-                            className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg"
-                          >
-                            <option value="pull_mirror">Pull Mirror</option>
-                            <option value="bidirectional">Bidirectional</option>
-                          </select>
-                        ) : (
-                          <span className="text-xs text-arena-fg-muted">
-                            External mirror · excluded from quota
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          disabled={syncingChannel}
-                          onClick={() => void handleMirrorEntireChannel(ch)}
-                          className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-fg bg-arena-fg px-3.5 py-1.5 text-xs font-medium text-arena-bg disabled:opacity-50"
+                    {!isMirrored &&
+                      (isOwnInspectChannel ? (
+                        <select
+                          aria-label="Channel mirror sync mode"
+                          value={mirrorSyncMode}
+                          onChange={(e) =>
+                            setMirrorSyncMode(
+                              e.target.value as "pull_mirror" | "bidirectional"
+                            )
+                          }
+                          className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2.5 py-1.5 text-xs text-arena-fg"
                         >
-                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>
-                            {syncingChannel ? "Queueing…" : "Mirror Channel"}
-                          </span>
-                        </button>
-                      </>
-                    )}
+                          <option value="pull_mirror">Pull Mirror</option>
+                          <option value="bidirectional">Bidirectional</option>
+                        </select>
+                      ) : (
+                        <span className="text-xs text-arena-fg-muted">
+                          External mirror · excluded from quota
+                        </span>
+                      ))}
+                    <MirrorChannelButton
+                      isMirrored={isMirrored}
+                      busy={syncingChannel}
+                      size="compact"
+                      label="Mirror channel"
+                      onClick={() =>
+                        void handleMirrorEntireChannel(ch, isMirrored)
+                      }
+                    />
                     <a
                       href={ch.arenaUrl}
                       target="_blank"
@@ -1548,19 +1571,23 @@ export function ArenaHubWorkspace() {
                       >
                         Inspect
                       </button>
-                      {!(
-                        ch.localImport?.imported ||
-                        mirroredChannelIds[ch.arenaChannelId]
-                      ) && (
-                        <button
-                          type="button"
-                          disabled={syncingChannel}
-                          onClick={() => void handleMirrorEntireChannel(ch)}
-                          className="cursor-pointer font-medium text-arena-fg hover:underline disabled:opacity-50"
-                        >
-                          Mirror →
-                        </button>
-                      )}
+                      {(() => {
+                        const rowMirrored = Boolean(
+                          ch.localImport?.imported ||
+                            mirroredChannelIds[ch.arenaChannelId]
+                        );
+                        return (
+                          <MirrorChannelButton
+                            isMirrored={rowMirrored}
+                            busy={syncingChannel}
+                            size="inline"
+                            label="Mirror"
+                            onClick={() =>
+                              void handleMirrorEntireChannel(ch, rowMirrored)
+                            }
+                          />
+                        );
+                      })()}
                     </div>
                   </div>
                 ))}

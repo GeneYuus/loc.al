@@ -2881,13 +2881,30 @@ export async function getDemoProfile(
   const visibility = options?.visibility ?? null;
   const origin = options?.origin ?? null;
 
+  const collaboratorChannelIds = new Set(
+    (store.collaborators ?? [])
+      .filter((entry) => entry.userId === targetUser.id)
+      .map((entry) => entry.channelId)
+  );
   const ownedChannelRecords = store.channels.filter(
     (c) => c.ownerId === targetUser.id
   );
+  const profileChannelRecords = store.channels.filter(
+    (c) => c.ownerId === targetUser.id || collaboratorChannelIds.has(c.id)
+  );
   const ownedChannelIds = new Set(ownedChannelRecords.map((c) => c.id));
 
-  const channels = ownedChannelRecords
-    .map((c) => toChannelSummary(store, c, true))
+  const channels = profileChannelRecords
+    .map((c) => {
+      const summary = toChannelSummary(store, c, true);
+      if (c.ownerId !== targetUser.id) {
+        return {
+          ...summary,
+          isCollaborator: true,
+        };
+      }
+      return summary;
+    })
     .filter((ch) => {
       if (
         (visibility === "open" ||

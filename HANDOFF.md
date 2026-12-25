@@ -1866,3 +1866,38 @@
 - **Production Build (`compile_applet` / `npm run build`)**: Clean compile (`0 errors`).
 - **Unresolved Items**: None.
 
+---
+
+## Pass 78 — Profile Collaborative Channels, Multi-Source Collaborator Discovery & Badged Mirror-and-Refresh Button
+
+### Summary of Changes
+1. **Multi-Source Are.na Collaborator Discovery & Group-Owner Collision Safety**:
+   - `src/lib/channel-collaborators.ts`: Added worker-safe `extractRemoteChannelOwner`, `isRemoteChannelOwnedByUser` (Group-namespace safe), and `discoverArenaUserProfileChannels` combining `/v3/users/:slug/contents?type=Channel`, `/v3/search?query=*&type=Channel&scope=my` (non-fatal on free-tier HTTP 403), and `/v3/users/:slug/groups` -> `/v3/groups/:slug/contents?type=Channel`.
+   - `src/lib/sync-engine.ts`: Hardened `upsertRemoteAuthor` / `buildAuthorCacheKey` / `upsertRemoteAuthorCached` so Are.na Group numeric IDs never collide with personal `localOwnerUserId` or `users.arena_user_id`; upgraded `pullFromArena` to use `discoverArenaUserProfileChannels` and preserve collaborator grants even on `bridgeSyncMode === "none"` channels; exported worker-safe `reconcileOwnerCollaborativeChannelsFromArena`.
+   - `src/lib/demo-arena-sync.ts`: Upgraded `runDemoArenaSync` to use `discoverArenaUserProfileChannels`.
+2. **Profile Channels Tab Collaborative Inclusion & True Owner Attribution**:
+   - `src/app/api/users/[username]/route.ts`: Expanded local profile channel query to include channels where the profile user appears in `channel_collaborators` (while strictly enforcing `visibleChannelSql(viewerId)` fail-closed), joined `users` on `channels.ownerId` so collaborative channels carry their true `ownerUsername`/`ownerFullName`, hydrated `isCollaborator`/`canAddBlocks`, flagged remote/merged collaborative channels when owner differs from the profile user, and scheduled `reconcileOwnerCollaborativeChannelsFromArena` inside the non-blocking `after()` owner refresh.
+   - `src/app/api/auth/arena/refresh-profile/route.ts`: Runs `reconcileOwnerCollaborativeChannelsFromArena` alongside `syncArenaSocialGraph` on manual profile refresh.
+   - `src/lib/demo-store.ts`: Updated `getDemoProfile` to include collaborative channels from `store.collaborators` with true owner metadata and `isCollaborator: true`.
+   - `src/components/ProfileWorkspace.tsx`: Displayed a subtle inline `· Collaborator` label (`data-collaborator-label="true"`) alongside `by @owner` on collaborative channel cards inside the Profile **Channels** tab.
+3. **Unified Badged `MirrorChannelButton` with Click-to-Refresh Across All Workspaces**:
+   - `src/components/MirrorChannelButton.tsx` (NEW): Shared matte button (`size`: `"default" | "compact" | "inline"`) displaying a crisp inline checkmark `Mirrored` badge (`data-mirrored-badge="true"`) when a channel is already mirrored and invoking `refreshMirroredChannelFromArena` (`POST /api/channels/[slug]/refresh` with fallback to `POST /api/bridge/sync` + route cache invalidation) on click.
+   - `src/components/ChannelHeader.tsx`, `src/components/ProfileWorkspace.tsx`, `src/components/GroupDetailWorkspace.tsx`, `src/components/FollowingWorkspace.tsx`, `src/components/ArenaHubWorkspace.tsx`: Replaced hidden-when-mirrored logic with `MirrorChannelButton` so already-mirrored channels keep the Mirror button visible with its `Mirrored` badge and refresh cleanly on click.
+
+### Files Created / Modified
+- **Created**:
+  - `src/components/MirrorChannelButton.tsx`, `src/lib/pass78.test.ts` (4 `node:test` cases)
+- **Modified**:
+  - `src/lib/channel-collaborators.ts`, `src/lib/sync-engine.ts`, `src/lib/demo-store.ts`, `src/lib/demo-arena-sync.ts`
+  - `src/app/api/users/[username]/route.ts`, `src/app/api/auth/arena/refresh-profile/route.ts`
+  - `src/components/ChannelHeader.tsx`, `src/components/ProfileWorkspace.tsx`, `src/components/GroupDetailWorkspace.tsx`, `src/components/FollowingWorkspace.tsx`, `src/components/ArenaHubWorkspace.tsx`
+  - `src/lib/pass75.test.ts`, `HANDOFF.md`
+
+### Exact Verification Outputs (Pass 78)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **474 pass, 0 fail** across 76 files.
+- **ESLint (`npm run lint` / `lint_applet`)**: Exit code `0` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: Clean compile (`0 errors`).
+- **Unresolved Items**: None.
+
+
