@@ -4,6 +4,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   decodeImageElement,
   hasDecodedImage,
+  isSvgImageUrl,
   markDecodedImage,
 } from "@/lib/image-decode-cache";
 import { cn } from "@/lib/utils";
@@ -57,15 +58,18 @@ function ProgressiveBlockImageInner({
     };
   }, []);
 
+  const isSvgSrc = isSvgImageUrl(src);
+  const isSvgBlur = isSvgImageUrl(blurSrc);
+
   // Skip fade-in completely if the browser already has this image decoded in HTTP/memory cache
   useLayoutEffect(() => {
     const img = imgRef.current;
-    if (img && img.complete && img.naturalWidth > 0) {
+    if (img && img.complete && (img.naturalWidth > 0 || isSvgSrc)) {
       markDecodedImage(src);
       setStatus("instant");
       setBackdropMounted(false);
     }
-  }, [src]);
+  }, [src, isSvgSrc]);
 
   // Ensure the frosted blur layer unmounts cleanly even when prefers-reduced-motion disables transitions
   useEffect(() => {
@@ -84,7 +88,7 @@ function ProgressiveBlockImageInner({
     });
   };
 
-  const showBlurImage = Boolean(blurSrc && !blurFailed);
+  const showBlurImage = Boolean(blurSrc && !blurFailed && !isSvgBlur);
   const isRevealed = status === "revealed" || status === "instant";
   const fitClass =
     objectFit === "cover"

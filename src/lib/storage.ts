@@ -395,16 +395,206 @@ function isValidUtf8Text(buffer: Buffer): boolean {
   return suspiciousControls === 0;
 }
 
-function looksLikeSvg(text: string): boolean {
-  const cleaned = text
-    .replace(/^\uFEFF/, "")
-    .trimStart()
-    .replace(/^<\?xml[\s\S]*?\?>\s*/i, "")
-    .replace(/^(?:<!--[\s\S]*?-->\s*)+/g, "")
-    .replace(/^<!DOCTYPE\s+svg[^>]*>\s*/i, "")
-    .trimStart();
+const MAX_SVG_HEADER_SCAN_CHARS = 16 * 1024;
+export const MAX_SVG_SANITIZE_BYTES = 10 * 1024 * 1024; // 10 MB safety ceiling for SVG sanitization
 
-  return /^<svg(?:\s|>|\/)/i.test(cleaned);
+/**
+ * Linear-time SVG header check on a bounded 16 KB prefix (no nested-quantifier regexes).
+ */
+export function looksLikeSvg(text: string): boolean {
+  let cursor = text.slice(0, MAX_SVG_HEADER_SCAN_CHARS);
+  if (cursor.startsWith("\uFEFF")) {
+    cursor = cursor.slice(1);
+  }
+
+  let idx = 0;
+  const len = cursor.length;
+  while (idx < len) {
+    while (idx < len && cursor.charCodeAt(idx) <= 0x20) idx++;
+    if (cursor.startsWith("<?", idx)) {
+      const end = cursor.indexOf("?>", idx + 2);
+      if (end === -1) return false;
+      idx = end + 2;
+      continue;
+    }
+    if (cursor.startsWith("<!--", idx)) {
+      const end = cursor.indexOf("-->", idx + 4);
+      if (end === -1) return false;
+      idx = end + 3;
+      continue;
+    }
+    if (/^<!DOCTYPE\s/i.test(cursor.slice(idx, idx + 12))) {
+      const end = cursor.indexOf(">", idx + 9);
+      if (end === -1) return false;
+      idx = end + 1;
+      continue;
+    }
+    break;
+  }
+
+  return /^<svg(?:\s|>|\/)/i.test(cursor.slice(idx, idx + 16));
+}
+
+export function looksLikeSvgBuffer(buffer: Buffer): boolean {
+  if (!buffer || buffer.length === 0) return false;
+  if (!isValidUtf8Text(buffer)) return false;
+  return looksLikeSvg(buffer.subarray(0, MAX_SVG_HEADER_SCAN_CHARS).toString("utf8"));
+}
+
+function parseSvgNumericAttr(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.endsWith("%")) return null;
+  const match = /^([0-9]+(?:\.[0-9]+)?)(?:px)?$/i.exec(trimmed);
+  if (!match) return null;
+  const val = Math.round(Number.parseFloat(match[1]));
+  if (!Number.isFinite(val) || val <= 0 || val > 32768) return null;
+  return val;
+}
+
+/**
+ * Extracts intrinsic SVG width/height from the opening `<svg>` tag (width/height or viewBox)
+ * within the first 8 KB in O(1) time without ever invoking Sharp / librsvg.
+ */
+export function parseSvgDimensions(
+  svgText: string
+): { width: number; height: number } | null {
+  const head = svgText.slice(0, 8192);
+  const tagMatch = /<svg\b([^>]*)>/i.exec(head);
+  if (!tagMatch) return null;
+  const attrs = tagMatch[1] ?? "";
+
+  const widthMatch = /\bwidth\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+  const heightMatch = /\bheight\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+  const explicitW = parseSvgNumericAttr(widthMatch?.[1] ?? widthMatch?.[2]);
+  const explicitH = parseSvgNumericAttr(heightMatch?.[1] ?? heightMatch?.[2]);
+  if (explicitW && explicitH) {
+    return { width: explicitW, height: explicitH };
+  }
+
+  const viewBoxMatch = /\bviewBox\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+  const viewBoxRaw = (viewBoxMatch?.[1] ?? viewBoxMatch?.[2] ?? "").trim();
+  if (viewBoxRaw) {
+    const parts = viewBoxRaw.split(/[\s,]+/).map((p) => Number.parseFloat(p));
+    if (
+      parts.length === 4 &&
+      Number.isFinite(parts[2]) &&
+      Number.isFinite(parts[3]) &&
+      parts[2] > 0 &&
+      parts[3] > 0
+    ) {
+      const vbW = Math.min(32768, Math.max(1, Math.round(parts[2])));
+      const vbH = Math.min(32768, Math.max(1, Math.round(parts[3])));
+      return { width: vbW, height: vbH };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Linear-time O(n) removal of paired and self-closing forbidden SVG tags.
+ * Immune to ReDoS on multi-megabyte SVGs or unclosed tags.
+ */
+function stripForbiddenSvgTag(input: string, tagName: string): string {
+  const lower = input.toLowerCase();
+  const openNeedle = `<${tagName.toLowerCase()}`;
+  const closeNeedle = `</${tagName.toLowerCase()}`;
+  if (!lower.includes(openNeedle)) return input;
+
+  let out = "";
+  let pos = 0;
+  const len = input.length;
+
+  while (pos < len) {
+    const start = lower.indexOf(openNeedle, pos);
+    if (start === -1) {
+      out += input.slice(pos);
+      break;
+    }
+
+    const nextChar = lower[start + openNeedle.length] ?? "";
+    const isWordBoundary =
+      nextChar === "" ||
+      nextChar === ">" ||
+      nextChar === "/" ||
+      nextChar.charCodeAt(0) <= 0x20;
+
+    if (!isWordBoundary) {
+      out += input.slice(pos, start + openNeedle.length);
+      pos = start + openNeedle.length;
+      continue;
+    }
+
+    out += input.slice(pos, start);
+
+    const openEnd = input.indexOf(">", start + openNeedle.length);
+    if (openEnd === -1) {
+      // Unterminated tag at EOF — drop remainder safely
+      pos = len;
+      break;
+    }
+
+    const isSelfClosing = input[openEnd - 1] === "/";
+    if (isSelfClosing) {
+      pos = openEnd + 1;
+      continue;
+    }
+
+    const closeStart = lower.indexOf(closeNeedle, openEnd + 1);
+    if (closeStart === -1) {
+      // Unclosed paired tag (e.g. stray <meta> or <link>) — strip only the opening tag
+      pos = openEnd + 1;
+      continue;
+    }
+
+    const closeEnd = input.indexOf(">", closeStart + closeNeedle.length);
+    pos = closeEnd === -1 ? len : closeEnd + 1;
+  }
+
+  return out;
+}
+
+function stripSvgDeclarations(input: string): string {
+  const lower = input.toLowerCase();
+  if (!lower.includes("<!doctype") && !lower.includes("<!entity")) {
+    return input;
+  }
+
+  let out = "";
+  let pos = 0;
+  const len = input.length;
+
+  while (pos < len) {
+    const dtIdx = lower.indexOf("<!doctype", pos);
+    const entIdx = lower.indexOf("<!entity", pos);
+    let next = -1;
+    if (dtIdx !== -1 && entIdx !== -1) next = Math.min(dtIdx, entIdx);
+    else if (dtIdx !== -1) next = dtIdx;
+    else if (entIdx !== -1) next = entIdx;
+
+    if (next === -1) {
+      out += input.slice(pos);
+      break;
+    }
+
+    out += input.slice(pos, next);
+    let i = next + 2;
+    let bracketDepth = 0;
+    while (i < len) {
+      const ch = input[i];
+      if (ch === "[") bracketDepth++;
+      else if (ch === "]" && bracketDepth > 0) bracketDepth--;
+      else if (ch === ">" && bracketDepth === 0) {
+        i++;
+        break;
+      }
+      i++;
+    }
+    pos = i;
+  }
+
+  return out;
 }
 
 function looksLikeUnsafeHtml(text: string): boolean {
@@ -421,13 +611,18 @@ function looksLikeUnsafeHtml(text: string): boolean {
  * inline event handlers, and executable URI schemes before persistence.
  */
 export function sanitizeSvg(rawSvg: string): string {
+  if (Buffer.byteLength(rawSvg, "utf8") > MAX_SVG_SANITIZE_BYTES) {
+    throw new Error(
+      "SVG exceeds the 10 MB safe sanitization limit and cannot be processed inline."
+    );
+  }
+
   let sanitized = rawSvg.replace(/^\uFEFF/, "");
 
-  // Strip DOCTYPE and ENTITY declarations (prevents XXE / billion laughs)
-  sanitized = sanitized.replace(/<!DOCTYPE[\s\S]*?(?:\[[\s\S]*?\]\s*)?>/gi, "");
-  sanitized = sanitized.replace(/<!ENTITY[\s\S]*?>/gi, "");
+  // Strip DOCTYPE and ENTITY declarations in O(n) (prevents XXE / billion laughs & ReDoS)
+  sanitized = stripSvgDeclarations(sanitized);
 
-  // Remove active or embedded elements completely
+  // Remove active or embedded elements completely in linear O(n) time
   const forbiddenElements = [
     "script",
     "foreignObject",
@@ -443,9 +638,7 @@ export function sanitizeSvg(rawSvg: string): string {
   ];
 
   for (const tag of forbiddenElements) {
-    const pairedRegex = new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, "gi");
-    const selfClosingRegex = new RegExp(`<${tag}\\b[^>]*\\/?>`, "gi");
-    sanitized = sanitized.replace(pairedRegex, "").replace(selfClosingRegex, "");
+    sanitized = stripForbiddenSvgTag(sanitized, tag);
   }
 
   // Strip inline event handlers (onload=, onclick=, etc.)
@@ -803,17 +996,17 @@ export function detectAllowedFileType(
 
   // Text-based formats: SVG, Markdown, structured creative/data formats, or plain text
   if (isValidUtf8Text(buffer)) {
-    const text = buffer.toString("utf8");
+    const headText = buffer.subarray(0, MAX_SVG_HEADER_SCAN_CHARS).toString("utf8");
 
-    if (looksLikeSvg(text)) {
+    if (looksLikeSvg(headText)) {
       return {
         mimeType: "image/svg+xml",
         extension: "svg",
-        isThumbnailable: true,
+        isThumbnailable: false,
       };
     }
 
-    if (looksLikeUnsafeHtml(text)) {
+    if (looksLikeUnsafeHtml(headText)) {
       throw new Error(
         "Unsupported file type: HTML documents are not permitted in the media store."
       );
@@ -962,9 +1155,10 @@ async function generatePreviewAndSpecs(params: {
     detected.mimeType === "image/gif" ||
     (detected.mimeType === "image/webp" && isAnimatedWebpBuffer(headBuffer));
 
+  // Never rasterize SVGs through Sharp / librsvg — complex vector filters, large viewBoxes,
+  // or deep <use> graphs can hang libvips or OOM the container, and browsers render SVGs natively.
   const shouldSkipRasterThumb =
-    isAnimatedAsset ||
-    (isDemoModeEnabled() && detected.mimeType === "image/svg+xml");
+    isAnimatedAsset || detected.mimeType === "image/svg+xml";
 
   const candidateThumbRelative = path.posix.join(
     "thumbs",
@@ -1121,8 +1315,32 @@ async function generatePreviewAndSpecs(params: {
     }
     thumbFilePath = null;
   } else if (detected.mimeType === "image/svg+xml") {
-    width = 800;
-    height = 800;
+    const parsedSvg = parseSvgDimensions(
+      (inMemoryBuffer ?? headBuffer).subarray(0, 8192).toString("utf8")
+    );
+    width = parsedSvg?.width ?? 800;
+    height = parsedSvg?.height ?? 800;
+    imageSpecs = {
+      width,
+      height,
+      megapixels: Number(((width * height) / 1_000_000).toFixed(2)),
+      format: "SVG",
+      colorSpace: null,
+      iccProfile: null,
+      bitDepth: null,
+      channels: null,
+      hasAlpha: true,
+      densityDpi: null,
+      cameraMake: null,
+      cameraModel: null,
+      lensModel: null,
+      exposureTime: null,
+      aperture: null,
+      iso: null,
+      focalLength: null,
+      capturedAt: null,
+      software: null,
+    };
   }
 
   return { width, height, thumbFilePath, blurDataUrl, imageSpecs };

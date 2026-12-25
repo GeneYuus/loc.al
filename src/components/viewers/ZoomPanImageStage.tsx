@@ -13,6 +13,7 @@ import { ArenaIcon } from "@/components/ArenaIcon";
 import {
   decodeImageElement,
   hasDecodedImage,
+  isSvgImageUrl,
   markDecodedImage,
 } from "@/lib/image-decode-cache";
 import { cn } from "@/lib/utils";
@@ -42,6 +43,7 @@ export interface ZoomPanImageStageProps {
 
 const MIN_ZOOM_RATIO = 1;
 const MAX_PIXEL_SCALE = 8;
+const MAX_SVG_ZOOM_RATIO = 4;
 const FIT_SNAP_EPSILON = 0.015;
 
 function isNonBrowserNativeImageFormat(
@@ -186,7 +188,12 @@ export function ZoomPanImageStage({
     const update = () => {
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
-        setViewportSize({ w: rect.width, h: rect.height });
+        setViewportSize((prev) =>
+          Math.abs(prev.w - rect.width) < 0.5 &&
+          Math.abs(prev.h - rect.height) < 0.5
+            ? prev
+            : { w: rect.width, h: rect.height }
+        );
       }
     };
     update();
@@ -217,6 +224,10 @@ export function ZoomPanImageStage({
 
   const activeSrc =
     candidates.find((candidate) => !failedSrcs.includes(candidate)) ?? null;
+
+  const isSvgAsset =
+    (mimeType ?? "").split(";")[0]?.trim().toLowerCase() === "image/svg+xml" ||
+    isSvgImageUrl(activeSrc);
 
   // Track decode-gated HD reveal per active candidate URL
   const [revealState, setRevealState] = useState<{
@@ -249,7 +260,7 @@ export function ZoomPanImageStage({
   useLayoutEffect(() => {
     if (!activeSrc) return;
     const img = imgRef.current;
-    if (img && img.complete && img.naturalWidth > 0) {
+    if (img && img.complete && (img.naturalWidth > 0 || isSvgAsset)) {
       markDecodedImage(activeSrc);
       setRevealState((prev) =>
         prev.url === activeSrc && prev.status === "instant" && !prev.previewMounted
@@ -257,7 +268,7 @@ export function ZoomPanImageStage({
           : { url: activeSrc, status: "instant", previewMounted: false }
       );
     }
-  }, [activeSrc]);
+  }, [activeSrc, isSvgAsset]);
 
   useEffect(() => {
     if (revealState.status !== "revealed" || !revealState.previewMounted) return;
@@ -318,10 +329,12 @@ export function ZoomPanImageStage({
         )
       : 1;
 
-  const maxZoomRatio = Math.max(
-    MAX_PIXEL_SCALE,
-    fitScale > 0 ? MAX_PIXEL_SCALE / fitScale : MAX_PIXEL_SCALE
-  );
+  const maxZoomRatio = isSvgAsset
+    ? MAX_SVG_ZOOM_RATIO
+    : Math.max(
+        MAX_PIXEL_SCALE,
+        fitScale > 0 ? MAX_PIXEL_SCALE / fitScale : MAX_PIXEL_SCALE
+      );
 
   const isZoomed = zoomRatio > MIN_ZOOM_RATIO + FIT_SNAP_EPSILON;
   const displayPercent = Math.max(1, Math.round(fitScale * zoomRatio * 100));
@@ -742,14 +755,17 @@ export function ZoomPanImageStage({
   const isHdRevealed = hdStatus === "instant" || hdStatus === "revealed";
   const hasKnownDimensions = Boolean(effectiveWidth && effectiveHeight);
   const distinctPreviewSrc =
-    !previewFailed && previewSrc && previewSrc !== activeSrc ? previewSrc : null;
+    !isSvgAsset && !previewFailed && previewSrc && previewSrc !== activeSrc && !isSvgImageUrl(previewSrc)
+      ? previewSrc
+      : null;
   const fallbackBlurSrc =
-    !distinctPreviewSrc && !previewFailed && blurSrc && blurSrc !== activeSrc
+    !isSvgAsset && !distinctPreviewSrc && !previewFailed && blurSrc && blurSrc !== activeSrc && !isSvgImageUrl(blurSrc)
       ? blurSrc
       : null;
   const activePreviewLayerSrc = distinctPreviewSrc ?? fallbackBlurSrc;
   const isBlurOnlyPreview = Boolean(fallbackBlurSrc && !distinctPreviewSrc);
   const showPreviewLayer =
+    !isSvgAsset &&
     revealState.previewMounted &&
     !isZoomed &&
     (Boolean(activePreviewLayerSrc) || hasKnownDimensions);
@@ -884,6 +900,7 @@ export function ZoomPanImageStage({
             }
             className={cn(
               "relative z-[1] max-[520px]:max-h-[calc(50dvh-4.5rem)] h-auto w-auto max-w-full object-contain min-[521px]:max-h-[calc(100dvh-13rem)]",
+              isSvgAsset && !hasKnownDimensions && "min-w-[280px]",
               previewDrivesFlow && "absolute inset-0 h-full w-full",
               hdStatus === "instant"
                 ? "opacity-100 transition-none"
@@ -891,7 +908,7 @@ export function ZoomPanImageStage({
                     "transition-opacity duration-[240ms] ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none",
                     hdStatus === "revealed" ? "opacity-100" : "opacity-0"
                   ),
-              isZoomed && "will-change-transform"
+              isZoomed && !isSvgAsset && "will-change-transform"
             )}
           />
         </div>

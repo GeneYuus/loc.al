@@ -12,6 +12,8 @@ import {
   generateBlurDataUrl,
   getMediaRoot,
   isAnimatedWebpBuffer,
+  looksLikeSvgBuffer,
+  sanitizeSvg,
 } from "@/lib/storage";
 import type { BlockType, EphemeralDiscoverySource } from "@/lib/types";
 
@@ -108,6 +110,33 @@ export async function cacheDiscoveryThumbnailBuffer(
   if (!buffer || buffer.length === 0) return null;
 
   try {
+    // Preserve sanitized SVGs directly without passing them through Sharp / librsvg,
+    // which can hang or OOM on complex vector filters, large viewBoxes, or deep <use> graphs.
+    if (
+      looksLikeSvgBuffer(buffer) &&
+      buffer.length <= MAX_DISCOVERY_THUMB_FETCH_BYTES
+    ) {
+      const sanitizedSvgBuf = Buffer.from(
+        sanitizeSvg(buffer.toString("utf8")),
+        "utf8"
+      );
+      const hash = createHash("sha256").update(sanitizedSvgBuf).digest("hex");
+      const prefix = hash.slice(0, 2);
+      const thumbPath = `${DISCOVERY_CACHE_DIR_NAME}/${prefix}/${hash}.svg`;
+      const absPath = resolveEphemeralCachePath(thumbPath, mediaRoot);
+      try {
+        const stat = await fs.stat(absPath);
+        return { thumbPath, thumbBytes: stat.size, blurDataUrl: null };
+      } catch {
+        await writeAtomicFile(absPath, sanitizedSvgBuf);
+        return {
+          thumbPath,
+          thumbBytes: sanitizedSvgBuf.length,
+          blurDataUrl: null,
+        };
+      }
+    }
+
     // Preserve animated GIFs and animated WebPs directly without flattening frames,
     // while still generating a static frame-0 LQIP blurDataUrl for instant frosted load-in.
     if (isGifHeader(buffer) && buffer.length <= MAX_DISCOVERY_THUMB_FETCH_BYTES) {
@@ -264,7 +293,11 @@ export async function cacheDiscoveryAssetFromUrl(
     }
 
     const detected = detectAllowedFileType(res.body, urlFilename);
-    const hash = createHash("sha256").update(res.body).digest("hex");
+    const finalBody =
+      detected.mimeType === "image/svg+xml"
+        ? Buffer.from(sanitizeSvg(res.body.toString("utf8")), "utf8")
+        : res.body;
+    const hash = createHash("sha256").update(finalBody).digest("hex");
     const prefix = hash.slice(0, 2);
     const assetPath = `${DISCOVERY_CACHE_DIR_NAME}/${prefix}/${hash}.${detected.extension}`;
     const absPath = resolveEphemeralCachePath(assetPath, mediaRoot);
@@ -278,10 +311,10 @@ export async function cacheDiscoveryAssetFromUrl(
         extension: detected.extension,
       };
     } catch {
-      await writeAtomicFile(absPath, res.body);
+      await writeAtomicFile(absPath, finalBody);
       return {
         assetPath,
-        assetBytes: res.body.length,
+        assetBytes: finalBody.length,
         mimeType: detected.mimeType,
         extension: detected.extension,
       };

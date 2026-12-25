@@ -25,7 +25,11 @@ import {
 } from "@/lib/media-decoders";
 import { healDiscoveryItemMedia, healVaultBlockMedia } from "@/lib/media-heal";
 import { parseArenaBlockPermalinkId } from "@/lib/pagination";
-import { resolveMediaPath, SHARP_MAX_INPUT_PIXELS } from "@/lib/storage";
+import {
+  parseSvgDimensions,
+  resolveMediaPath,
+  SHARP_MAX_INPUT_PIXELS,
+} from "@/lib/storage";
 import type { BlockType } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -257,7 +261,39 @@ async function inspectLocalFile(params: {
       } catch {
         // Fallback below
       }
-    } else if (ext !== ".svg" && mime !== "image/svg+xml") {
+    } else if (ext === ".svg" || mime === "image/svg+xml") {
+      try {
+        const { slice } = await readFileSlice(absolutePath, 8192);
+        const parsedSvg = parseSvgDimensions(slice.toString("utf8"));
+        const w = parsedSvg?.width ?? params.width;
+        const h = parsedSvg?.height ?? params.height;
+        if (w && h) {
+          imageSpecs = {
+            width: w,
+            height: h,
+            megapixels: Number(((w * h) / 1_000_000).toFixed(2)),
+            format: "SVG",
+            colorSpace: null,
+            iccProfile: null,
+            bitDepth: null,
+            channels: null,
+            hasAlpha: true,
+            densityDpi: null,
+            cameraMake: null,
+            cameraModel: null,
+            lensModel: null,
+            exposureTime: null,
+            aperture: null,
+            iso: null,
+            focalLength: null,
+            capturedAt: null,
+            software: null,
+          };
+        }
+      } catch {
+        // Fallback below
+      }
+    } else {
       try {
         const meta = await sharp(absolutePath, {
           animated: false,

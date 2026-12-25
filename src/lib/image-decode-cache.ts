@@ -42,20 +42,38 @@ export function resetDecodedImageCacheForTests(): void {
   preloadingImageUrls.clear();
 }
 
+const DECODE_TIMEOUT_MS = 800;
+
+export function isSvgImageUrl(url: string | null | undefined): boolean {
+  if (!url || typeof url !== "string") return false;
+  const trimmed = url.trim();
+  return /(?:^data:image\/svg\+xml|\.svg(?:$|\?|#))/i.test(trimmed);
+}
+
 /**
  * Awaits off-thread browser image rasterization (`img.decode()`) before firing
- * the opacity reveal, falling back cleanly if `decode()` is unsupported or
- * rejects (e.g. certain SVG/animated assets) so an image can never stay hidden.
+ * the opacity reveal, skipping `decode()` for vector SVGs (which can hang or stall
+ * compositors on complex/dimensionless SVGs) and bounding all decodes to 800ms.
  */
 export async function decodeImageElement(
   img: HTMLImageElement | null,
   url: string
 ): Promise<void> {
-  if (img && typeof img.decode === "function") {
+  if (!isSvgImageUrl(url) && img && typeof img.decode === "function") {
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      await img.decode();
+      await Promise.race([
+        img.decode(),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, DECODE_TIMEOUT_MS);
+        }),
+      ]);
     } catch {
       // Never block reveal if decode() rejects on non-standard or aborted frames
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
     }
   }
   markDecodedImage(url);
