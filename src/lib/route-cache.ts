@@ -182,9 +182,25 @@ export function syncRouteCacheBuildRevision(
   }
 }
 
+function isExplicitBrowserReload(): boolean {
+  try {
+    if (typeof performance === "undefined" || typeof performance.getEntriesByType !== "function") {
+      return false;
+    }
+    const entries = performance.getEntriesByType("navigation");
+    const first = entries[0] as { type?: string } | undefined;
+    return first?.type === "reload";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Lazily hydrates hot read-route entries from `sessionStorage` once per browser
  * reload so recent feed, channel, and profile views render instantaneously.
+ * On an explicit browser reload (`navigation.type === "reload"`), hydrated
+ * entries are marked stale so workspaces render immediately without blanking
+ * while immediately revalidating fresh data from the server.
  */
 export function hydrateRouteCacheFromSession(now: number = Date.now()): void {
   if (sessionHydrated) return;
@@ -201,6 +217,9 @@ export function hydrateRouteCacheFromSession(now: number = Date.now()): void {
     if (!raw) return;
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return;
+
+    const browserReload = isExplicitBrowserReload();
+    const reloadStaleTimestamp = now - ROUTE_CACHE_DEFAULT_STALE_MS - 1;
 
     for (const item of parsed) {
       if (
@@ -225,7 +244,9 @@ export function hydrateRouteCacheFromSession(now: number = Date.now()): void {
       if (!routeCache.has(key)) {
         routeCache.set(key, {
           data: entry.data,
-          fetchedAt: entry.fetchedAt,
+          fetchedAt: browserReload
+            ? Math.min(entry.fetchedAt, reloadStaleTimestamp)
+            : entry.fetchedAt,
         });
       }
     }

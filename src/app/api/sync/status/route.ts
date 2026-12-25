@@ -6,6 +6,8 @@ import {
   blocks,
   channels,
   connections,
+  mirroredGroupChannels,
+  mirroredGroups,
   syncRuns,
   userPreferences,
   users,
@@ -36,6 +38,7 @@ import type {
   ArchivedConnectionItem,
   AutopilotScheduleSummary,
   ChannelSummary,
+  MirroredGroupSummary,
   SyncConflictItem,
   SyncRunSummary,
   SyncStatusResponse,
@@ -50,7 +53,7 @@ export async function GET(request: NextRequest) {
       const credential = getDemoArenaConnectionSummary();
       const [
         store,
-        { stats, channels: demoChannels, followedChannels },
+        { stats, channels: demoChannels, followedChannels, mirroredGroups: demoMirroredGroups },
         client,
       ] = await Promise.all([
         ensureDemoStoreLoaded(),
@@ -98,6 +101,7 @@ export async function GET(request: NextRequest) {
         stats,
         channels: demoChannels,
         followedChannels,
+        mirroredGroups: demoMirroredGroups,
         runs: demoRuns,
         conflicts: [],
         archivedConnections: [],
@@ -128,6 +132,7 @@ export async function GET(request: NextRequest) {
       conflictRows,
       archivedConnRows,
       prefRows,
+      mirroredGroupRows,
     ] = await Promise.all([
       db
         .select({
@@ -264,6 +269,12 @@ export async function GET(request: NextRequest) {
         .from(userPreferences)
         .where(eq(userPreferences.userId, userId))
         .limit(1),
+      db
+        .select()
+        .from(mirroredGroups)
+        .where(eq(mirroredGroups.userId, userId))
+        .orderBy(desc(mirroredGroups.updatedAt))
+        .limit(50),
     ]);
 
     const cred = credRows[0];
@@ -303,6 +314,45 @@ export async function GET(request: NextRequest) {
         });
       }
     }
+
+    const mirroredGroupCountMap = new Map<string, number>();
+    if (mirroredGroupRows.length > 0) {
+      const groupIds = mirroredGroupRows.map((g) => g.id);
+      const groupCounts = await db
+        .select({
+          mirroredGroupId: mirroredGroupChannels.mirroredGroupId,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(mirroredGroupChannels)
+        .where(inArray(mirroredGroupChannels.mirroredGroupId, groupIds))
+        .groupBy(mirroredGroupChannels.mirroredGroupId);
+      for (const row of groupCounts) {
+        mirroredGroupCountMap.set(row.mirroredGroupId, Number(row.count ?? 0));
+      }
+    }
+
+    const mirroredGroupSummaries: MirroredGroupSummary[] = mirroredGroupRows.map(
+      (row) => {
+        const mirroredChannelCount = mirroredGroupCountMap.get(row.id) ?? 0;
+        return {
+          id: row.id,
+          arenaGroupId: row.arenaGroupId,
+          slug: row.slug,
+          name: row.name,
+          descriptionMd: row.descriptionMd,
+          avatarPath: row.avatarPath,
+          ownerSlug: row.ownerSlug,
+          ownerName: row.ownerName,
+          memberCount: row.memberCount,
+          channelCount: Math.max(row.channelCount, mirroredChannelCount),
+          mirroredChannelCount,
+          bridgeSyncMode: row.bridgeSyncMode,
+          lastSyncedAt: row.lastSyncedAt ? row.lastSyncedAt.toISOString() : null,
+          createdAt: row.createdAt.toISOString(),
+          updatedAt: row.updatedAt.toISOString(),
+        };
+      }
+    );
 
     const runs: SyncRunSummary[] = recentRunRows.map((row) => ({
       id: row.id,
@@ -495,6 +545,7 @@ export async function GET(request: NextRequest) {
       },
       channels: channelSummaries,
       followedChannels: followedChannelSummaries,
+      mirroredGroups: mirroredGroupSummaries,
       runs,
       conflicts,
       archivedConnections,

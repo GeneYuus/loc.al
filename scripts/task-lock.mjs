@@ -14,18 +14,23 @@ const MAX_WAIT_MS = 10 * 60 * 1000;
  */
 export function applyHeapCap(baseEnv, heapMb, options = {}) {
   const stripSourceMaps = options.stripSourceMaps !== false;
+  const semiSpaceMb =
+    options.semiSpaceMb === undefined ? '16' : options.semiSpaceMb;
   const raw = String(baseEnv.NODE_OPTIONS || '').trim();
   const tokens = raw ? raw.split(/\s+/).filter(Boolean) : [];
   const filtered = [];
 
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
-    if (token === '--max-old-space-size') {
+    if (token === '--max-old-space-size' || token === '--max-semi-space-size') {
       // Skip separate value token as well
       i += 1;
       continue;
     }
-    if (token.startsWith('--max-old-space-size=')) {
+    if (
+      token.startsWith('--max-old-space-size=') ||
+      token.startsWith('--max-semi-space-size=')
+    ) {
       continue;
     }
     if (stripSourceMaps && token === '--enable-source-maps') {
@@ -35,6 +40,9 @@ export function applyHeapCap(baseEnv, heapMb, options = {}) {
   }
 
   filtered.push(`--max-old-space-size=${heapMb}`);
+  if (semiSpaceMb !== null && semiSpaceMb !== false && String(semiSpaceMb).trim()) {
+    filtered.push(`--max-semi-space-size=${semiSpaceMb}`);
+  }
 
   return {
     ...baseEnv,

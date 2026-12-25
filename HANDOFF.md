@@ -1968,3 +1968,68 @@
 - **ESLint (`npm run lint` / `lint_applet`)**: Exit code `0` (`0 errors, 0 warnings`).
 - **Production Build (`compile_applet` / `npm run build`)**: Clean compile (`0 errors`).
 - **Unresolved Items**: None.
+
+---
+
+## Pass 80 — First-Class Are.na Group Mirroring (Schema, Sync Engine, Autopilot & UI)
+
+### Summary of Changes
+1. **Schema, Idempotent Startup Migration, Media Authorization & Reclamation**:
+   - `src/db/schema.ts`, `src/db/migrate.ts`: Added `mirrored_groups` (with `mirrored_groups_user_arena_group_unique_idx`, `mirrored_groups_user_slug_idx`, and `mirrored_groups_avatar_path_idx`) and `mirrored_group_channels` (composite PK + `mirrored_group_channels_channel_id_idx`) with Drizzle relations and idempotent `CREATE TABLE IF NOT EXISTS` / `CREATE [UNIQUE] INDEX IF NOT EXISTS` startup DDL.
+   - `src/app/api/media/[...key]/route.ts`, `src/lib/media-reclaim.ts`: Authorized mirrored group avatars via `mirroredGroups.avatarPath` under fail-closed `404` media checks and protected active group avatars from disk reclamation.
+2. **Worker-Safe Group Sync Engine, BullMQ Queue & Autopilot Refresh**:
+   - `src/lib/sync-dedupe.ts`, `src/lib/queue.ts`, `src/worker/index.ts`: Added `normalizeGroupSyncLockKey`, `buildGroupSyncJobId`, `SyncGroupJobData`, `enqueueSyncGroup`, `cancelQueuedSyncGroupJobs`, and worker `case "sync-group":`.
+   - `src/lib/sync-engine.ts`: Added worker-safe `normalizeArenaGroupInput`, `mirrorRemoteGroup` (paginates group channels up to 10 pages / 500 channels, mirrors avatar locally via SSRF-safe `mirrorArenaAvatarToLocal`, upserts `mirrored_groups`, delegates each channel with bounded concurrency `2` to `syncArenaChannel`, upserts `mirrored_group_channels`, and prunes stale links when pagination completes), and `refreshMirroredGroupsForUser` hooked into `runUserPullSync` so active `pull_mirror` groups auto-refresh during Autopilot ticks.
+3. **Group Mirror APIs, Group-Only Channel Cleanup, Offline Fallback & Demo-Mode Parity**:
+   - `src/app/api/bridge/mirror-group/route.ts` (NEW): `POST` endpoint enforcing CSRF (`isAllowedCookieOrigin`) + `requireWriteActor`, defaulting `syncMode` to `"pull_mirror"`, enqueuing `sync-group` via BullMQ with seamless inline fallback when Redis is unavailable, and full Demo Mode parity.
+   - `src/app/api/sync/groups/[id]/route.ts` (NEW): `PATCH` (pause/resume Autopilot sync mode) and `DELETE` (removes `mirrored_groups` row AND cleans up group-only synthetic external mirrored channels, orphan `arena_bridged` blocks, and unreferenced media while preserving user-owned channels, shared group channels, and collected blocks — zero remote Are.na deletions) guarded by `isAllowedCookieOrigin` + local owner/admin authorization.
+   - `src/lib/local-import-lookup.ts`, `src/app/api/arena/groups/route.ts`, `src/app/api/arena/groups/[slug]/route.ts`, `src/app/api/arena/following/route.ts`, `src/app/api/sync/status/route.ts`: Annotated `group.localImport` across Groups, Group Detail, and Following; exposed `mirroredGroups` in `/api/sync/status`; and added local PostgreSQL / Demo Mode offline fallback (`servedFromLocalCache: true`) when Are.na is unreachable or `?source=local`.
+   - `src/lib/demo-store.ts`: Added `DemoMirroredGroupRecord` and `upsertDemoMirroredGroup`, `listDemoMirroredGroups`, `getDemoMirroredGroupBySlug`, `updateDemoMirroredGroupMode`, and `deleteDemoMirroredGroup`.
+4. **Group Mirror UI Controls, Offline Fallback Banners & Settings Table**:
+   - `src/components/GroupDetailWorkspace.tsx`, `src/components/GroupsWorkspace.tsx`, `src/components/FollowingWorkspace.tsx`: Added `"Mirror Group"` / `"Mirror"` and `"Refresh"` controls defaulting to `pull_mirror`, `<MirroredStatusBadge>` with `mirrored/total` channel counts, cross-surface cache invalidation + `emitVaultMutation`, and subtle monochrome local-mirror fallback banners (`servedFromLocalCache`) with `"Retry live"`.
+   - `src/components/settings/AutopilotChannelsSection.tsx`: Added **Mirrored Groups** hairline table below **Followed Channels** with `Pause`/`Resume`, `Refresh`, and inline two-step `Remove`/`Cancel` confirmation.
+   - `src/lib/pass80.test.ts` (NEW): Added 7 `node:test` suites covering schema/migration/media auth, worker import purity, `syncArenaChannel` delegation & Autopilot hooks, input/lock normalization, API security & offline fallback, UI controls, and Demo Mode group-only channel cleanup.
+
+### Files Created / Modified
+- **Created**:
+  - `src/app/api/bridge/mirror-group/route.ts`
+  - `src/app/api/sync/groups/[id]/route.ts`
+  - `src/lib/pass80.test.ts` (7 `node:test` cases)
+- **Modified**:
+  - `src/db/schema.ts`, `src/db/migrate.ts`, `src/lib/types.ts`, `src/lib/vault-events.ts`, `src/lib/sync-dedupe.ts`, `src/lib/queue.ts`, `src/lib/sync-engine.ts`, `src/worker/index.ts`, `src/lib/media-reclaim.ts`, `src/lib/local-import-lookup.ts`, `src/lib/demo-store.ts`
+  - `src/app/api/media/[...key]/route.ts`, `src/app/api/arena/groups/route.ts`, `src/app/api/arena/groups/[slug]/route.ts`, `src/app/api/arena/following/route.ts`, `src/app/api/sync/status/route.ts`
+  - `src/components/GroupDetailWorkspace.tsx`, `src/components/GroupsWorkspace.tsx`, `src/components/FollowingWorkspace.tsx`, `src/components/settings/AutopilotChannelsSection.tsx`
+  - `HANDOFF.md`
+
+### Exact Verification Outputs (Pass 80)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **490 pass, 0 fail** across 78 files in `12.72s` (all prior tests + 7 new tests in `src/lib/pass80.test.ts`).
+- **ESLint (`lint_applet` / `npm run lint`)**: Exit code `0` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: Clean compile (`0 errors`).
+- **Unresolved Items**: None.
+
+
+
+---
+
+## Pass 81 — Container RAM Stability (4 GB / 0-Swap) + Page-Refresh Auto-Sync & Collaborative Hydration (Completed)
+
+### Root Causes & Fixes
+1. **Container Build & Check OOM Elimination (`4096 MB` / `0 Swap`)**:
+   - `scripts/task-lock.mjs`: Added compact V8 semi-space capping (`--max-semi-space-size=16`) to `applyHeapCap` (disabled on `LOCAL_DOCKER_BUILD=true`) alongside `--max-old-space-size` override and `--enable-source-maps` stripping.
+   - `scripts/run-next-dev.mjs`: Lowered non-Docker dev server heap cap from `1536 MB` to `896 MB` (`semiSpaceMb: 16`), reclaiming >1 GB of baseline RAM headroom (`~2.65 GB` available after restart).
+   - `next.config.ts`: Always disabled Webpack persistent cache (`config.cache = false`, `config.parallelism = 1`) in non-Docker preview containers, tightened `onDemandEntries` (`maxInactiveAge: 10_000`, `pagesBufferLength: 1`), and disabled throwaway preview `.next-build` JS minification/source maps while keeping `LOCAL_DOCKER_BUILD=true` production standalone builds 100% untouched.
+   - `scripts/run-typecheck.mjs`, `scripts/run-tests.mjs`, `scripts/run-eslint.mjs`, `scripts/run-next-build.mjs`, `package.json`: Added lock-serialized `npm run typecheck` and `npm run test` scripts behind `scripts/task-lock.mjs` and calibrated heap caps (`1024 MB` for `tsc`/`eslint`/`test`, `1152 MB` for preview `next build`) so concurrent invocations never overlap in RAM.
+2. **Page-Refresh Auto-Sync & Collaborative Channel Hydration**:
+   - `src/lib/page-refresh-sync.ts` (NEW): Added browser reload detection, one-shot initial-document path gating (keeps SPA `<Link>` navigation 0ms), persistent per-scope cooldowns (`30s` global/profile/group, `20s` per-channel), single-flight deduplication, bounded Production run polling, and silent offline resilience.
+   - `src/lib/route-cache.ts`: Marked `sessionStorage`-hydrated hot route entries stale on explicit browser reloads (`navigation.type === "reload"`) so pages still render at 0ms while immediately revalidating fresh server data.
+   - `src/lib/channel-collaborators.ts`, `src/lib/arena-bridge-core.ts`, `src/lib/sync-engine.ts`, `src/lib/demo-arena-sync.ts`, `src/app/api/auth/arena/refresh-profile/route.ts`, `src/app/api/users/[username]/route.ts`: Added `detectExplicitArenaCollaboratorFromRemoteChannel` (self-heals `private` and `closed` collaborators without false positives on public `open` channels), returned `newlyRegisteredChannels` from `reconcileOwnerCollaborativeChannelsFromArena` to enqueue immediate block pulls, reduced background collaborator stale window to `60s`, and added full Demo Mode collaborative reconciliation parity (`reconcileDemoOwnerCollaborativeChannels`).
+   - `src/components/AppChrome.tsx`, `src/components/ProfileWorkspace.tsx`, `src/components/ChannelWorkspace.tsx`, `src/components/GroupDetailWorkspace.tsx`: Wired global, owner-profile, single-board channel, and mirrored-group page-refresh auto-sync with seamless in-place updates via `emitVaultMutation`.
+   - `src/lib/pass81.test.ts` (NEW) & `src/lib/tooling-reliability.test.ts`: Added 6 new Pass 81 regression tests and updated container memory-cap assertions.
+
+### Exact Verification Outputs (Pass 81)
+- **TypeScript (`npm run typecheck` / `tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`npm run test` / `bun test --conditions=react-server src/lib/*.test.ts`)**: **496 pass, 0 fail** across 79 files in `7.58s` (all prior tests + 6 new tests in `src/lib/pass81.test.ts`).
+- **ESLint (`lint_applet` / `npm run lint`)**: Exit code `0` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: Clean compile (`0 errors`, serialized safely behind `lint` with zero OOM).
+- **Unresolved Items**: None.

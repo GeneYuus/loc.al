@@ -20,11 +20,13 @@ import {
   getDemoArenaAccessToken,
   updateDemoArenaCredentialMetadata,
 } from "@/lib/demo-arena-cred";
+import { reconcileDemoOwnerCollaborativeChannels } from "@/lib/demo-arena-sync";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import {
   getDemoAuthMe,
   syncDemoUserWithArenaIdentity,
 } from "@/lib/demo-store";
+import { enqueueSyncChannel } from "@/lib/queue";
 import { reconcileOwnerCollaborativeChannelsFromArena } from "@/lib/sync-engine";
 import type { ArenaConnectionSummary } from "@/lib/types";
 
@@ -85,22 +87,33 @@ export async function POST(request: NextRequest) {
       });
 
       let socialCounts = { following: 0, followers: 0 };
+      let reconciledCollaborators = 0;
+      let newlyDiscoveredChannels = 0;
       try {
         const client = await createArenaV3ClientForUser(null, {
           mode: "interactive",
         });
         if (client.isAuthenticated) {
-          const synced = await syncArenaSocialGraph({
-            userId: null,
-            client,
-            targetRef: verified.arenaUsername,
-            targetArenaUsername: verified.arenaUsername,
-            maxPagesPerRelation: REFRESH_SOCIAL_MAX_PAGES,
-          });
+          const [synced, demoCollab] = await Promise.all([
+            syncArenaSocialGraph({
+              userId: null,
+              client,
+              targetRef: verified.arenaUsername,
+              targetArenaUsername: verified.arenaUsername,
+              maxPagesPerRelation: REFRESH_SOCIAL_MAX_PAGES,
+            }),
+            reconcileDemoOwnerCollaborativeChannels({
+              arenaUsername: verified.arenaUsername,
+              myArenaUserId: verified.arenaUserId,
+              client,
+            }).catch(() => null),
+          ]);
           socialCounts = {
             following: synced.followingCount,
             followers: synced.followersCount,
           };
+          reconciledCollaborators = demoCollab?.reconciledCollaborators ?? 0;
+          newlyDiscoveredChannels = demoCollab?.newlyDiscoveredChannels ?? 0;
         }
       } catch {
         const existing = await listLocalArenaSocialGraph({
@@ -120,6 +133,8 @@ export async function POST(request: NextRequest) {
         user: demoAuth.user,
         arenaConnection: arenaConnection ?? demoAuth.arenaConnection,
         socialCounts,
+        reconciledCollaborators,
+        newlyDiscoveredChannels,
         refreshedAt,
       });
     }
@@ -221,12 +236,14 @@ export async function POST(request: NextRequest) {
       });
 
     let socialCounts = { following: 0, followers: 0 };
+    let reconciledCollaborators = 0;
+    let newlyDiscoveredChannels = 0;
     try {
       const client = await createArenaV3ClientForUser(session.user.id, {
         mode: "interactive",
       });
       if (client.isAuthenticated) {
-        const [synced] = await Promise.all([
+        const [synced, collabRes] = await Promise.all([
           syncArenaSocialGraph({
             userId: session.user.id,
             client,
@@ -239,12 +256,26 @@ export async function POST(request: NextRequest) {
             arenaUsername: verified.arenaUsername,
             myArenaUserId: verified.arenaUserId,
             client,
-          }).catch(() => undefined),
+          }).catch(() => null),
         ]);
         socialCounts = {
           following: synced.followingCount,
           followers: synced.followersCount,
         };
+        if (collabRes) {
+          reconciledCollaborators = collabRes.reconciledCollaborators;
+          newlyDiscoveredChannels = collabRes.newlyRegisteredChannels.length;
+          // Enqueue block pulls for any newly discovered / unhydrated collaborative channels
+          for (const target of collabRes.newlyRegisteredChannels.slice(0, 12)) {
+            void enqueueSyncChannel({
+              channelInput: target.arenaSlug || String(target.arenaChannelId),
+              targetLocalChannelId: target.id,
+              syncMode: "pull_mirror",
+              actorUserId: session.user.id,
+              bypassCache: true,
+            }).catch(() => undefined);
+          }
+        }
       }
     } catch {
       const existing = await listLocalArenaSocialGraph({
@@ -281,6 +312,8 @@ export async function POST(request: NextRequest) {
       user: userSummary,
       arenaConnection,
       socialCounts,
+      reconciledCollaborators,
+      newlyDiscoveredChannels,
       refreshedAt: now.toISOString(),
     });
   } catch (error) {

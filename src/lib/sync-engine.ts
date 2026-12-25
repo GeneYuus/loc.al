@@ -17,6 +17,8 @@ import {
   comments,
   connections,
   dismissedFollowedChannels,
+  mirroredGroupChannels,
+  mirroredGroups,
   syncRuns,
   userPreferences,
   users,
@@ -37,10 +39,15 @@ import {
   ensureExternalArenaPlaceholderUser,
   isRemoteIdentityLocalOwner,
   repairSyncedTimestamps,
+  syncArenaChannel,
   type RemoteIdentityCandidate,
 } from "@/lib/arena-bridge-core";
 import { resolveArenaTokenForUser } from "@/lib/arena-credentials";
-import { syncLocalUserWithArenaIdentity } from "@/lib/arena-identity";
+import {
+  mirrorArenaAvatarToLocal,
+  syncLocalUserWithArenaIdentity,
+} from "@/lib/arena-identity";
+import { invalidateMediaAuthCache } from "@/lib/media-access";
 import { extractArenaAvatarUrl, extractArenaBio } from "@/lib/arena-oauth";
 import { syncArenaSocialGraph } from "@/lib/arena-social-sync";
 import {
@@ -2228,6 +2235,17 @@ export async function runUserPullSync(params: {
       });
     }
 
+    // Autopilot periodic refresh for active mirrored Are.na groups (Pass 80)
+    try {
+      const groupRefresh = await refreshMirroredGroupsForUser({
+        userId: params.userId,
+        bypassCache: params.bypassCache ?? true,
+      });
+      channelsSynced += groupRefresh.channelsMirrored;
+    } catch {
+      // Non-fatal: individual group refresh errors must not fail the user sync run
+    }
+
     // Pull 1 page of the connected user's Are.na network feed (excluding own actions)
     // and organically cache blocks into discovery_items for Explore.
     try {
@@ -4157,12 +4175,24 @@ export async function writeThroughUpdateChannelToArena(params: {
  *
  * Worker-safe: zero `next/*` or `server-only` imports.
  */
+export interface ReconciledCollaborativeChannelTarget {
+  id: string;
+  slug: string;
+  arenaSlug: string;
+  arenaChannelId: number;
+  isNew: boolean;
+}
+
 export async function reconcileOwnerCollaborativeChannelsFromArena(params: {
   userId: string;
   arenaUsername: string;
   myArenaUserId?: number | null;
   client: ArenaV3Client;
-}): Promise<{ discoveredCount: number; reconciledCollaborators: number }> {
+}): Promise<{
+  discoveredCount: number;
+  reconciledCollaborators: number;
+  newlyRegisteredChannels: ReconciledCollaborativeChannelTarget[];
+}> {
   const discovered = await discoverArenaUserProfileChannels<ArenaChannel>(
     params.client,
     params.arenaUsername,
@@ -4177,12 +4207,17 @@ export async function reconcileOwnerCollaborativeChannelsFromArena(params: {
   );
 
   if (discovered.channels.length === 0) {
-    return { discoveredCount: 0, reconciledCollaborators: 0 };
+    return {
+      discoveredCount: 0,
+      reconciledCollaborators: 0,
+      newlyRegisteredChannels: [],
+    };
   }
 
   const authorCache = new Map<string, string>();
   const now = new Date();
   let reconciledCollaborators = 0;
+  const newlyRegisteredChannels: ReconciledCollaborativeChannelTarget[] = [];
 
   for (const remoteChannel of discovered.channels) {
     const rec = remoteChannel as unknown as {
@@ -4223,6 +4258,8 @@ export async function reconcileOwnerCollaborativeChannelsFromArena(params: {
       .limit(1);
 
     let localChannelId = existingChannel?.id ?? null;
+    let localChannelSlug = existingChannel?.slug ?? null;
+    let insertedNewChannel = false;
 
     if (!localChannelId) {
       const canonicalTimes = resolveCanonicalChannelTimestamps({
@@ -4250,17 +4287,20 @@ export async function reconcileOwnerCollaborativeChannelsFromArena(params: {
           updatedAt: canonicalTimes.updatedAt,
         })
         .onConflictDoNothing()
-        .returning({ id: channels.id });
+        .returning({ id: channels.id, slug: channels.slug });
 
       if (created?.id) {
         localChannelId = created.id;
+        localChannelSlug = created.slug;
+        insertedNewChannel = true;
       } else {
         const [reloaded] = await db
-          .select({ id: channels.id })
+          .select({ id: channels.id, slug: channels.slug })
           .from(channels)
           .where(eq(channels.arenaChannelId, remoteChannel.id))
           .limit(1);
         localChannelId = reloaded?.id ?? null;
+        localChannelSlug = reloaded?.slug ?? null;
       }
     } else if (existingChannel && existingChannel.ownerId === params.userId) {
       // Repair misattributed owner on legacy mirrored collaborative channels
@@ -4283,12 +4323,405 @@ export async function reconcileOwnerCollaborativeChannelsFromArena(params: {
         source: "arena_profile_reconcile",
       });
       reconciledCollaborators += 1;
+
+      const needsInitialBlockSync =
+        insertedNewChannel ||
+        (existingChannel != null &&
+          existingChannel.lastSyncedAt === null &&
+          existingChannel.bridgeSyncMode !== "none");
+      if (needsInitialBlockSync && localChannelSlug) {
+        newlyRegisteredChannels.push({
+          id: localChannelId,
+          slug: localChannelSlug,
+          arenaSlug: remoteChannel.slug,
+          arenaChannelId: remoteChannel.id,
+          isNew: insertedNewChannel,
+        });
+      }
     }
   }
 
   return {
     discoveredCount: discovered.channels.length,
     reconciledCollaborators,
+    newlyRegisteredChannels,
   };
+}
+
+const MAX_GROUP_MIRROR_PAGES = 10;
+const GROUP_MIRROR_CHANNEL_CONCURRENCY = 2;
+
+export function normalizeArenaGroupInput(raw: string | number): string {
+  const str = String(raw ?? "").trim();
+  if (!str) return "";
+  const stripped =
+    str
+      .replace(/^https?:\/\/(?:www\.)?are\.na\/groups?\//i, "")
+      .replace(/^https?:\/\/(?:www\.)?are\.na\//i, "")
+      .replace(/^\/+/, "")
+      .replace(/^groups?\//i, "")
+      .split(/[?#]/)[0]
+      ?.replace(/^\/+|\/+$/g, "") ?? "";
+  return stripped || "";
+}
+
+export interface MirrorRemoteGroupResult {
+  groupId: string;
+  arenaGroupId: number;
+  slug: string;
+  name: string;
+  descriptionMd: string | null;
+  avatarPath: string | null;
+  ownerSlug: string | null;
+  ownerName: string | null;
+  memberCount: number;
+  mirroredChannels: number;
+  totalChannels: number;
+  bridgeSyncMode: "pull_mirror" | "none";
+  syncedAt: string;
+}
+
+/**
+ * Mirrors an Are.na Group locally (Pass 80):
+ * 1. Fetches group metadata + paginated channel list (up to 10 pages / 500 channels).
+ * 2. Mirrors the group avatar into local content-addressed media storage.
+ * 3. Upserts `mirrored_groups` metadata.
+ * 4. Delegates every channel in the group (bounded concurrency = 2) to the
+ *    existing `syncArenaChannel()` pipeline so SHA-256 media, LQIP blur previews,
+ *    dedupe, and collaborator grants are 100% shared without duplication.
+ * 5. Links each mirrored channel in `mirrored_group_channels`.
+ *
+ * Worker-safe: zero `next/*` or `server-only` imports.
+ */
+export async function mirrorRemoteGroup(params: {
+  userId: string;
+  groupSlugOrId: string | number;
+  syncMode?: "pull_mirror" | "none";
+  bypassCache?: boolean;
+  onProgress?: (progress: BridgeJobProgress) => Promise<void> | void;
+  clientOverride?: ArenaV3Client;
+}): Promise<MirrorRemoteGroupResult> {
+  const syncMode: "pull_mirror" | "none" =
+    params.syncMode === "none" ? "none" : "pull_mirror";
+  const normalizedRef = normalizeArenaGroupInput(params.groupSlugOrId);
+  if (!normalizedRef) {
+    throw new Error("Provide a valid Are.na group slug, URL, or ID.");
+  }
+
+  const resolved = await resolveArenaTokenForUser(params.userId);
+  const client =
+    params.clientOverride ??
+    createArenaV3Client({
+      resolved,
+      bypassCache: params.bypassCache ?? true,
+    });
+
+  await params.onProgress?.({
+    phase: "fetching-group",
+    processed: 0,
+    total: 0,
+    percent: 5,
+    message: `Fetching Are.na group "${normalizedRef}"…`,
+  });
+
+  const remoteGroup = await client.groups.get(normalizedRef);
+  const groupSlug = remoteGroup.slug || String(remoteGroup.id);
+  const groupName = remoteGroup.name || groupSlug;
+  const descriptionMd =
+    remoteGroup.description?.markdown?.trim() ||
+    remoteGroup.description?.plain?.trim() ||
+    null;
+  const ownerSlug = remoteGroup.user?.slug || null;
+  const ownerName = remoteGroup.user?.name || ownerSlug;
+  const memberCount = remoteGroup.counts?.users ?? 0;
+
+  // Paginate remote group channels up to MAX_GROUP_MIRROR_PAGES (500 channels)
+  const remoteChannels: ArenaChannel[] = [];
+  const seenChannelIds = new Set<number>();
+  let paginationComplete = true;
+
+  for (let page = 1; page <= MAX_GROUP_MIRROR_PAGES; page += 1) {
+    try {
+      const contentsRes = await client.groups.contents(groupSlug, {
+        type: "Channel",
+        page,
+        per: 50,
+      });
+      const items = contentsRes.data ?? [];
+      for (const item of items) {
+        if (
+          item &&
+          typeof item === "object" &&
+          (item as { type?: unknown }).type === "Channel"
+        ) {
+          const ch = item as ArenaChannel;
+          if (typeof ch.id === "number" && !seenChannelIds.has(ch.id)) {
+            seenChannelIds.add(ch.id);
+            remoteChannels.push(ch);
+          }
+        }
+      }
+      if (!contentsRes.meta?.has_more_pages || items.length === 0) {
+        break;
+      }
+      if (page === MAX_GROUP_MIRROR_PAGES) {
+        paginationComplete = false;
+      }
+      if (PULL_PAGE_PACING_MS > 0) {
+        await sleep(PULL_PAGE_PACING_MS);
+      }
+    } catch (err) {
+      paginationComplete = false;
+      if (page === 1) {
+        throw err;
+      }
+      break;
+    }
+  }
+
+  const totalChannels = Math.max(
+    remoteGroup.counts?.channels ?? 0,
+    remoteChannels.length
+  );
+
+  // Mirror group avatar locally via SSRF-safe helper
+  const [existingGroup] = await db
+    .select()
+    .from(mirroredGroups)
+    .where(
+      and(
+        eq(mirroredGroups.userId, params.userId),
+        eq(mirroredGroups.arenaGroupId, remoteGroup.id)
+      )
+    )
+    .limit(1);
+
+  let avatarPath: string | null = existingGroup?.avatarPath ?? null;
+  if (typeof remoteGroup.avatar === "string" && remoteGroup.avatar.trim()) {
+    const mirroredAvatar = await mirrorArenaAvatarToLocal(remoteGroup.avatar);
+    if (mirroredAvatar) {
+      avatarPath = mirroredAvatar;
+      invalidateMediaAuthCache(mirroredAvatar);
+    }
+  }
+
+  const now = new Date();
+  const [upsertedGroup] = await db
+    .insert(mirroredGroups)
+    .values({
+      userId: params.userId,
+      arenaGroupId: remoteGroup.id,
+      slug: groupSlug,
+      name: groupName,
+      descriptionMd,
+      avatarPath,
+      ownerSlug,
+      ownerName,
+      memberCount,
+      channelCount: totalChannels,
+      bridgeSyncMode: syncMode,
+      lastSyncedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: [mirroredGroups.userId, mirroredGroups.arenaGroupId],
+      set: {
+        slug: groupSlug,
+        name: groupName,
+        descriptionMd,
+        avatarPath,
+        ownerSlug,
+        ownerName,
+        memberCount,
+        channelCount: totalChannels,
+        bridgeSyncMode: syncMode,
+        lastSyncedAt: now,
+        updatedAt: now,
+      },
+    })
+    .returning();
+
+  const mirroredGroupId = upsertedGroup.id;
+
+  // Delegate each channel in the group to the existing channel mirror pipeline
+  // with bounded concurrency = 2
+  const syncedLocalChannelIds = new Set<string>();
+  let processed = 0;
+
+  if (remoteChannels.length > 0) {
+    let cursor = 0;
+    const workerCount = Math.min(
+      GROUP_MIRROR_CHANNEL_CONCURRENCY,
+      remoteChannels.length
+    );
+
+    const runChannelWorker = async () => {
+      while (true) {
+        const currentIndex = cursor;
+        cursor += 1;
+        if (currentIndex >= remoteChannels.length) break;
+
+        const remoteCh = remoteChannels[currentIndex];
+        const channelInput = remoteCh.slug || String(remoteCh.id);
+
+        try {
+          const channelRes = await syncArenaChannel({
+            channelInput,
+            syncMode: "pull_mirror",
+            actorUserId: params.userId,
+            bypassCache: params.bypassCache ?? true,
+          });
+          if (channelRes.localChannelId) {
+            syncedLocalChannelIds.add(channelRes.localChannelId);
+            await db
+              .insert(mirroredGroupChannels)
+              .values({
+                mirroredGroupId,
+                channelId: channelRes.localChannelId,
+              })
+              .onConflictDoNothing();
+          }
+        } catch (err) {
+          console.warn(
+            `[sync-engine:mirror-group] Failed to mirror channel "${channelInput}" in group "${groupSlug}":`,
+            err instanceof Error ? err.message : String(err)
+          );
+        } finally {
+          processed += 1;
+          await params.onProgress?.({
+            phase: "mirroring-group-channels",
+            processed,
+            total: remoteChannels.length,
+            percent: Math.min(
+              95,
+              Math.round((processed / remoteChannels.length) * 85) + 10
+            ),
+            message: `Mirrored ${syncedLocalChannelIds.size}/${remoteChannels.length} channels in “${groupName}”…`,
+          });
+        }
+      }
+    };
+
+    await Promise.all(
+      Array.from({ length: workerCount }, () => runChannelWorker())
+    );
+  }
+
+  // Prune stale group-channel links only when full pagination succeeded
+  if (paginationComplete) {
+    const existingLinks = await db
+      .select({ channelId: mirroredGroupChannels.channelId })
+      .from(mirroredGroupChannels)
+      .where(eq(mirroredGroupChannels.mirroredGroupId, mirroredGroupId));
+
+    const staleChannelIds = existingLinks
+      .map((row) => row.channelId)
+      .filter((chId) => !syncedLocalChannelIds.has(chId));
+
+    if (staleChannelIds.length > 0 && syncedLocalChannelIds.size > 0) {
+      await db
+        .delete(mirroredGroupChannels)
+        .where(
+          and(
+            eq(mirroredGroupChannels.mirroredGroupId, mirroredGroupId),
+            inArray(mirroredGroupChannels.channelId, staleChannelIds)
+          )
+        );
+    }
+  }
+
+  const finishedAt = new Date();
+  await db
+    .update(mirroredGroups)
+    .set({
+      lastSyncedAt: finishedAt,
+      updatedAt: finishedAt,
+      channelCount: totalChannels,
+    })
+    .where(eq(mirroredGroups.id, mirroredGroupId));
+
+  const [finalCountRow] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(mirroredGroupChannels)
+    .where(eq(mirroredGroupChannels.mirroredGroupId, mirroredGroupId));
+
+  const mirroredChannels = Number(finalCountRow?.count ?? syncedLocalChannelIds.size);
+
+  await params.onProgress?.({
+    phase: "completed",
+    processed: remoteChannels.length,
+    total: remoteChannels.length,
+    percent: 100,
+    message: `Mirrored “${groupName}” (${mirroredChannels}/${totalChannels} channels).`,
+  });
+
+  return {
+    groupId: mirroredGroupId,
+    arenaGroupId: remoteGroup.id,
+    slug: groupSlug,
+    name: groupName,
+    descriptionMd,
+    avatarPath,
+    ownerSlug,
+    ownerName,
+    memberCount,
+    mirroredChannels,
+    totalChannels,
+    bridgeSyncMode: syncMode,
+    syncedAt: finishedAt.toISOString(),
+  };
+}
+
+/**
+ * Refreshes all active (`bridgeSyncMode === "pull_mirror"`) mirrored Are.na
+ * groups for a user during Autopilot periodic sync ticks.
+ * Worker-safe: zero `next/*` or `server-only` imports.
+ */
+export async function refreshMirroredGroupsForUser(params: {
+  userId: string;
+  bypassCache?: boolean;
+}): Promise<{ groupsRefreshed: number; channelsMirrored: number }> {
+  const activeGroups = await db
+    .select({
+      id: mirroredGroups.id,
+      slug: mirroredGroups.slug,
+      arenaGroupId: mirroredGroups.arenaGroupId,
+    })
+    .from(mirroredGroups)
+    .where(
+      and(
+        eq(mirroredGroups.userId, params.userId),
+        eq(mirroredGroups.bridgeSyncMode, "pull_mirror")
+      )
+    )
+    .orderBy(asc(mirroredGroups.lastSyncedAt));
+
+  if (activeGroups.length === 0) {
+    return { groupsRefreshed: 0, channelsMirrored: 0 };
+  }
+
+  let groupsRefreshed = 0;
+  let channelsMirrored = 0;
+
+  for (const grp of activeGroups) {
+    try {
+      const res = await mirrorRemoteGroup({
+        userId: params.userId,
+        groupSlugOrId: grp.slug || grp.arenaGroupId,
+        syncMode: "pull_mirror",
+        bypassCache: params.bypassCache ?? true,
+      });
+      groupsRefreshed += 1;
+      channelsMirrored += res.mirroredChannels;
+    } catch (err) {
+      console.warn(
+        `[sync-engine:autopilot] Failed to refresh mirrored group "${grp.slug}":`,
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+  }
+
+  return { groupsRefreshed, channelsMirrored };
 }
 

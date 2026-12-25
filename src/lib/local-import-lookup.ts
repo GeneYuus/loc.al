@@ -1,15 +1,24 @@
 import { and, count, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
-import { blocks, channels, connections, users } from "@/db/schema";
+import {
+  blocks,
+  channels,
+  connections,
+  mirroredGroupChannels,
+  mirroredGroups,
+  users,
+} from "@/db/schema";
 import { visibleBlockSql, visibleChannelSql } from "@/lib/auth";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { lookupDemoLocalImports } from "@/lib/demo-store";
 import type {
+  ArenaGroupSummary,
   BridgeRemoteBlockPreview,
   BridgeRemoteChannelPreview,
   BridgeSyncMode,
   LocalBlockImportStatus,
   LocalChannelImportStatus,
+  LocalGroupImportStatus,
 } from "@/lib/types";
 
 export function rankBridgeSyncMode(mode?: BridgeSyncMode | null): number {
@@ -32,15 +41,18 @@ export function shouldPreferChannelImportCandidate(
 }
 
 /**
- * Annotates remote Are.na channels and blocks with viewer-scoped `localImport`
- * metadata using at most 2 indexed batch queries (PostgreSQL) or an in-memory
- * lookup (demo store). Never leaks private channels/blocks belonging to other users.
+ * Annotates remote Are.na channels, blocks, and groups with viewer-scoped
+ * `localImport` metadata using indexed batch queries (PostgreSQL) or an
+ * in-memory lookup (demo store). Never leaks private channels/blocks belonging
+ * to other users.
  */
 export async function annotateRemoteLocalImports(params: {
   viewerUserId: string | null;
   channel?: BridgeRemoteChannelPreview | null;
   channels?: BridgeRemoteChannelPreview[];
   blocks?: BridgeRemoteBlockPreview[];
+  group?: ArenaGroupSummary | null;
+  groups?: ArenaGroupSummary[];
 }): Promise<void> {
   const channelIdSet = new Set<number>();
   if (params.channel?.arenaChannelId) {
@@ -55,23 +67,39 @@ export async function annotateRemoteLocalImports(params: {
     if (blk.arenaBlockId) blockIdSet.add(blk.arenaBlockId);
   }
 
+  const groupIdSet = new Set<number>();
+  if (params.group?.id) {
+    groupIdSet.add(params.group.id);
+  }
+  for (const grp of params.groups ?? []) {
+    if (grp.id) groupIdSet.add(grp.id);
+  }
+
   const arenaChannelIds = Array.from(channelIdSet);
   const arenaBlockIds = Array.from(blockIdSet);
+  const arenaGroupIds = Array.from(groupIdSet);
 
-  if (arenaChannelIds.length === 0 && arenaBlockIds.length === 0) {
+  if (
+    arenaChannelIds.length === 0 &&
+    arenaBlockIds.length === 0 &&
+    arenaGroupIds.length === 0
+  ) {
     return;
   }
 
   let channelsByArenaId = new Map<number, LocalChannelImportStatus>();
   let blocksByArenaId = new Map<number, LocalBlockImportStatus>();
+  let groupsByArenaId = new Map<number, LocalGroupImportStatus>();
 
   if (isDemoModeEnabled()) {
     const res = await lookupDemoLocalImports({
       arenaChannelIds,
       arenaBlockIds,
+      arenaGroupIds,
     });
     channelsByArenaId = res.channelsByArenaId;
     blocksByArenaId = res.blocksByArenaId;
+    groupsByArenaId = res.groupsByArenaId;
   } else {
     if (arenaChannelIds.length > 0) {
       const matchedChannels = await db
@@ -163,6 +191,57 @@ export async function annotateRemoteLocalImports(params: {
         }
       }
     }
+
+    if (arenaGroupIds.length > 0 && params.viewerUserId) {
+      const matchedGroups = await db
+        .select({
+          id: mirroredGroups.id,
+          arenaGroupId: mirroredGroups.arenaGroupId,
+          channelCount: mirroredGroups.channelCount,
+          bridgeSyncMode: mirroredGroups.bridgeSyncMode,
+          lastSyncedAt: mirroredGroups.lastSyncedAt,
+          updatedAt: mirroredGroups.updatedAt,
+        })
+        .from(mirroredGroups)
+        .where(
+          and(
+            eq(mirroredGroups.userId, params.viewerUserId),
+            inArray(mirroredGroups.arenaGroupId, arenaGroupIds)
+          )
+        );
+
+      if (matchedGroups.length > 0) {
+        const groupIds = matchedGroups.map((g) => g.id);
+        const countRows = await db
+          .select({
+            mirroredGroupId: mirroredGroupChannels.mirroredGroupId,
+            cnt: count(),
+          })
+          .from(mirroredGroupChannels)
+          .where(inArray(mirroredGroupChannels.mirroredGroupId, groupIds))
+          .groupBy(mirroredGroupChannels.mirroredGroupId);
+
+        const countByGroupId = new Map<string, number>();
+        for (const r of countRows) {
+          countByGroupId.set(r.mirroredGroupId, Number(r.cnt) || 0);
+        }
+
+        for (const row of matchedGroups) {
+          const mirroredChannelCount = countByGroupId.get(row.id) ?? 0;
+          groupsByArenaId.set(row.arenaGroupId, {
+            imported: true,
+            mirroredGroupId: row.id,
+            bridgeSyncMode: row.bridgeSyncMode,
+            mirroredChannelCount,
+            totalChannelCount: Math.max(row.channelCount, mirroredChannelCount),
+            lastSyncedAt:
+              row.lastSyncedAt?.toISOString() ??
+              row.updatedAt?.toISOString() ??
+              null,
+          });
+        }
+      }
+    }
   }
 
   if (params.channel) {
@@ -174,5 +253,11 @@ export async function annotateRemoteLocalImports(params: {
   }
   for (const blk of params.blocks ?? []) {
     blk.localImport = blocksByArenaId.get(blk.arenaBlockId) ?? null;
+  }
+  if (params.group) {
+    params.group.localImport = groupsByArenaId.get(params.group.id) ?? null;
+  }
+  for (const grp of params.groups ?? []) {
+    grp.localImport = groupsByArenaId.get(grp.id) ?? null;
   }
 }

@@ -1,6 +1,6 @@
 import { inArray } from "drizzle-orm";
 import { db } from "@/db";
-import { blocks, users } from "@/db/schema";
+import { blocks, mirroredGroups, users } from "@/db/schema";
 import {
   DEFAULT_MEDIA_RECLAIM_CONCURRENCY,
   reclaimUnreferencedMediaFiles,
@@ -80,7 +80,7 @@ export async function findReferencedMediaPathsInDb(
     if (pathChunk.length === 0) continue;
     const queryVariants = expandMediaPathVariants(pathChunk);
 
-    const [localRefs, thumbRefs, avatarRefs] = await Promise.all([
+    const [localRefs, thumbRefs, avatarRefs, groupAvatarRefs] = await Promise.all([
       queryDb
         .select({ localFilePath: blocks.localFilePath })
         .from(blocks)
@@ -93,6 +93,10 @@ export async function findReferencedMediaPathsInDb(
         .select({ avatarPath: users.avatarPath })
         .from(users)
         .where(inArray(users.avatarPath, queryVariants)),
+      queryDb
+        .select({ avatarPath: mirroredGroups.avatarPath })
+        .from(mirroredGroups)
+        .where(inArray(mirroredGroups.avatarPath, queryVariants)),
     ]);
 
     for (const row of localRefs) {
@@ -106,6 +110,11 @@ export async function findReferencedMediaPathsInDb(
       }
     }
     for (const row of avatarRefs) {
+      if (row.avatarPath) {
+        stillReferenced.add(normalizeMediaRelPath(row.avatarPath));
+      }
+    }
+    for (const row of groupAvatarRefs) {
       if (row.avatarPath) {
         stillReferenced.add(normalizeMediaRelPath(row.avatarPath));
       }

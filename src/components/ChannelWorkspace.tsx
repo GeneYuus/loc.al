@@ -47,6 +47,10 @@ import {
   RouteFetchError,
   setCachedRoute,
 } from "@/lib/route-cache";
+import {
+  consumeInitialDocumentRefresh,
+  runChannelPageRefreshSync,
+} from "@/lib/page-refresh-sync";
 import { emitArenaSyncToast } from "@/lib/sync-toast";
 import { cn } from "@/lib/utils";
 import type {
@@ -129,7 +133,8 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const { openBlockModal } = useLightboxNav();
-  const { authenticated, preferences, promptSignIn } = useAuth();
+  const { authenticated, arenaConnection, preferences, promptSignIn } =
+    useAuth();
 
   const urlViewMode = parseViewMode(
     searchParams.get("view") ?? preferences.defaultChannelView
@@ -600,6 +605,107 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
       controller.abort();
     };
   }, [slug, ownerParam, effectiveSort, effectiveDir, reloadTick]);
+
+  // Automatic silent single-board live refresh on full page load / browser reload
+  // so mirrored channels (including collaborative boards) are never stale after refresh.
+  useEffect(() => {
+    if (
+      !authenticated ||
+      !arenaConnection?.connected ||
+      !channel ||
+      channel.source === "arena_remote"
+    ) {
+      return;
+    }
+    const isArenaLinked =
+      typeof channel.arenaChannelId === "number" || Boolean(channel.arenaSlug);
+    if (!isArenaLinked) {
+      return;
+    }
+    const targetSlug = channel.slug || slug;
+    if (
+      !consumeInitialDocumentRefresh(
+        `channel:${targetSlug.toLowerCase()}`,
+        pathname
+      )
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const controller = new AbortController();
+    const capturedCacheKey = activeCacheKeyRef.current;
+
+    void runChannelPageRefreshSync({
+      slug: targetSlug,
+      ownerHint: username || undefined,
+      sort: effectiveSort,
+      dir: effectiveDir,
+      per: CHANNEL_PAGE_SIZE,
+      authenticated,
+      arenaConnected: Boolean(arenaConnection?.connected),
+      isArenaLinked: true,
+      signal: controller.signal,
+    }).then((result) => {
+      if (cancelled || !result.payload?.channel) return;
+      const payload = result.payload;
+      const nextChannel = payload.channel;
+      if (!nextChannel) return;
+
+      const nextTotal =
+        typeof payload.totalConnections === "number"
+          ? payload.totalConnections
+          : Math.max(nextChannel.blockCount, nextChannel.connections.length);
+      const nextPage = typeof payload.page === "number" ? payload.page : 1;
+      const nextExhausted =
+        nextChannel.source === "arena_remote"
+          ? !nextChannel.hasMoreRemotePages
+          : nextChannel.connections.length >= nextTotal;
+
+      setChannel(nextChannel);
+      setTotalConnections(nextTotal);
+      totalConnectionsRef.current = nextTotal;
+      setLoadedPage(nextPage);
+      loadedPageRef.current = nextPage;
+      setServerExhausted(nextExhausted);
+      serverExhaustedRef.current = nextExhausted;
+      setLoadedSlug(slug);
+      setLoadedRequestKey(`${capturedCacheKey}|${reloadTick}`);
+
+      suppressSelfVaultReloadRef.current = true;
+      try {
+        emitVaultMutation({
+          kind: "sync-completed",
+          channelId: nextChannel.id,
+          channelSlug: nextChannel.slug,
+        });
+      } finally {
+        suppressSelfVaultReloadRef.current = false;
+      }
+
+      setCachedRoute(capturedCacheKey, {
+        channel: nextChannel,
+        totalConnections: nextTotal,
+        page: nextPage,
+        per: payload.per ?? CHANNEL_PAGE_SIZE,
+      });
+    });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [
+    arenaConnection?.connected,
+    authenticated,
+    channel,
+    effectiveDir,
+    effectiveSort,
+    pathname,
+    reloadTick,
+    slug,
+    username,
+  ]);
 
   useEffect(() => {
     const unsubCreated = subscribeBlockCreatedEvent((detail) => {

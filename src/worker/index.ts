@@ -31,6 +31,7 @@ import {
   type PushToArenaJobData,
   type ReclaimMediaJobData,
   type SyncChannelJobData,
+  type SyncGroupJobData,
   type SyncUserJobData,
 } from "@/lib/queue";
 import { reclaimMediaPathsWithDbRecheck } from "@/lib/media-reclaim";
@@ -40,6 +41,7 @@ import {
   listUsersForAutopilotTick,
   markUserAutoPruneRan,
   markUserAutoSyncRan,
+  mirrorRemoteGroup,
   runUserBidirectionalSync,
   runUserPullSync,
   runUserPushSync,
@@ -149,6 +151,19 @@ async function processArenaBridgeJob(job: Job) {
         targetLocalChannelId: data.targetLocalChannelId ?? null,
         syncMode: data.syncMode,
         actorUserId: data.actorUserId ?? null,
+        bypassCache: data.bypassCache ?? true,
+        onProgress: async (progress) => {
+          await job.updateProgress(progress);
+        },
+      });
+    }
+
+    case "sync-group": {
+      const data = job.data as SyncGroupJobData;
+      return mirrorRemoteGroup({
+        userId: data.userId,
+        groupSlugOrId: data.groupSlugOrId,
+        syncMode: data.syncMode,
         bypassCache: data.bypassCache ?? true,
         onProgress: async (progress) => {
           await job.updateProgress(progress);

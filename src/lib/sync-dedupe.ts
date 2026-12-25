@@ -167,6 +167,28 @@ export function buildChannelSyncJobId(channelInput: string): string {
   return `sync-channel-${normalizeChannelSyncLockKey(channelInput)}`;
 }
 
+/**
+ * Normalizes an Are.na group URL, slug, or numeric ID into a stable BullMQ-safe key.
+ */
+export function normalizeGroupSyncLockKey(groupInput: string): string {
+  const trimmed = groupInput.trim().toLowerCase();
+  const withoutProtocol = trimmed
+    .replace(/^https?:\/\/(www\.)?are\.na\/group\//, "")
+    .replace(/^https?:\/\/(www\.)?are\.na\//, "");
+  const withoutQuery = withoutProtocol.split(/[?#]/)[0] ?? "";
+  const segments = withoutQuery.split("/").filter(Boolean);
+  const canonical = segments.length > 0 ? segments[segments.length - 1] : trimmed;
+  return canonical.replace(/[^a-z0-9_-]/g, "_").slice(0, 96) || "group";
+}
+
+export function buildGroupSyncJobId(
+  userId: string,
+  groupInput: string
+): string {
+  const safeUser = userId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48) || "user";
+  return `sync-group-${safeUser}-${normalizeGroupSyncLockKey(groupInput)}`;
+}
+
 export function buildBlockMirrorJobId(arenaBlockId: number): string {
   return `bridge-block-${Math.trunc(arenaBlockId)}`;
 }

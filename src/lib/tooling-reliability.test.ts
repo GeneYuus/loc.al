@@ -48,13 +48,15 @@ describe("Container RAM-Safety, ESLint Isolation & Verification Lock Hardening",
     );
   });
 
-  it("serializes lint and preview build behind scripts/task-lock.mjs and trims dev webpack cache under DISABLE_HMR", () => {
+  it("serializes lint, typecheck, test, and preview build behind scripts/task-lock.mjs and trims non-Docker webpack cache", () => {
     const pkg = JSON.parse(
       fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")
     ) as { scripts: Record<string, string> };
     assert.equal(pkg.scripts.lint, "node scripts/run-eslint.mjs");
     assert.equal(pkg.scripts.build, "node scripts/run-next-build.mjs");
     assert.equal(pkg.scripts.dev, "node scripts/run-next-dev.mjs");
+    assert.equal(pkg.scripts.typecheck, "node scripts/run-typecheck.mjs");
+    assert.equal(pkg.scripts.test, "node scripts/run-tests.mjs");
 
     const buildScript = fs.readFileSync(
       path.join(REPO_ROOT, "scripts/run-next-build.mjs"),
@@ -63,11 +65,25 @@ describe("Container RAM-Safety, ESLint Isolation & Verification Lock Hardening",
     assert.match(buildScript, /withTaskLock\('build'/);
     assert.match(buildScript, /applyHeapCap/);
 
+    const typecheckScript = fs.readFileSync(
+      path.join(REPO_ROOT, "scripts/run-typecheck.mjs"),
+      "utf8"
+    );
+    assert.match(typecheckScript, /withTaskLock\('typecheck'/);
+    assert.match(typecheckScript, /applyHeapCap/);
+
+    const testScript = fs.readFileSync(
+      path.join(REPO_ROOT, "scripts/run-tests.mjs"),
+      "utf8"
+    );
+    assert.match(testScript, /withTaskLock\('test'/);
+    assert.match(testScript, /applyHeapCap/);
+
     const devScript = fs.readFileSync(
       path.join(REPO_ROOT, "scripts/run-next-dev.mjs"),
       "utf8"
     );
-    assert.match(devScript, /applyHeapCap\(process\.env, '1536'\)/);
+    assert.match(devScript, /applyHeapCap\(process\.env, '896'/);
     assert.match(devScript, /SIGTERM/);
 
     const nextConfig = fs.readFileSync(
@@ -77,7 +93,11 @@ describe("Container RAM-Safety, ESLint Isolation & Verification Lock Hardening",
     assert.match(nextConfig, /onDemandEntries:/);
     assert.match(
       nextConfig,
-      /if \(dev && process\.env\.DISABLE_HMR === 'true'\)[\s\S]*?config\.cache = false;/
+      /if \(!isDockerBuild\)[\s\S]*?config\.cache = false;/
+    );
+    assert.match(
+      nextConfig,
+      /if \(!dev && !isDockerBuild\)[\s\S]*?config\.optimization\.minimize = false;/
     );
   });
 });

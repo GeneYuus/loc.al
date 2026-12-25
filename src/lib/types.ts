@@ -262,6 +262,33 @@ export interface LocalChannelImportStatus {
   bridgeSyncMode?: BridgeSyncMode;
 }
 
+export interface LocalGroupImportStatus {
+  imported: true;
+  mirroredGroupId: string;
+  bridgeSyncMode: BridgeSyncMode;
+  mirroredChannelCount: number;
+  totalChannelCount: number;
+  lastSyncedAt: string | null;
+}
+
+export interface MirroredGroupSummary {
+  id: string;
+  arenaGroupId: number;
+  slug: string;
+  name: string;
+  descriptionMd: string | null;
+  avatarPath: string | null;
+  ownerSlug: string | null;
+  ownerName: string | null;
+  memberCount: number;
+  channelCount: number;
+  mirroredChannelCount: number;
+  bridgeSyncMode: BridgeSyncMode;
+  lastSyncedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface BridgeRemoteBlockPreview {
   arenaBlockId: number;
   type: Exclude<BlockType, "Channel">;
@@ -353,6 +380,7 @@ export interface BridgeInspectResponse {
 export type BridgeJobName =
   | "bridge-block"
   | "sync-channel"
+  | "sync-group"
   | "push-to-arena"
   | "sync-user-pull"
   | "sync-user-push"
@@ -627,6 +655,7 @@ export interface SyncStatusResponse {
   };
   channels: ChannelSummary[];
   followedChannels?: ChannelSummary[];
+  mirroredGroups?: MirroredGroupSummary[];
   runs: SyncRunSummary[];
   conflicts: SyncConflictItem[];
   archivedConnections: ArchivedConnectionItem[];
@@ -869,6 +898,7 @@ export interface ArenaGroupSummary {
   canInvite: boolean;
   arenaUrl: string;
   updatedAt: string;
+  localImport?: LocalGroupImportStatus | null;
 }
 
 export interface ArenaGroupMemberSummary {
@@ -892,6 +922,7 @@ export interface ArenaGroupInviteSummary {
 export interface ArenaGroupsListResponse {
   connected: boolean;
   arenaUsername: string | null;
+  servedFromLocalCache?: boolean;
   groups: ArenaGroupSummary[];
   meta: {
     page: number;
@@ -905,6 +936,8 @@ export interface ArenaGroupsListResponse {
 export interface ArenaGroupDetailResponse {
   connected: boolean;
   writeEnabled: boolean;
+  servedFromLocalCache?: boolean;
+  notice?: string | null;
   group: ArenaGroupSummary;
   channels: BridgeRemoteChannelPreview[];
   blocks: BridgeRemoteBlockPreview[];

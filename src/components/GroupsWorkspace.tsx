@@ -3,17 +3,27 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowRight, ExternalLink, RefreshCw, Search } from "lucide-react";
+import { ArrowRight, Download, ExternalLink, RefreshCw, Search } from "lucide-react";
 import { ArenaIcon } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import {
   InfiniteScrollSentinel,
   useInfiniteScrollBatch,
 } from "@/components/InfiniteScrollSentinel";
+import { MirroredStatusBadge } from "@/components/MirroredStatusBadge";
 import { ProgressiveBlockImage } from "@/components/ProgressiveBlockImage";
-import { safeReadJson } from "@/lib/route-cache";
-import type { ArenaGroupsListResponse, ArenaGroupSummary } from "@/lib/types";
+import { invalidateRouteCache, safeReadJson } from "@/lib/route-cache";
+import type {
+  ArenaGroupsListResponse,
+  ArenaGroupSummary,
+  LocalGroupImportStatus,
+  MirroredGroupSummary,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
+import {
+  emitVaultMutation,
+  subscribeVaultMutation,
+} from "@/lib/vault-events";
 
 const PAGE_SIZE = 24;
 
@@ -29,12 +39,14 @@ function appendUniqueGroups(
 
 export function GroupsWorkspace() {
   const router = useRouter();
-  const { authenticated, loading: authLoading } = useAuth();
+  const { authenticated, loading: authLoading, promptSignIn } = useAuth();
 
   const [groups, setGroups] = useState<ArenaGroupSummary[]>([]);
   const [connected, setConnected] = useState(false);
+  const [servedFromLocalCache, setServedFromLocalCache] = useState(false);
   const [arenaUsername, setArenaUsername] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
@@ -42,6 +54,12 @@ export function GroupsWorkspace() {
   const [hasMoreRemote, setHasMoreRemote] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [slugLookup, setSlugLookup] = useState("");
+  const [mirroringGroupSlug, setMirroringGroupSlug] = useState<string | null>(
+    null
+  );
+  const [mirroredGroupsMap, setMirroredGroupsMap] = useState<
+    Record<number, LocalGroupImportStatus>
+  >({});
 
   const requestKey = `${authenticated}|${reloadTick}`;
   const loading = authLoading || loadedKey !== requestKey;
@@ -82,6 +100,7 @@ export function GroupsWorkspace() {
         }
         setError(null);
         setConnected(Boolean(data.connected));
+        setServedFromLocalCache(Boolean(data.servedFromLocalCache));
         setArenaUsername(data.arenaUsername ?? null);
         setNotice(data.notice ?? null);
         const list = data.groups ?? [];
@@ -107,6 +126,18 @@ export function GroupsWorkspace() {
       controller.abort();
     };
   }, [authLoading, requestKey]);
+
+  useEffect(() => {
+    return subscribeVaultMutation((detail) => {
+      if (
+        detail.kind === "mirror-updated" ||
+        detail.kind === "mirror-removed" ||
+        detail.kind === "sync-completed"
+      ) {
+        setReloadTick((t) => t + 1);
+      }
+    });
+  }, []);
 
   const groupsBatch = useInfiniteScrollBatch(
     groups.length,
@@ -185,6 +216,67 @@ export function GroupsWorkspace() {
     router.push(`/groups/${encodeURIComponent(cleaned)}`);
   };
 
+  const handleMirrorGroup = async (group: ArenaGroupSummary) => {
+    if (!authenticated) {
+      promptSignIn("mirror an Are.na group locally");
+      return;
+    }
+    setMirroringGroupSlug(group.slug);
+    setError(null);
+    try {
+      const res = await fetch("/api/bridge/mirror-group", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          groupInput: group.slug,
+          syncMode: "pull_mirror",
+        }),
+      });
+      const json = await safeReadJson<{
+        group?: MirroredGroupSummary;
+        error?: string;
+      }>(res);
+      if (res.status === 401) {
+        promptSignIn("mirror an Are.na group locally");
+        return;
+      }
+      if (!res.ok) {
+        setError(json?.error ?? "Failed to mirror Are.na group.");
+        return;
+      }
+      setMirroredGroupsMap((prev) => ({
+        ...prev,
+        [group.id]: {
+          imported: true,
+          mirroredGroupId: json?.group?.id ?? "",
+          bridgeSyncMode: json?.group?.bridgeSyncMode ?? "pull_mirror",
+          mirroredChannelCount: json?.group?.mirroredChannelCount ?? 0,
+          totalChannelCount: Math.max(
+            json?.group?.channelCount ?? 0,
+            group.channelCount
+          ),
+          lastSyncedAt: json?.group?.lastSyncedAt ?? new Date().toISOString(),
+        },
+      }));
+      invalidateRouteCache("/api/arena/groups");
+      invalidateRouteCache("/api/arena/following");
+      invalidateRouteCache("/api/sync/status");
+      invalidateRouteCache("/api/channels");
+      invalidateRouteCache("/api/users");
+      invalidateRouteCache("/api/search");
+      emitVaultMutation({ kind: "mirror-updated" });
+      setBanner(
+        json?.group
+          ? `Mirrored “${group.name}” (${json.group.mirroredChannelCount}/${json.group.channelCount} channels · auto-refreshes via Autopilot).`
+          : `Queued mirroring for “${group.name}” (auto-refreshes via Autopilot).`
+      );
+    } catch {
+      setError("Network error while mirroring Are.na group.");
+    } finally {
+      setMirroringGroupSlug(null);
+    }
+  };
+
   const visibleGroups = groups.slice(0, groupsBatch.visibleCount);
 
   return (
@@ -256,6 +348,37 @@ export function GroupsWorkspace() {
           </div>
         </header>
 
+        {servedFromLocalCache && (
+          <div
+            role="status"
+            className="mt-6 flex flex-wrap items-center justify-between gap-2 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-4 py-2.5 text-xs text-arena-fg-muted"
+          >
+            <span>
+              {notice ||
+                "Are.na is unreachable — showing locally mirrored groups."}
+            </span>
+            <button
+              type="button"
+              onClick={() => setReloadTick((t) => t + 1)}
+              className="cursor-pointer font-medium text-arena-fg hover:underline"
+            >
+              Retry live
+            </button>
+          </div>
+        )}
+
+        {banner && (
+          <div className="mt-6 flex items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border border-arena-open-border bg-arena-open-bg px-4 py-2.5 text-xs text-arena-open-fg">
+            <span className="arena-wrap-anywhere">{banner}</span>
+            <Link
+              href="/settings?section=sync"
+              className="shrink-0 font-medium underline underline-offset-2"
+            >
+              Sync Settings
+            </Link>
+          </div>
+        )}
+
         {error && (
           <div className="mt-6 rounded-[var(--arena-radius-1)] border border-arena-private-border bg-arena-private-bg px-4 py-3 text-xs text-arena-private-fg">
             {error}
@@ -266,7 +389,7 @@ export function GroupsWorkspace() {
           <p className="py-16 text-center text-sm text-arena-fg-muted">
             Loading Are.na groups...
           </p>
-        ) : !connected ? (
+        ) : !connected && groups.length === 0 ? (
           <section className="mx-auto my-12 max-w-lg rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface p-6 text-center sm:p-8">
             <h2 className="text-base font-medium text-arena-fg">
               Connect Are.na to list groups
@@ -350,20 +473,53 @@ export function GroupsWorkspace() {
                     )}
                   </div>
 
-                  <div className="mt-5 flex items-center justify-between gap-3 border-t border-arena-border pt-3 text-xs text-arena-fg-muted">
+                  <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-arena-border pt-3 text-xs text-arena-fg-muted">
                     <span className="arena-mono-axis">
                       {group.channelCount}{" "}
                       {group.channelCount === 1 ? "channel" : "channels"} ·{" "}
                       {group.memberCount}{" "}
                       {group.memberCount === 1 ? "member" : "members"}
                     </span>
-                    <Link
-                      href={`/groups/${encodeURIComponent(group.slug)}`}
-                      className="inline-flex shrink-0 items-center gap-1 font-medium text-arena-fg hover:underline"
-                    >
-                      <span>Open</span>
-                      <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                    </Link>
+                    <div className="flex shrink-0 items-center gap-3">
+                      {(() => {
+                        const effectiveImport =
+                          mirroredGroupsMap[group.id] ??
+                          group.localImport ??
+                          null;
+                        if (effectiveImport?.imported) {
+                          return (
+                            <MirroredStatusBadge
+                              mode={effectiveImport.bridgeSyncMode}
+                              compact
+                              countLabel={`· ${effectiveImport.mirroredChannelCount}/${effectiveImport.totalChannelCount} ch`}
+                            />
+                          );
+                        }
+                        if (servedFromLocalCache) return null;
+                        return (
+                          <button
+                            type="button"
+                            disabled={mirroringGroupSlug === group.slug}
+                            onClick={() => void handleMirrorGroup(group)}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2 py-0.5 text-[11px] font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
+                          >
+                            <Download className="h-3 w-3" aria-hidden="true" />
+                            <span>
+                              {mirroringGroupSlug === group.slug
+                                ? "Mirroring…"
+                                : "Mirror"}
+                            </span>
+                          </button>
+                        );
+                      })()}
+                      <Link
+                        href={`/groups/${encodeURIComponent(group.slug)}`}
+                        className="inline-flex shrink-0 items-center gap-1 font-medium text-arena-fg hover:underline"
+                      >
+                        <span>Open</span>
+                        <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                      </Link>
+                    </div>
                   </div>
                 </article>
               ))}

@@ -39,6 +39,7 @@ import { isDemoModeEnabled } from "@/lib/demo-mode";
 import { getDemoProfile } from "@/lib/demo-store";
 import { annotateRemoteLocalImports } from "@/lib/local-import-lookup";
 import { BLOCK_SUMMARY_COLUMNS } from "@/lib/serializers";
+import { enqueueSyncChannel } from "@/lib/queue";
 import { reconcileOwnerCollaborativeChannelsFromArena } from "@/lib/sync-engine";
 import { normalizeUsernameParam } from "@/lib/url-utils";
 import type {
@@ -55,6 +56,7 @@ export const dynamic = "force-dynamic";
 const REMOTE_PROFILE_TIMEOUT_MS = 6_000;
 const OWNER_ARENA_ENRICH_TIMEOUT_MS = 3_500;
 const OWNER_SOCIAL_STALE_MS = 10 * 60 * 1000;
+const OWNER_COLLAB_STALE_MS = 60 * 1000;
 const DEFAULT_PROFILE_BLOCKS_PER = 48;
 const MAX_PROFILE_BLOCKS_PER = 200;
 
@@ -1038,7 +1040,7 @@ export async function GET(
           ownerCollabReconciledAt.get(user.id) ?? Number.NaN;
         const collabStale =
           !Number.isFinite(lastCollabReconcileMs) ||
-          Date.now() - lastCollabReconcileMs > OWNER_SOCIAL_STALE_MS;
+          Date.now() - lastCollabReconcileMs > OWNER_COLLAB_STALE_MS;
         const needsOwnerRefresh =
           !localSocial?.hasSnapshot ||
           !ownerAvatarPath ||
@@ -1152,8 +1154,18 @@ export async function GET(
                   myArenaUserId: liveId,
                   client,
                 })
-                  .then(() => {
+                  .then((res) => {
                     ownerCollabReconciledAt.set(capturedUserId, Date.now());
+                    for (const target of res.newlyRegisteredChannels.slice(0, 12)) {
+                      void enqueueSyncChannel({
+                        channelInput:
+                          target.arenaSlug || String(target.arenaChannelId),
+                        targetLocalChannelId: target.id,
+                        syncMode: "pull_mirror",
+                        actorUserId: capturedUserId,
+                        bypassCache: true,
+                      }).catch(() => undefined);
+                    }
                   })
                   .catch(() => undefined);
               }

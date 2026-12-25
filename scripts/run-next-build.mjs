@@ -40,6 +40,7 @@ if (isDockerBuild) {
   // Full production Docker build: output='standalone', .next distDir, 4GB+ heap
   const dockerEnv = applyHeapCap(process.env, process.env.NODE_BUILD_HEAP_MB || '4096', {
     stripSourceMaps: false,
+    semiSpaceMb: null,
   });
   const buildResult = runNodeBin(localNextBin, 'next', ['build', ...extraArgs], dockerEnv);
   if (buildResult.error) {
@@ -50,13 +51,15 @@ if (isDockerBuild) {
 }
 
 // Memory-safe, lock-serialized preview build:
-// 1. Acquire shared verify lock so concurrent `lint` and `build` never overlap in RAM.
-// 2. Enforce real V8 heap caps (overriding container-default --max-old-space-size=3072).
+// 1. Acquire shared verify lock so concurrent `typecheck`, `test`, `lint`, and `build` never overlap in RAM.
+// 2. Enforce real V8 heap caps + compact semi-space (overriding container-default --max-old-space-size=3072).
 // 3. Run strict TypeScript check sequentially FIRST (`--incremental false`) so tsc exits & frees 100% of its RAM before Webpack starts.
 // 4. Build into an isolated `.next-build` directory (never corrupting the live dev server's `.next/`).
 // 5. Delete `.next-build` immediately afterward to reclaim memory-backed tmpfs RAM.
 const exitCode = withTaskLock('build', () => {
-  const tscEnv = applyHeapCap(process.env, '1024');
+  cleanupIsolatedDist();
+
+  const tscEnv = applyHeapCap(process.env, '1024', { semiSpaceMb: '16' });
   const tscResult = runNodeBin(
     localTscBin,
     'tsc',
@@ -71,8 +74,6 @@ const exitCode = withTaskLock('build', () => {
     return tscResult.status ?? 1;
   }
 
-  cleanupIsolatedDist();
-
   try {
     const buildEnv = applyHeapCap(
       {
@@ -81,7 +82,8 @@ const exitCode = withTaskLock('build', () => {
         NEXT_DIST_DIR: isolatedDistDir,
         SKIP_NEXT_TYPECHECK: 'true',
       },
-      '1280'
+      '1152',
+      { semiSpaceMb: '16' }
     );
     const buildResult = runNodeBin(localNextBin, 'next', ['build', ...extraArgs], buildEnv);
     if (buildResult.error) {

@@ -53,6 +53,10 @@ import {
   safeReadJson,
   scheduleRoutePrefetch,
 } from "@/lib/route-cache";
+import {
+  consumeInitialDocumentRefresh,
+  runOwnerProfilePageRefreshSync,
+} from "@/lib/page-refresh-sync";
 import { computeIsViewingOwnProfile } from "@/lib/profile-access";
 import type { ChannelVisibility } from "@/lib/tokens";
 import type {
@@ -1235,6 +1239,44 @@ export function ProfileWorkspace({
   );
   const showFollowingTab =
     Boolean(data) && data?.user.username.toLowerCase() !== "arena-external";
+
+  useEffect(() => {
+    if (
+      !authenticated ||
+      !isArenaConnected ||
+      !isViewingOwnProfile ||
+      isRemoteArenaProfile ||
+      !data?.user.username
+    ) {
+      return;
+    }
+    const handle = data.user.username;
+    if (
+      !consumeInitialDocumentRefresh(
+        `profile:${handle.toLowerCase()}`,
+        pathname
+      )
+    ) {
+      return;
+    }
+    const controller = new AbortController();
+    void runOwnerProfilePageRefreshSync({
+      username: handle,
+      authenticated,
+      arenaConnected: isArenaConnected,
+      signal: controller.signal,
+    });
+    return () => {
+      controller.abort();
+    };
+  }, [
+    authenticated,
+    data?.user.username,
+    isArenaConnected,
+    isRemoteArenaProfile,
+    isViewingOwnProfile,
+    pathname,
+  ]);
 
   return (
     <div className="min-h-screen bg-arena-bg text-arena-fg">

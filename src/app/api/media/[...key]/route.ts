@@ -10,6 +10,7 @@ import {
   channels,
   connections,
   discoveryItems,
+  mirroredGroups,
   users,
 } from "@/db/schema";
 import {
@@ -289,12 +290,17 @@ async function resolveProductionMediaAccess(
 
   if (references.length === 0) {
     const isDiscoveryPath = normalizedKey.startsWith("discovery-cache/");
-    const [avatarMatch, discoveryThumbMatch, discoveryAssetMatch] =
+    const [avatarMatch, groupAvatarMatch, discoveryThumbMatch, discoveryAssetMatch] =
       await Promise.all([
         db
           .select({ id: users.id })
           .from(users)
           .where(inArray(users.avatarPath, keyCandidates))
+          .limit(1),
+        db
+          .select({ id: mirroredGroups.id })
+          .from(mirroredGroups)
+          .where(inArray(mirroredGroups.avatarPath, keyCandidates))
           .limit(1),
         isDiscoveryPath
           ? db
@@ -314,7 +320,7 @@ async function resolveProductionMediaAccess(
           : Promise.resolve([]),
       ]);
 
-    const isUserAvatar = Boolean(avatarMatch[0]);
+    const isUserAvatar = Boolean(avatarMatch[0] || groupAvatarMatch[0]);
     const isDiscoveryCache = Boolean(
       discoveryThumbMatch[0] || discoveryAssetMatch[0]
     );

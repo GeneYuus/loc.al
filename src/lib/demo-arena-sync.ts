@@ -11,6 +11,7 @@ import {
 } from "@/lib/arena-v3-client";
 import {
   detectArenaRemoteCollaboratorCanAdd,
+  detectExplicitArenaCollaboratorFromRemoteChannel,
   discoverArenaUserProfileChannels,
 } from "@/lib/channel-collaborators";
 import {
@@ -516,6 +517,20 @@ export async function refreshDemoArenaChannel(params: {
     myArenaSlug: connSummary?.arenaUsername ?? null,
   });
 
+  if (upserted.channel.isOwnChannel === false) {
+    const explicitCollab = detectExplicitArenaCollaboratorFromRemoteChannel(
+      remoteChannel as unknown as Parameters<
+        typeof detectExplicitArenaCollaboratorFromRemoteChannel
+      >[0]
+    );
+    if (explicitCollab.isCollaborator) {
+      await upsertDemoChannelCollaborator({
+        channelId: upserted.channel.id,
+        canAddBlocks: explicitCollab.canAddBlocks,
+      });
+    }
+  }
+
   await repairDemoBlocks().catch(() => undefined);
 
   return {
@@ -527,4 +542,118 @@ export async function refreshDemoArenaChannel(params: {
     lastSyncedAt: upserted.channel.lastSyncedAt ?? new Date().toISOString(),
   };
 }
+
+/**
+ * Discovers and reconciles collaborative channels for the connected Demo Mode
+ * owner directly from Are.na, pulling initial blocks for any newly discovered
+ * collaborative channel so it renders immediately on the Profile Channels tab.
+ */
+export async function reconcileDemoOwnerCollaborativeChannels(params: {
+  arenaUsername: string;
+  myArenaUserId?: number | null;
+  client: ArenaV3Client;
+  maxNewChannelPulls?: number;
+}): Promise<{
+  discoveredCount: number;
+  reconciledCollaborators: number;
+  newlyDiscoveredChannels: number;
+}> {
+  const discovered = await discoverArenaUserProfileChannels<ArenaChannel>(
+    params.client,
+    params.arenaUsername,
+    {
+      per: 50,
+      maxUserPages: 3,
+      maxSearchPages: 2,
+      maxGroups: 15,
+      maxGroupPages: 2,
+      pageDelayMs: 0,
+    }
+  );
+
+  if (discovered.channels.length === 0) {
+    return {
+      discoveredCount: 0,
+      reconciledCollaborators: 0,
+      newlyDiscoveredChannels: 0,
+    };
+  }
+
+  const existingChannelMap = await getDemoChannelSyncMap();
+  const maxNewPulls = Math.max(1, params.maxNewChannelPulls ?? 6);
+  let reconciledCollaborators = 0;
+  let newlyDiscoveredChannels = 0;
+
+  for (const remoteChannel of discovered.channels) {
+    if (!isArenaChannelObject(remoteChannel)) continue;
+    const normalized = normalizeRemoteChannel(remoteChannel);
+    const isExternal =
+      (typeof params.myArenaUserId === "number" &&
+        normalized.ownerArenaUserId !== null &&
+        normalized.ownerArenaUserId !== params.myArenaUserId) ||
+      (Boolean(normalized.ownerSlug) &&
+        normalized.ownerSlug?.toLowerCase() !==
+          params.arenaUsername.trim().toLowerCase());
+
+    if (!isExternal) continue;
+
+    const existing = existingChannelMap.get(remoteChannel.id);
+    if (existing) {
+      await upsertDemoChannelCollaborator({
+        channelId: existing.id,
+        canAddBlocks: detectArenaRemoteCollaboratorCanAdd(remoteChannel, {
+          fromUserProfileContents: true,
+        }),
+      });
+      reconciledCollaborators += 1;
+      continue;
+    }
+
+    if (newlyDiscoveredChannels >= maxNewPulls) {
+      continue;
+    }
+
+    const remoteBlocks: BridgeRemoteBlockPreview[] = [];
+    try {
+      const contentsRes = await params.client.channels.contents(
+        remoteChannel.id,
+        {
+          per: DEMO_SYNC_BLOCKS_PER_CHANNEL,
+          sort: "position_desc",
+        }
+      );
+      for (const entry of contentsRes.data ?? []) {
+        if (isArenaBlockObject(entry)) {
+          remoteBlocks.push(normalizeRemoteBlock(entry));
+        }
+      }
+    } catch {
+      // Still register the collaborative channel even if block fetch fails
+    }
+
+    const upserted = await upsertDemoArenaChannelAndBlocks({
+      channel: normalized,
+      blocks: remoteBlocks,
+      syncMode: "pull_mirror",
+      myArenaUserId: params.myArenaUserId ?? null,
+      myArenaSlug: params.arenaUsername,
+    });
+
+    await upsertDemoChannelCollaborator({
+      channelId: upserted.channel.id,
+      canAddBlocks: detectArenaRemoteCollaboratorCanAdd(remoteChannel, {
+        fromUserProfileContents: true,
+      }),
+    });
+    reconciledCollaborators += 1;
+    newlyDiscoveredChannels += 1;
+  }
+
+  return {
+    discoveredCount: discovered.channels.length,
+    reconciledCollaborators,
+    newlyDiscoveredChannels,
+  };
+}
+
 

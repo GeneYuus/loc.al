@@ -171,6 +171,7 @@ export async function GET(request: NextRequest) {
           await annotateRemoteLocalImports({
             viewerUserId,
             channels: localGraph.channels,
+            groups: localGraph.groups,
           }).catch(() => undefined);
 
           const payload: ArenaFollowingResponse = {
@@ -249,6 +250,7 @@ export async function GET(request: NextRequest) {
     await annotateRemoteLocalImports({
       viewerUserId,
       channels,
+      groups,
     }).catch(() => undefined);
 
     const payload: ArenaFollowingResponse = {

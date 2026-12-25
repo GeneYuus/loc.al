@@ -464,6 +464,33 @@ const STARTUP_DDL_STATEMENTS: readonly string[] = [
      AND (c.arena_connection_id IS NOT NULL OR c.sync_state IN ('synced', 'archived_local_only'));`,
   `UPDATE channels SET position_order_version = 2 WHERE position_order_version < 2;`,
   `ALTER TABLE channels ALTER COLUMN position_order_version SET DEFAULT 2;`,
+  `CREATE TABLE IF NOT EXISTS mirrored_groups (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    arena_group_id integer NOT NULL,
+    slug text NOT NULL,
+    name text NOT NULL,
+    description_md text,
+    avatar_path text,
+    owner_slug text,
+    owner_name text,
+    member_count integer NOT NULL DEFAULT 0,
+    channel_count integer NOT NULL DEFAULT 0,
+    bridge_sync_mode bridge_sync_mode NOT NULL DEFAULT 'pull_mirror',
+    last_synced_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+  );`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS mirrored_groups_user_arena_group_unique_idx ON mirrored_groups(user_id, arena_group_id);`,
+  `CREATE INDEX IF NOT EXISTS mirrored_groups_user_slug_idx ON mirrored_groups(user_id, slug);`,
+  `CREATE INDEX IF NOT EXISTS mirrored_groups_avatar_path_idx ON mirrored_groups(avatar_path);`,
+  `CREATE TABLE IF NOT EXISTS mirrored_group_channels (
+    mirrored_group_id uuid NOT NULL REFERENCES mirrored_groups(id) ON DELETE CASCADE,
+    channel_id uuid NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    added_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (mirrored_group_id, channel_id)
+  );`,
+  `CREATE INDEX IF NOT EXISTS mirrored_group_channels_channel_id_idx ON mirrored_group_channels(channel_id);`,
 ];
 
 /**

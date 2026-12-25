@@ -3,10 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { applyHeapCap } from './task-lock.mjs';
 
-// Override container-default --max-old-space-size=3072 + --enable-source-maps while giving
-// Next.js 15 dev Webpack compilation enough heap headroom (1536 MB) across all 50+ components
-// so cold start and multi-route navigation never OOM-crash in 4 GB / 0-swap containers.
-const env = applyHeapCap(process.env, '1536');
+// Override container-default --max-old-space-size=3072 + --enable-source-maps and keep
+// Next.js 15 dev server RSS bounded (896 MB heap + 16 MB semi-space) so 4 GB / 0-swap
+// containers preserve ~2 GB of headroom for typechecks, tests, lint, and preview builds.
+const env = applyHeapCap(process.env, '896', { semiSpaceMb: '16' });
 
 const localNextBin = path.join(process.cwd(), 'node_modules', 'next', 'dist', 'bin', 'next');
 const args = process.argv.slice(2);

@@ -23,8 +23,8 @@ const nextConfig: NextConfig = {
     ? { output: 'standalone' as const }
     : {
         onDemandEntries: {
-          maxInactiveAge: 15_000,
-          pagesBufferLength: 2,
+          maxInactiveAge: 10_000,
+          pagesBufferLength: 1,
         },
       }),
   productionBrowserSourceMaps: false,
@@ -95,12 +95,21 @@ const nextConfig: NextConfig = {
       config.watchOptions = {
         ignored: /.*/,
       };
-      // With HMR disabled in memory-constrained containers, Webpack's pack cache wastes hundreds of MB of RAM & tmpfs.
-      config.cache = false;
     }
-    // Avoid retaining webpack pack caches in RAM during preview builds on memory-constrained containers.
-    if (!dev && !isDockerBuild) {
+    // Always disable Webpack's persistent pack cache in non-Docker preview containers
+    // (even when DISABLE_HMR is not exported in env) to save hundreds of MB of RAM & tmpfs.
+    if (!isDockerBuild) {
       config.cache = false;
+      config.parallelism = 1;
+    }
+    // For throwaway non-Docker preview builds (.next-build is deleted immediately after verification),
+    // skip heavy JS minification and source-map retention while preserving full module resolution,
+    // bundling, RSC/Client boundary validation, and route compilation.
+    if (!dev && !isDockerBuild) {
+      config.devtool = false;
+      if (config.optimization) {
+        config.optimization.minimize = false;
+      }
     }
     return config;
   },

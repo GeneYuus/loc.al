@@ -17,6 +17,10 @@ import { UploadProgressToast } from "@/components/UploadProgressToast";
 import { useHasFullscreenOverlay } from "@/hooks/use-floating-layer";
 import { useGlobalShortcuts } from "@/hooks/use-global-shortcuts";
 import { dismissAllFloatingLayers } from "@/lib/floating-layer";
+import {
+  getInitialDocumentPathname,
+  runGlobalPageRefreshSync,
+} from "@/lib/page-refresh-sync";
 import type { ChannelSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -206,8 +210,28 @@ const UnifiedToastStack = React.memo(function UnifiedToastStack() {
 export function AppChrome({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { authenticated } = useAuth();
+  const { authenticated, loading: authLoading, arenaConnection } = useAuth();
   const topBarShortcutsRef = useRef<TopBarShortcutsHandle | null>(null);
+  const bootRefreshTriggeredRef = useRef(false);
+
+  useEffect(() => {
+    getInitialDocumentPathname(pathname);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (authLoading || bootRefreshTriggeredRef.current) return;
+    if (!authenticated || !arenaConnection?.connected) return;
+    bootRefreshTriggeredRef.current = true;
+    const controller = new AbortController();
+    void runGlobalPageRefreshSync({
+      authenticated,
+      arenaConnected: Boolean(arenaConnection?.connected),
+      signal: controller.signal,
+    });
+    return () => {
+      controller.abort();
+    };
+  }, [authLoading, authenticated, arenaConnection?.connected]);
 
   useEffect(() => {
     dismissAllFloatingLayers();

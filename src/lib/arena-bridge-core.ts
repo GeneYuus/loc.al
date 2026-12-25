@@ -50,6 +50,7 @@ import {
 } from "@/lib/arena-v3-client";
 import {
   detectArenaRemoteCollaboratorCanAdd,
+  detectExplicitArenaCollaboratorFromRemoteChannel,
   upsertChannelCollaborator,
 } from "@/lib/channel-collaborators";
 import { isDemoModeEnabled } from "@/lib/demo-mode";
@@ -2525,27 +2526,20 @@ export async function syncArenaChannel(
         .where(eq(channels.id, localChannel.id));
     }
 
-    if (
-      isExternalChannel &&
-      params.actorUserId &&
-      (mappedVisibility === "private" ||
-        detectArenaRemoteCollaboratorCanAdd(
-          remoteChannel as unknown as Parameters<
-            typeof detectArenaRemoteCollaboratorCanAdd
-          >[0]
-        ))
-    ) {
-      await upsertChannelCollaborator({
-        channelId: localChannel.id,
-        userId: params.actorUserId,
-        canAddBlocks: detectArenaRemoteCollaboratorCanAdd(
-          remoteChannel as unknown as Parameters<
-            typeof detectArenaRemoteCollaboratorCanAdd
-          >[0],
-          { fromUserProfileContents: mappedVisibility === "private" }
-        ),
-        source: "arena_channel_sync",
-      });
+    if (isExternalChannel && params.actorUserId) {
+      const explicitCollab = detectExplicitArenaCollaboratorFromRemoteChannel(
+        remoteChannel as unknown as Parameters<
+          typeof detectExplicitArenaCollaboratorFromRemoteChannel
+        >[0]
+      );
+      if (explicitCollab.isCollaborator) {
+        await upsertChannelCollaborator({
+          channelId: localChannel.id,
+          userId: params.actorUserId,
+          canAddBlocks: explicitCollab.canAddBlocks,
+          source: "arena_channel_sync",
+        });
+      }
     }
 
     const [channelOwnerRow] = await db
@@ -2624,27 +2618,20 @@ export async function syncArenaChannel(
     localChannel = created;
   }
 
-  if (
-    isExternalChannel &&
-    params.actorUserId &&
-    (mappedVisibility === "private" ||
-      detectArenaRemoteCollaboratorCanAdd(
-        remoteChannel as unknown as Parameters<
-          typeof detectArenaRemoteCollaboratorCanAdd
-        >[0]
-      ))
-  ) {
-    await upsertChannelCollaborator({
-      channelId: localChannel.id,
-      userId: params.actorUserId,
-      canAddBlocks: detectArenaRemoteCollaboratorCanAdd(
-        remoteChannel as unknown as Parameters<
-          typeof detectArenaRemoteCollaboratorCanAdd
-        >[0],
-        { fromUserProfileContents: mappedVisibility === "private" }
-      ),
-      source: "arena_channel_sync",
-    });
+  if (isExternalChannel && params.actorUserId) {
+    const explicitCollab = detectExplicitArenaCollaboratorFromRemoteChannel(
+      remoteChannel as unknown as Parameters<
+        typeof detectExplicitArenaCollaboratorFromRemoteChannel
+      >[0]
+    );
+    if (explicitCollab.isCollaborator) {
+      await upsertChannelCollaborator({
+        channelId: localChannel.id,
+        userId: params.actorUserId,
+        canAddBlocks: explicitCollab.canAddBlocks,
+        source: "arena_channel_sync",
+      });
+    }
   }
 
   const totalExpected = remoteChannel.counts?.contents ?? 0;

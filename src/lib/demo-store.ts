@@ -74,6 +74,8 @@ import type {
   LinkedChannelSummary,
   LocalBlockImportStatus,
   LocalChannelImportStatus,
+  LocalGroupImportStatus,
+  MirroredGroupSummary,
   OwnershipRepairResult,
   ProfileApiSortMode,
   ProfileResponse,
@@ -224,6 +226,24 @@ interface DemoChannelCollaboratorRecord {
   canAddBlocks: boolean;
 }
 
+export interface DemoMirroredGroupRecord {
+  id: string;
+  arenaGroupId: number;
+  slug: string;
+  name: string;
+  descriptionMd: string | null;
+  avatarPath: string | null;
+  ownerSlug: string | null;
+  ownerName: string | null;
+  memberCount: number;
+  channelCount: number;
+  bridgeSyncMode: "pull_mirror" | "none";
+  channelIds: string[];
+  lastSyncedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 interface DemoStoreData {
   version: 1;
   user: DemoUserRecord;
@@ -238,6 +258,7 @@ interface DemoStoreData {
   dismissedFollowedArenaChannelIds?: number[];
   socialConnections?: DemoSocialConnectionRecord[];
   socialGraphSyncedAt?: string | null;
+  mirroredGroups?: DemoMirroredGroupRecord[];
 }
 
 export const DEMO_OWNER_ID = "00000000-0000-4000-8000-000000000001";
@@ -4245,6 +4266,7 @@ export async function getDemoSyncStatsAndChannels(): Promise<{
   };
   channels: ChannelSummary[];
   followedChannels: ChannelSummary[];
+  mirroredGroups: MirroredGroupSummary[];
 }> {
   const store = await ensureDemoStoreLoaded();
   const ownedChannelRecords = store.channels.filter(
@@ -4260,6 +4282,29 @@ export async function getDemoSyncStatsAndChannels(): Promise<{
 
   const followedChannels = followedChannelRecords
     .map((c) => toChannelSummary(store, c, false))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+  const existingChannelIds = new Set(store.channels.map((c) => c.id));
+  const mirroredGroups: MirroredGroupSummary[] = (store.mirroredGroups ?? [])
+    .map((g) => ({
+      id: g.id,
+      arenaGroupId: g.arenaGroupId,
+      slug: g.slug,
+      name: g.name,
+      descriptionMd: g.descriptionMd,
+      avatarPath: g.avatarPath,
+      ownerSlug: g.ownerSlug,
+      ownerName: g.ownerName,
+      memberCount: g.memberCount,
+      channelCount: Math.max(g.channelCount, g.channelIds.length),
+      mirroredChannelCount: g.channelIds.filter((cid) =>
+        existingChannelIds.has(cid)
+      ).length,
+      bridgeSyncMode: g.bridgeSyncMode,
+      lastSyncedAt: g.lastSyncedAt,
+      createdAt: g.createdAt,
+      updatedAt: g.updatedAt,
+    }))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
   let pullMirrorChannels = 0;
@@ -4311,6 +4356,7 @@ export async function getDemoSyncStatsAndChannels(): Promise<{
     },
     channels,
     followedChannels,
+    mirroredGroups,
   };
 }
 
@@ -4742,13 +4788,16 @@ export async function listDemoSocialConnections(options: {
 export async function lookupDemoLocalImports(params: {
   arenaChannelIds?: number[];
   arenaBlockIds?: number[];
+  arenaGroupIds?: number[];
 }): Promise<{
   channelsByArenaId: Map<number, LocalChannelImportStatus>;
   blocksByArenaId: Map<number, LocalBlockImportStatus>;
+  groupsByArenaId: Map<number, LocalGroupImportStatus>;
 }> {
   const store = await ensureDemoStoreLoaded();
   const channelsByArenaId = new Map<number, LocalChannelImportStatus>();
   const blocksByArenaId = new Map<number, LocalBlockImportStatus>();
+  const groupsByArenaId = new Map<number, LocalGroupImportStatus>();
 
   const channelIdSet = new Set(
     (params.arenaChannelIds ?? []).filter(
@@ -4815,5 +4864,314 @@ export async function lookupDemoLocalImports(params: {
     }
   }
 
-  return { channelsByArenaId, blocksByArenaId };
+  const groupIdSet = new Set(
+    (params.arenaGroupIds ?? []).filter((id) => Number.isFinite(id) && id > 0)
+  );
+  if (groupIdSet.size > 0) {
+    const existingChannelIds = new Set(store.channels.map((c) => c.id));
+    for (const grp of store.mirroredGroups ?? []) {
+      if (groupIdSet.has(grp.arenaGroupId)) {
+        const mirroredChannelCount = grp.channelIds.filter((cid) =>
+          existingChannelIds.has(cid)
+        ).length;
+        groupsByArenaId.set(grp.arenaGroupId, {
+          imported: true,
+          mirroredGroupId: grp.id,
+          bridgeSyncMode: grp.bridgeSyncMode,
+          mirroredChannelCount,
+          totalChannelCount: Math.max(grp.channelCount, mirroredChannelCount),
+          lastSyncedAt: grp.lastSyncedAt ?? grp.updatedAt ?? null,
+        });
+      }
+    }
+  }
+
+  return { channelsByArenaId, blocksByArenaId, groupsByArenaId };
+}
+
+function toDemoMirroredGroupSummary(
+  store: DemoStoreData,
+  record: DemoMirroredGroupRecord
+): MirroredGroupSummary {
+  const existingChannelIds = new Set(store.channels.map((c) => c.id));
+  const mirroredChannelCount = record.channelIds.filter((cid) =>
+    existingChannelIds.has(cid)
+  ).length;
+  return {
+    id: record.id,
+    arenaGroupId: record.arenaGroupId,
+    slug: record.slug,
+    name: record.name,
+    descriptionMd: record.descriptionMd,
+    avatarPath: record.avatarPath,
+    ownerSlug: record.ownerSlug,
+    ownerName: record.ownerName,
+    memberCount: record.memberCount,
+    channelCount: Math.max(record.channelCount, mirroredChannelCount),
+    mirroredChannelCount,
+    bridgeSyncMode: record.bridgeSyncMode,
+    lastSyncedAt: record.lastSyncedAt,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
+function toDemoArenaGroupSummary(
+  store: DemoStoreData,
+  record: DemoMirroredGroupRecord
+): ArenaGroupSummary {
+  const summary = toDemoMirroredGroupSummary(store, record);
+  const avatarUrl = record.avatarPath
+    ? record.avatarPath.startsWith("http://") ||
+      record.avatarPath.startsWith("https://")
+      ? record.avatarPath
+      : `/api/media/${record.avatarPath.replace(/^\/+/, "")}`
+    : null;
+  return {
+    id: record.arenaGroupId,
+    name: record.name,
+    slug: record.slug,
+    descriptionMd: record.descriptionMd,
+    avatarUrl,
+    initials: record.name.slice(0, 2).toUpperCase(),
+    ownerName: record.ownerName || record.ownerSlug || "are.na",
+    ownerSlug: record.ownerSlug || "arena",
+    channelCount: summary.channelCount,
+    memberCount: record.memberCount,
+    defaultRole: "member",
+    canManage: false,
+    canInvite: false,
+    arenaUrl: `https://www.are.na/group/${encodeURIComponent(record.slug)}`,
+    updatedAt: record.updatedAt,
+    localImport: {
+      imported: true,
+      mirroredGroupId: record.id,
+      bridgeSyncMode: record.bridgeSyncMode,
+      mirroredChannelCount: summary.mirroredChannelCount,
+      totalChannelCount: summary.channelCount,
+      lastSyncedAt: record.lastSyncedAt,
+    },
+  };
+}
+
+export async function upsertDemoMirroredGroup(input: {
+  arenaGroupId: number;
+  slug: string;
+  name: string;
+  descriptionMd?: string | null;
+  avatarPath?: string | null;
+  ownerSlug?: string | null;
+  ownerName?: string | null;
+  memberCount?: number;
+  channelCount?: number;
+  bridgeSyncMode?: "pull_mirror" | "none";
+  channelIds?: string[];
+  lastSyncedAt?: string | null;
+}): Promise<MirroredGroupSummary> {
+  const store = await ensureDemoStoreLoaded();
+  if (!Array.isArray(store.mirroredGroups)) {
+    store.mirroredGroups = [];
+  }
+  const nowIso = new Date().toISOString();
+  const existing = store.mirroredGroups.find(
+    (g) =>
+      g.arenaGroupId === input.arenaGroupId ||
+      g.slug.toLowerCase() === input.slug.toLowerCase()
+  );
+  const nextChannelIds = Array.from(
+    new Set([...(existing?.channelIds ?? []), ...(input.channelIds ?? [])])
+  );
+  const syncMode: "pull_mirror" | "none" =
+    input.bridgeSyncMode === "none" ? "none" : "pull_mirror";
+
+  if (existing) {
+    existing.arenaGroupId = input.arenaGroupId;
+    existing.slug = input.slug;
+    existing.name = input.name;
+    existing.descriptionMd = input.descriptionMd ?? null;
+    if (input.avatarPath !== undefined) {
+      existing.avatarPath = input.avatarPath;
+    }
+    existing.ownerSlug = input.ownerSlug ?? existing.ownerSlug;
+    existing.ownerName = input.ownerName ?? existing.ownerName;
+    existing.memberCount = input.memberCount ?? existing.memberCount;
+    existing.channelCount = Math.max(
+      input.channelCount ?? existing.channelCount,
+      nextChannelIds.length
+    );
+    existing.bridgeSyncMode = syncMode;
+    existing.channelIds = nextChannelIds;
+    existing.lastSyncedAt = input.lastSyncedAt ?? nowIso;
+    existing.updatedAt = nowIso;
+    await persistDemoStore(store);
+    return toDemoMirroredGroupSummary(store, existing);
+  }
+
+  const created: DemoMirroredGroupRecord = {
+    id: randomUUID(),
+    arenaGroupId: input.arenaGroupId,
+    slug: input.slug,
+    name: input.name,
+    descriptionMd: input.descriptionMd ?? null,
+    avatarPath: input.avatarPath ?? null,
+    ownerSlug: input.ownerSlug ?? null,
+    ownerName: input.ownerName ?? null,
+    memberCount: input.memberCount ?? 0,
+    channelCount: Math.max(input.channelCount ?? 0, nextChannelIds.length),
+    bridgeSyncMode: syncMode,
+    channelIds: nextChannelIds,
+    lastSyncedAt: input.lastSyncedAt ?? nowIso,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  store.mirroredGroups.push(created);
+  await persistDemoStore(store);
+  return toDemoMirroredGroupSummary(store, created);
+}
+
+export async function listDemoMirroredGroups(): Promise<{
+  summaries: MirroredGroupSummary[];
+  arenaGroups: ArenaGroupSummary[];
+}> {
+  const store = await ensureDemoStoreLoaded();
+  const records = [...(store.mirroredGroups ?? [])].sort((a, b) =>
+    b.updatedAt.localeCompare(a.updatedAt)
+  );
+  return {
+    summaries: records.map((r) => toDemoMirroredGroupSummary(store, r)),
+    arenaGroups: records.map((r) => toDemoArenaGroupSummary(store, r)),
+  };
+}
+
+export async function getDemoMirroredGroupBySlug(slug: string): Promise<{
+  group: ArenaGroupSummary;
+  channels: BridgeRemoteChannelPreview[];
+} | null> {
+  const store = await ensureDemoStoreLoaded();
+  const normalized = slug.trim().toLowerCase();
+  const record = (store.mirroredGroups ?? []).find(
+    (g) =>
+      g.slug.toLowerCase() === normalized ||
+      String(g.arenaGroupId) === normalized
+  );
+  if (!record) return null;
+
+  const blockCountByChannelId = new Map<string, number>();
+  for (const conn of store.connections) {
+    blockCountByChannelId.set(
+      conn.channelId,
+      (blockCountByChannelId.get(conn.channelId) ?? 0) + 1
+    );
+  }
+
+  const linkedIdSet = new Set(record.channelIds);
+  const channels: BridgeRemoteChannelPreview[] = store.channels
+    .filter((ch) => linkedIdSet.has(ch.id))
+    .map((ch) => {
+      const owner = resolveDemoUserById(store, ch.ownerId);
+      const ownerSlug = ch.ownerUsername || owner.username;
+      const blockCount = blockCountByChannelId.get(ch.id) ?? 0;
+      return {
+        arenaChannelId: ch.arenaChannelId ?? 0,
+        slug: ch.arenaSlug || ch.slug,
+        title: ch.title,
+        descriptionMd: ch.descriptionMd,
+        visibility: ch.visibility,
+        ownerName: owner.fullName || ownerSlug,
+        ownerSlug,
+        blockCount,
+        totalContents: blockCount,
+        arenaUrl: `https://www.are.na/${encodeURIComponent(ownerSlug)}/${encodeURIComponent(ch.arenaSlug || ch.slug)}`,
+        createdAt: ch.createdAt,
+        updatedAt: ch.updatedAt,
+        localImport: {
+          imported: true,
+          localChannelId: ch.id,
+          localChannelSlug: ch.slug,
+          localOwnerUsername: ownerSlug,
+          importedBlockCount: blockCount,
+          lastSyncedAt: ch.lastSyncedAt ?? ch.updatedAt ?? null,
+          bridgeSyncMode: ch.bridgeSyncMode,
+        },
+      };
+    });
+
+  return {
+    group: toDemoArenaGroupSummary(store, record),
+    channels,
+  };
+}
+
+export async function updateDemoMirroredGroupMode(
+  id: string,
+  bridgeSyncMode: "pull_mirror" | "none"
+): Promise<MirroredGroupSummary | null> {
+  const store = await ensureDemoStoreLoaded();
+  const target = (store.mirroredGroups ?? []).find((g) => g.id === id);
+  if (!target) return null;
+  target.bridgeSyncMode = bridgeSyncMode;
+  target.updatedAt = new Date().toISOString();
+  await persistDemoStore(store);
+  return toDemoMirroredGroupSummary(store, target);
+}
+
+export async function deleteDemoMirroredGroup(id: string): Promise<{
+  removed: boolean;
+  removedGroupId?: string;
+  removedGroupSlug?: string;
+  removedGroupName?: string;
+  removedChannelsCount?: number;
+  removedOrphanBlocks?: number;
+  preservedCollectedBlocks?: number;
+}> {
+  const store = await ensureDemoStoreLoaded();
+  const groups = store.mirroredGroups ?? [];
+  const idx = groups.findIndex((g) => g.id === id);
+  if (idx === -1) {
+    return { removed: false };
+  }
+
+  const [target] = groups.splice(idx, 1);
+  store.mirroredGroups = groups;
+
+  // Identify group-only external channels (not owned by the local user and not
+  // referenced by any remaining mirrored group) and remove them safely while
+  // preserving collected blocks.
+  const remainingGroupChannelIds = new Set<string>();
+  for (const other of groups) {
+    for (const cid of other.channelIds) {
+      remainingGroupChannelIds.add(cid);
+    }
+  }
+
+  const groupOnlyExternalChannelIds = target.channelIds.filter((cid) => {
+    if (remainingGroupChannelIds.has(cid)) return false;
+    const ch = store.channels.find((c) => c.id === cid);
+    return Boolean(ch && ch.ownerId !== store.user.id && ch.arenaChannelId);
+  });
+
+  await persistDemoStore(store);
+
+  let removedChannelsCount = 0;
+  let removedOrphanBlocks = 0;
+  let preservedCollectedBlocks = 0;
+
+  for (const chId of groupOnlyExternalChannelIds) {
+    const res = await removeDemoFollowedChannelMirror(chId);
+    if (res.removed) {
+      removedChannelsCount += 1;
+      removedOrphanBlocks += res.removedOrphanBlocks ?? 0;
+      preservedCollectedBlocks += res.preservedCollectedBlocks ?? 0;
+    }
+  }
+
+  return {
+    removed: true,
+    removedGroupId: target.id,
+    removedGroupSlug: target.slug,
+    removedGroupName: target.name,
+    removedChannelsCount,
+    removedOrphanBlocks,
+    preservedCollectedBlocks,
+  };
 }

@@ -2,11 +2,12 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
   Check,
   Copy,
+  Download,
   ExternalLink,
   KeyRound,
   RefreshCw,
@@ -31,11 +32,16 @@ import {
   MirrorChannelButton,
   refreshMirroredChannelFromArena,
 } from "@/components/MirrorChannelButton";
+import { MirroredStatusBadge } from "@/components/MirroredStatusBadge";
 import {
   SmoothBanner,
   SmoothViewStage,
   syncUrlInPlace,
 } from "@/components/SmoothTransitions";
+import {
+  consumeInitialDocumentRefresh,
+  runMirroredGroupPageRefreshSync,
+} from "@/lib/page-refresh-sync";
 import { buildCanonicalBlockId, buildUrlWithParams } from "@/lib/pagination";
 import {
   channelRouteKey,
@@ -54,8 +60,14 @@ import type {
   BlockSummary,
   BridgeJobStatus,
   BridgeRemoteChannelPreview,
+  LocalGroupImportStatus,
+  MirroredGroupSummary,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import {
+  emitVaultMutation,
+  subscribeVaultMutation,
+} from "@/lib/vault-events";
 
 type GroupTab = "contents" | "members" | "invite";
 type ContentFilter = "all" | "Channel" | "Block";
@@ -85,9 +97,10 @@ export interface GroupDetailWorkspaceProps {
 }
 
 export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
+  const pathname = usePathname();
   const searchParams = useSearchParams();
   const { openBlockModal } = useLightboxNav();
-  const { authenticated, promptSignIn } = useAuth();
+  const { authenticated, arenaConnection, promptSignIn } = useAuth();
 
   const rawTab = searchParams.get("tab");
   const urlTab: GroupTab =
@@ -198,6 +211,9 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
   const [mirroredChannelIds, setMirroredChannelIds] = useState<
     Record<number, boolean>
   >({});
+  const [mirroringGroup, setMirroringGroup] = useState(false);
+  const [optimisticGroupImport, setOptimisticGroupImport] =
+    useState<LocalGroupImportStatus | null>(null);
   const connectTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [openConnectBlockId, setOpenConnectBlockId] = useState<number | null>(
     null
@@ -213,6 +229,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
     if (cached?.data) {
       setData(cached.data);
       setInvite(cached.data.invite ?? null);
+      setOptimisticGroupImport(null);
       setLoadedPage(1);
       setHasMoreRemote(
         Boolean(cached.data.meta?.hasMorePages) &&
@@ -268,6 +285,7 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
       }
       setError(null);
       setData(detail);
+      setOptimisticGroupImport(null);
       setInvite(detail.invite ?? null);
       setLoadedPage(1);
       const pageCount = detail.channels.length + detail.blocks.length;
@@ -305,6 +323,51 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
       cancelled = true;
     };
   }, [reloadTick, requestKey, routeKey, slug]);
+
+  useEffect(() => {
+    return subscribeVaultMutation((detail) => {
+      if (
+        detail.kind === "mirror-updated" ||
+        detail.kind === "mirror-removed" ||
+        detail.kind === "sync-completed"
+      ) {
+        invalidateRouteCache(`/api/arena/groups/${encodeURIComponent(slug)}`);
+        setReloadTick((t) => t + 1);
+      }
+    });
+  }, [slug]);
+
+  useEffect(() => {
+    if (
+      !authenticated ||
+      !arenaConnection?.connected ||
+      !data?.group?.localImport?.imported
+    ) {
+      return;
+    }
+    if (
+      !consumeInitialDocumentRefresh(`group:${slug.toLowerCase()}`, pathname)
+    ) {
+      return;
+    }
+    const controller = new AbortController();
+    void runMirroredGroupPageRefreshSync({
+      slug,
+      isMirrored: true,
+      authenticated,
+      arenaConnected: Boolean(arenaConnection?.connected),
+      signal: controller.signal,
+    });
+    return () => {
+      controller.abort();
+    };
+  }, [
+    arenaConnection?.connected,
+    authenticated,
+    data?.group?.localImport?.imported,
+    pathname,
+    slug,
+  ]);
 
   const groupTabOptions = useMemo<Array<ArenaFilterRailOption<GroupTab>>>(
     () => [
@@ -526,6 +589,91 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
     }
   };
 
+  const effectiveGroupImport =
+    optimisticGroupImport ?? data?.group.localImport ?? null;
+
+  const handleMirrorGroup = async (isRefresh = false) => {
+    if (!data?.group) return;
+    if (!authenticated) {
+      promptSignIn(
+        isRefresh
+          ? "refresh a mirrored Are.na group"
+          : "mirror an Are.na group locally"
+      );
+      return;
+    }
+    setMirroringGroup(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/bridge/mirror-group", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          groupInput: data.group.slug,
+          syncMode: "pull_mirror",
+        }),
+      });
+      const json = await safeReadJson<{
+        jobId?: string;
+        status?: string;
+        group?: MirroredGroupSummary;
+        error?: string;
+      }>(res);
+      if (res.status === 401) {
+        promptSignIn("mirror an Are.na group locally");
+        return;
+      }
+      if (!res.ok) {
+        setError(json?.error ?? "Failed to mirror Are.na group.");
+        return;
+      }
+      if (json?.group) {
+        setOptimisticGroupImport({
+          imported: true,
+          mirroredGroupId: json.group.id,
+          bridgeSyncMode: json.group.bridgeSyncMode,
+          mirroredChannelCount: json.group.mirroredChannelCount,
+          totalChannelCount: json.group.channelCount,
+          lastSyncedAt: json.group.lastSyncedAt,
+        });
+        setBanner(
+          isRefresh
+            ? `Refreshed “${data.group.name}” (${json.group.mirroredChannelCount}/${json.group.channelCount} channels).`
+            : `Mirrored “${data.group.name}” (${json.group.mirroredChannelCount}/${json.group.channelCount} channels · auto-refreshes via Autopilot).`
+        );
+      } else {
+        setOptimisticGroupImport({
+          imported: true,
+          mirroredGroupId: effectiveGroupImport?.mirroredGroupId ?? "",
+          bridgeSyncMode: "pull_mirror",
+          mirroredChannelCount: effectiveGroupImport?.mirroredChannelCount ?? 0,
+          totalChannelCount: Math.max(
+            data.group.channelCount,
+            effectiveGroupImport?.totalChannelCount ?? 0
+          ),
+          lastSyncedAt: new Date().toISOString(),
+        });
+        setBanner(
+          isRefresh
+            ? `Queued refresh for “${data.group.name}” from Are.na.`
+            : `Queued mirroring for “${data.group.name}” (auto-refreshes via Autopilot).`
+        );
+      }
+      invalidateRouteCache(`/api/arena/groups/${encodeURIComponent(slug)}`);
+      invalidateRouteCache("/api/arena/groups");
+      invalidateRouteCache("/api/arena/following");
+      invalidateRouteCache("/api/sync/status");
+      invalidateRouteCache("/api/channels");
+      invalidateRouteCache("/api/users");
+      invalidateRouteCache("/api/search");
+      emitVaultMutation({ kind: "mirror-updated" });
+    } catch {
+      setError("Network error while mirroring Are.na group.");
+    } finally {
+      setMirroringGroup(false);
+    }
+  };
+
   const handleCopyInvite = async () => {
     if (!invite?.url) return;
     try {
@@ -677,6 +825,47 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                 </div>
 
                 <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  {effectiveGroupImport?.imported ? (
+                    <>
+                      <MirroredStatusBadge
+                        mode={effectiveGroupImport.bridgeSyncMode}
+                        countLabel={`· ${effectiveGroupImport.mirroredChannelCount}/${effectiveGroupImport.totalChannelCount} channels`}
+                        className="border border-arena-border bg-arena-surface px-2.5 py-1.5"
+                      />
+                      {!data.servedFromLocalCache && (
+                        <button
+                          type="button"
+                          disabled={mirroringGroup}
+                          onClick={() => void handleMirrorGroup(true)}
+                          className="inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 text-[13px] font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={cn(
+                              "h-3.5 w-3.5",
+                              mirroringGroup &&
+                                "animate-spin motion-reduce:animate-none"
+                            )}
+                            aria-hidden="true"
+                          />
+                          <span>{mirroringGroup ? "Refreshing…" : "Refresh"}</span>
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    !data.servedFromLocalCache && (
+                      <button
+                        type="button"
+                        disabled={mirroringGroup}
+                        onClick={() => void handleMirrorGroup(false)}
+                        className="inline-flex h-9 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-3.5 text-[13px] font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
+                      >
+                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>
+                          {mirroringGroup ? "Mirroring…" : "Mirror Group"}
+                        </span>
+                      </button>
+                    )
+                  )}
                   <a
                     href={data.group.arenaUrl}
                     target="_blank"
@@ -701,6 +890,25 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                 />
               </div>
             </header>
+
+            {data.servedFromLocalCache && (
+              <div
+                role="status"
+                className="mt-5 flex flex-wrap items-center justify-between gap-2 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-4 py-2.5 text-xs text-arena-fg-muted"
+              >
+                <span>
+                  {data.notice ||
+                    "Are.na is unreachable — showing locally mirrored group and channels."}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setReloadTick((t) => t + 1)}
+                  className="cursor-pointer font-medium text-arena-fg hover:underline"
+                >
+                  Retry live
+                </button>
+              </div>
+            )}
 
             <SmoothBanner show={Boolean(banner)} bannerKey={banner ?? "banner"}>
               <div className="mt-5 flex items-center justify-between gap-3 rounded-[var(--arena-radius-1)] border border-arena-open-border bg-arena-open-bg px-4 py-2.5 text-xs text-arena-open-fg">

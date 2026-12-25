@@ -648,6 +648,70 @@ export const discoveryItems = pgTable(
   ]
 );
 
+/**
+ * First-class locally mirrored Are.na Groups (Pass 80).
+ * Links to locally mirrored channels via `mirrored_group_channels` so groups
+ * stay refreshed via Autopilot and remain browsable offline.
+ */
+export const mirroredGroups = pgTable(
+  "mirrored_groups",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    arenaGroupId: integer("arena_group_id").notNull(),
+    slug: text("slug").notNull(),
+    name: text("name").notNull(),
+    descriptionMd: text("description_md"),
+    avatarPath: text("avatar_path"),
+    ownerSlug: text("owner_slug"),
+    ownerName: text("owner_name"),
+    memberCount: integer("member_count").notNull().default(0),
+    channelCount: integer("channel_count").notNull().default(0),
+    bridgeSyncMode: bridgeSyncModeEnum("bridge_sync_mode")
+      .notNull()
+      .default("pull_mirror"),
+    lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("mirrored_groups_user_arena_group_unique_idx").on(
+      table.userId,
+      table.arenaGroupId
+    ),
+    index("mirrored_groups_user_slug_idx").on(table.userId, table.slug),
+    index("mirrored_groups_avatar_path_idx").on(table.avatarPath),
+  ]
+);
+
+export const mirroredGroupChannels = pgTable(
+  "mirrored_group_channels",
+  {
+    mirroredGroupId: uuid("mirrored_group_id")
+      .notNull()
+      .references(() => mirroredGroups.id, { onDelete: "cascade" }),
+    channelId: uuid("channel_id")
+      .notNull()
+      .references(() => channels.id, { onDelete: "cascade" }),
+    addedAt: timestamp("added_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    primaryKey({
+      name: "mirrored_group_channels_pk",
+      columns: [table.mirroredGroupId, table.channelId],
+    }),
+    index("mirrored_group_channels_channel_id_idx").on(table.channelId),
+  ]
+);
+
 export const usersRelations = relations(users, ({ one, many }) => ({
   channels: many(channels),
   blocks: many(blocks),
@@ -739,6 +803,31 @@ export const channelCollaboratorsRelations = relations(
   })
 );
 
+export const mirroredGroupsRelations = relations(
+  mirroredGroups,
+  ({ one, many }) => ({
+    user: one(users, {
+      fields: [mirroredGroups.userId],
+      references: [users.id],
+    }),
+    groupChannels: many(mirroredGroupChannels),
+  })
+);
+
+export const mirroredGroupChannelsRelations = relations(
+  mirroredGroupChannels,
+  ({ one }) => ({
+    mirroredGroup: one(mirroredGroups, {
+      fields: [mirroredGroupChannels.mirroredGroupId],
+      references: [mirroredGroups.id],
+    }),
+    channel: one(channels, {
+      fields: [mirroredGroupChannels.channelId],
+      references: [channels.id],
+    }),
+  })
+);
+
 export const blocksRelations = relations(blocks, ({ one, many }) => ({
   author: one(users, {
     fields: [blocks.authorId],
@@ -810,3 +899,7 @@ export type NewArenaSocialConnectionRow =
 export type ChannelCollaboratorRow = typeof channelCollaborators.$inferSelect;
 export type NewChannelCollaboratorRow =
   typeof channelCollaborators.$inferInsert;
+export type MirroredGroup = typeof mirroredGroups.$inferSelect;
+export type NewMirroredGroup = typeof mirroredGroups.$inferInsert;
+export type MirroredGroupChannel = typeof mirroredGroupChannels.$inferSelect;
+export type NewMirroredGroupChannel = typeof mirroredGroupChannels.$inferInsert;

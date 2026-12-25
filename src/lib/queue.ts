@@ -6,6 +6,7 @@ import {
   buildActiveUserSyncJobId,
   buildBlockMirrorJobId,
   buildChannelSyncJobId,
+  buildGroupSyncJobId,
 } from "@/lib/sync-dedupe";
 import type {
   BridgeJobName,
@@ -33,6 +34,13 @@ export interface SyncChannelJobData {
   targetLocalChannelId?: string | null;
   syncMode: "pull_mirror" | "bidirectional";
   actorUserId?: string | null;
+  bypassCache?: boolean;
+}
+
+export interface SyncGroupJobData {
+  userId: string;
+  groupSlugOrId: string;
+  syncMode: "pull_mirror" | "none";
   bypassCache?: boolean;
 }
 
@@ -78,6 +86,7 @@ export interface BackfillVaultUpgradeJobData {
 export type ArenaBridgeJobData =
   | BridgeBlockJobData
   | SyncChannelJobData
+  | SyncGroupJobData
   | PushToArenaJobData
   | SyncUserJobData
   | SyncPeriodicSweepJobData
@@ -286,6 +295,7 @@ async function serializeJob(job: Job): Promise<BridgeJobStatus> {
   const validName: BridgeJobName =
     job.name === "bridge-block" ||
     job.name === "sync-channel" ||
+    job.name === "sync-group" ||
     job.name === "push-to-arena" ||
     job.name === "sync-user-pull" ||
     job.name === "sync-user-push" ||
@@ -379,6 +389,67 @@ export async function enqueueSyncChannel(
   }
   const job = await queue.add("sync-channel", data, { jobId });
   return { ...(await serializeJob(job)), coalesced: false };
+}
+
+export async function enqueueSyncGroup(
+  data: SyncGroupJobData
+): Promise<BridgeJobStatus & { coalesced?: boolean }> {
+  await assertRedisAvailable();
+  const queue = getArenaSyncQueue();
+  const jobId = buildGroupSyncJobId(data.userId, data.groupSlugOrId);
+  const existing = await findLiveJobByIds(queue, [jobId]);
+  if (existing) {
+    return { ...(await serializeJob(existing)), coalesced: true };
+  }
+  const job = await queue.add("sync-group", data, { jobId });
+  return { ...(await serializeJob(job)), coalesced: false };
+}
+
+/**
+ * Best-effort cancellation of any waiting or delayed `sync-group` jobs
+ * targeting a mirrored group that is being removed locally.
+ */
+export async function cancelQueuedSyncGroupJobs(
+  userId: string,
+  identifiers: ReadonlyArray<string | number | null | undefined>
+): Promise<number> {
+  const uniqueIds = Array.from(
+    new Set(
+      identifiers
+        .filter(
+          (val): val is string | number =>
+            val !== null &&
+            val !== undefined &&
+            String(val).trim().length > 0
+        )
+        .map((val) => buildGroupSyncJobId(userId, String(val)))
+    )
+  );
+  if (uniqueIds.length === 0) return 0;
+
+  try {
+    await assertRedisAvailable();
+    const queue = getArenaSyncQueue();
+    let removed = 0;
+
+    for (const jobId of uniqueIds) {
+      const existing = await queue.getJob(jobId);
+      if (!existing) continue;
+      const state = await existing.getState();
+      if (
+        state === "waiting" ||
+        state === "delayed" ||
+        state === "prioritized" ||
+        state === "waiting-children"
+      ) {
+        await existing.remove().catch(() => {});
+        removed += 1;
+      }
+    }
+    return removed;
+  } catch {
+    return 0;
+  }
 }
 
 /**

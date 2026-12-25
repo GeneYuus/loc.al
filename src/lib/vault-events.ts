@@ -49,6 +49,7 @@ const ROUTE_CACHE_PREFIXES: readonly string[] = [
   "/api/search",
   "/api/sync",
   "/api/arena/following",
+  "/api/arena/groups",
 ];
 
 const TAB_ID = `tab-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`;

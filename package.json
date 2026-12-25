@@ -7,6 +7,8 @@
     "build": "node scripts/run-next-build.mjs",
     "start": "next start",
     "lint": "node scripts/run-eslint.mjs",
+    "typecheck": "node scripts/run-typecheck.mjs",
+    "test": "node scripts/run-tests.mjs",
     "clean": "next clean"
   },
   "dependencies": {

@@ -44,6 +44,69 @@ export function detectArenaRemoteCollaboratorCanAdd(
   return false;
 }
 
+/**
+ * Determines whether a single-channel Are.na v3 response explicitly proves the
+ * authenticated viewer is a collaborator on an external channel.
+ *
+ * - `private`: reaching `/v3/channels/:id` at all proves Are.na granted access.
+ * - `closed`: Are.na only grants `can.add_to` / `abilities.add_to === true` to
+ *   the owner and explicit collaborators.
+ * - `open` / `public`: anyone can add blocks to an open channel, so explicit
+ *   collaborator status is only granted when discovered via profile/group/search
+ *   membership (`fromUserProfileContents: true`).
+ *
+ * Worker-safe: zero `next/*` or `server-only` imports.
+ */
+export function detectExplicitArenaCollaboratorFromRemoteChannel(
+  remoteChannel: {
+    visibility?: string | null;
+    status?: string | null;
+    can?: { add_to?: boolean | null } | null;
+    abilities?: { add_to?: boolean | null } | null;
+    open?: boolean | null;
+  },
+  options?: { fromUserProfileContents?: boolean }
+): ChannelCollaboratorAccess {
+  const vis = (remoteChannel.visibility ?? remoteChannel.status ?? "")
+    .toString()
+    .toLowerCase();
+
+  if (options?.fromUserProfileContents) {
+    return {
+      isCollaborator: true,
+      canAddBlocks: detectArenaRemoteCollaboratorCanAdd(remoteChannel, {
+        fromUserProfileContents: true,
+      }),
+    };
+  }
+
+  if (vis === "private") {
+    return {
+      isCollaborator: true,
+      canAddBlocks: detectArenaRemoteCollaboratorCanAdd(remoteChannel, {
+        fromUserProfileContents: true,
+      }),
+    };
+  }
+
+  if (vis === "closed") {
+    const explicitAdd =
+      remoteChannel.can?.add_to === true ||
+      remoteChannel.abilities?.add_to === true;
+    if (explicitAdd) {
+      return {
+        isCollaborator: true,
+        canAddBlocks: true,
+      };
+    }
+  }
+
+  return {
+    isCollaborator: false,
+    canAddBlocks: false,
+  };
+}
+
 export interface RemoteChannelOwnerLike {
   id?: number | null;
   type?: string | null;

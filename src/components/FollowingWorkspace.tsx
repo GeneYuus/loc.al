@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
   ArrowRight,
+  Download,
   ExternalLink,
   RefreshCw,
 } from "lucide-react";
@@ -21,6 +22,7 @@ import {
   MirrorChannelButton,
   refreshMirroredChannelFromArena,
 } from "@/components/MirrorChannelButton";
+import { MirroredStatusBadge } from "@/components/MirroredStatusBadge";
 import {
   SmoothBanner,
   SmoothViewStage,
@@ -46,9 +48,14 @@ import type {
   ArenaSocialRelation,
   BridgeJobStatus,
   BridgeRemoteChannelPreview,
+  LocalGroupImportStatus,
+  MirroredGroupSummary,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { subscribeVaultMutation } from "@/lib/vault-events";
+import {
+  emitVaultMutation,
+  subscribeVaultMutation,
+} from "@/lib/vault-events";
 
 export type FollowingFilter = "all" | "User" | "Channel" | "Group";
 
@@ -245,6 +252,12 @@ export function FollowingWorkspace({
   const [mirroringSlug, setMirroringSlug] = useState<string | null>(null);
   const [mirroredChannelIds, setMirroredChannelIds] = useState<
     Record<number, boolean>
+  >({});
+  const [mirroringGroupSlug, setMirroringGroupSlug] = useState<string | null>(
+    null
+  );
+  const [mirroredGroupMap, setMirroredGroupMap] = useState<
+    Record<number, LocalGroupImportStatus>
   >({});
 
   const requestKey = `${routeKey}|${reloadTick}`;
@@ -602,6 +615,67 @@ export function FollowingWorkspace({
     }
   };
 
+  const handleMirrorGroup = async (group: ArenaGroupSummary) => {
+    if (!authenticated) {
+      promptSignIn("mirror an Are.na group locally");
+      return;
+    }
+    setMirroringGroupSlug(group.slug);
+    setError(null);
+    try {
+      const res = await fetch("/api/bridge/mirror-group", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          groupInput: group.slug,
+          syncMode: "pull_mirror",
+        }),
+      });
+      const json = await safeReadJson<{
+        group?: MirroredGroupSummary;
+        error?: string;
+      }>(res);
+      if (res.status === 401) {
+        promptSignIn("mirror an Are.na group locally");
+        return;
+      }
+      if (!res.ok) {
+        setError(json?.error ?? "Failed to mirror Are.na group.");
+        return;
+      }
+      setMirroredGroupMap((prev) => ({
+        ...prev,
+        [group.id]: {
+          imported: true,
+          mirroredGroupId: json?.group?.id ?? "",
+          bridgeSyncMode: json?.group?.bridgeSyncMode ?? "pull_mirror",
+          mirroredChannelCount: json?.group?.mirroredChannelCount ?? 0,
+          totalChannelCount: Math.max(
+            json?.group?.channelCount ?? 0,
+            group.channelCount
+          ),
+          lastSyncedAt: json?.group?.lastSyncedAt ?? new Date().toISOString(),
+        },
+      }));
+      invalidateRouteCache("/api/arena/following");
+      invalidateRouteCache("/api/arena/groups");
+      invalidateRouteCache("/api/sync/status");
+      invalidateRouteCache("/api/channels");
+      invalidateRouteCache("/api/users");
+      invalidateRouteCache("/api/search");
+      emitVaultMutation({ kind: "mirror-updated" });
+      setBanner(
+        json?.group
+          ? `Mirrored “${group.name}” (${json.group.mirroredChannelCount}/${json.group.channelCount} channels).`
+          : `Queued mirroring for “${group.name}” from Are.na.`
+      );
+    } catch {
+      setError("Network error while mirroring Are.na group.");
+    } finally {
+      setMirroringGroupSlug(null);
+    }
+  };
+
   const handleStandaloneRelationChange = (nextRelation: ArenaSocialRelation) => {
     setLocalRelation(nextRelation);
     if (nextRelation === "followers") {
@@ -947,10 +1021,41 @@ export function FollowingWorkspace({
                         )}
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-3 text-xs text-arena-fg-muted">
+                      <div className="flex shrink-0 flex-wrap items-center gap-3 text-xs text-arena-fg-muted">
                         <span className="arena-mono-axis">
                           {g.channelCount} ch · {g.memberCount} members
                         </span>
+                        <span aria-hidden="true" className="text-arena-fg-subtle">
+                          ·
+                        </span>
+                        {(() => {
+                          const effectiveImport =
+                            mirroredGroupMap[g.id] ?? g.localImport ?? null;
+                          if (effectiveImport?.imported) {
+                            return (
+                              <MirroredStatusBadge
+                                mode={effectiveImport.bridgeSyncMode}
+                                compact
+                                countLabel={`· ${effectiveImport.mirroredChannelCount}/${effectiveImport.totalChannelCount} ch`}
+                              />
+                            );
+                          }
+                          return (
+                            <button
+                              type="button"
+                              disabled={mirroringGroupSlug === g.slug}
+                              onClick={() => void handleMirrorGroup(g)}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-bg px-2 py-0.5 text-[11px] font-medium text-arena-fg transition-colors hover:border-arena-border-strong hover:bg-arena-surface disabled:opacity-50"
+                            >
+                              <Download className="h-3 w-3" aria-hidden="true" />
+                              <span>
+                                {mirroringGroupSlug === g.slug
+                                  ? "Mirroring…"
+                                  : "Mirror"}
+                              </span>
+                            </button>
+                          );
+                        })()}
                         <span aria-hidden="true" className="text-arena-fg-subtle">
                           ·
                         </span>

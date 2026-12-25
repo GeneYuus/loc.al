@@ -2,7 +2,14 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, Pause, Play, ShieldCheck, Trash2 } from "lucide-react";
+import {
+  AlertTriangle,
+  Pause,
+  Play,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
 import { ArenaIcon, type ArenaIconName } from "@/components/ArenaIcon";
 import { useAuth } from "@/components/AuthProvider";
 import {
@@ -17,7 +24,11 @@ import {
 } from "@/lib/autopilot";
 import { safeReadJson } from "@/lib/route-cache";
 import type { ChannelVisibility } from "@/lib/tokens";
-import type { BridgeSyncMode, SyncStatusResponse } from "@/lib/types";
+import type {
+  BridgeSyncMode,
+  MirroredGroupSummary,
+  SyncStatusResponse,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { emitVaultMutation } from "@/lib/vault-events";
 
@@ -67,6 +78,13 @@ export function AutopilotChannelsSection({
   const [removedFollowedIds, setRemovedFollowedIds] = useState<Set<string>>(
     () => new Set()
   );
+  const [groupBusyId, setGroupBusyId] = useState<string | null>(null);
+  const [confirmRemoveGroupId, setConfirmRemoveGroupId] = useState<
+    string | null
+  >(null);
+  const [removedGroupIds, setRemovedGroupIds] = useState<Set<string>>(
+    () => new Set()
+  );
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [showAllRuns, setShowAllRuns] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -79,6 +97,9 @@ export function AutopilotChannelsSection({
   const channels = status?.channels ?? [];
   const followedChannels = (status?.followedChannels ?? []).filter(
     (ch) => !removedFollowedIds.has(ch.id)
+  );
+  const mirroredGroups = (status?.mirroredGroups ?? []).filter(
+    (grp) => !removedGroupIds.has(grp.id)
   );
   const runs = status?.runs ?? [];
   const visibleRuns = showAllRuns ? runs : runs.slice(0, 5);
@@ -216,6 +237,105 @@ export function AutopilotChannelsSection({
       setError("Network error while removing followed mirror.");
     } finally {
       setFollowedBusyId(null);
+    }
+  };
+
+  const handleToggleGroupPause = async (
+    groupId: string,
+    nextPaused: boolean
+  ) => {
+    setGroupBusyId(groupId);
+    setNotice(null);
+    setError(null);
+    try {
+      const res = await fetch(
+        `/api/sync/groups/${encodeURIComponent(groupId)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ paused: nextPaused }),
+        }
+      );
+      const data = await safeReadJson<{ error?: string }>(res);
+      if (!res.ok) {
+        setError(data?.error ?? "Unable to update mirrored group.");
+        return;
+      }
+      setNotice(
+        nextPaused
+          ? "Mirrored group Autopilot sync paused."
+          : "Mirrored group Autopilot sync resumed."
+      );
+      emitVaultMutation({ kind: "mirror-updated" });
+      await onRefreshStatus(true);
+    } catch {
+      setError("Network error while updating mirrored group.");
+    } finally {
+      setGroupBusyId(null);
+    }
+  };
+
+  const handleRefreshGroup = async (group: MirroredGroupSummary) => {
+    setGroupBusyId(group.id);
+    setNotice(null);
+    setError(null);
+    try {
+      const res = await fetch("/api/bridge/mirror-group", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          groupInput: group.slug,
+          syncMode: group.bridgeSyncMode === "none" ? "none" : "pull_mirror",
+        }),
+      });
+      const data = await safeReadJson<{ error?: string }>(res);
+      if (!res.ok) {
+        setError(data?.error ?? "Unable to refresh mirrored group.");
+        return;
+      }
+      setNotice(`Queued refresh for group “${group.name}”.`);
+      emitVaultMutation({ kind: "mirror-updated" });
+      await onRefreshStatus(true);
+    } catch {
+      setError("Network error while refreshing mirrored group.");
+    } finally {
+      setGroupBusyId(null);
+    }
+  };
+
+  const handleRemoveGroup = async (groupId: string) => {
+    setGroupBusyId(groupId);
+    setNotice(null);
+    setError(null);
+    try {
+      const res = await fetch(
+        `/api/sync/groups/${encodeURIComponent(groupId)}`,
+        { method: "DELETE" }
+      );
+      const data = await safeReadJson<{
+        error?: string;
+        removedGroupName?: string;
+        removedChannelsCount?: number;
+        removedOrphanBlocks?: number;
+      }>(res);
+      if (!res.ok) {
+        setError(data?.error ?? "Unable to remove mirrored group.");
+        return;
+      }
+      setConfirmRemoveGroupId(null);
+      setRemovedGroupIds((prev) => new Set(prev).add(groupId));
+      const chCount = data?.removedChannelsCount ?? 0;
+      setNotice(
+        chCount > 0
+          ? `Removed mirrored group${data?.removedGroupName ? ` “${data.removedGroupName}”` : ""} and ${chCount} group-only local ${chCount === 1 ? "channel" : "channels"}.`
+          : `Removed mirrored group${data?.removedGroupName ? ` “${data.removedGroupName}”` : ""} from loc.al.`
+      );
+      emitVaultMutation({ kind: "mirror-removed" });
+      await onRefreshStatus(true);
+    } catch {
+      setError("Network error while removing mirrored group.");
+    } finally {
+      setGroupBusyId(null);
     }
   };
 
@@ -628,6 +748,132 @@ export function AutopilotChannelsSection({
                                   disabled={busy}
                                   onClick={() => setConfirmRemoveFollowedId(ch.id)}
                                   aria-label={`Remove followed channel ${ch.title}`}
+                                  className="inline-flex cursor-pointer items-center text-arena-fg-muted hover:text-arena-private-fg disabled:opacity-50"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                </button>
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* Mirrored Groups */}
+          {mirroredGroups.length > 0 && (
+            <div className="space-y-3 border-t border-arena-border pt-5">
+              <div className="flex items-baseline justify-between gap-2">
+                <h3 className="text-xs font-medium text-arena-fg">
+                  Mirrored Groups
+                </h3>
+                <span className="arena-mono-axis text-xs text-arena-fg-muted">
+                  {mirroredGroups.length} mirrored
+                </span>
+              </div>
+
+              <div className="overflow-x-auto border-y border-arena-border">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-arena-border text-[11px] font-medium text-arena-fg-muted">
+                      <th className="py-2 pr-3">Group</th>
+                      <th className="px-3 py-2 text-right">Channels</th>
+                      <th className="px-3 py-2">Status</th>
+                      <th className="py-2 pl-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-arena-border">
+                    {mirroredGroups.map((grp) => {
+                      const busy = groupBusyId === grp.id;
+                      const isPaused = grp.bridgeSyncMode === "none";
+                      const confirming = confirmRemoveGroupId === grp.id;
+                      return (
+                        <tr key={grp.id}>
+                          <td className="max-w-[220px] py-2.5 pr-3">
+                            <Link
+                              href={`/groups/${encodeURIComponent(grp.slug)}`}
+                              className="block truncate font-medium text-arena-fg hover:underline"
+                            >
+                              {grp.name}
+                            </Link>
+                            {grp.ownerSlug && (
+                              <span className="arena-mono-axis text-[11px] text-arena-fg-muted">
+                                @{grp.ownerSlug}
+                              </span>
+                            )}
+                          </td>
+                          <td className="arena-mono-axis px-3 py-2.5 text-right text-arena-fg-muted">
+                            {grp.mirroredChannelCount}/{grp.channelCount}
+                          </td>
+                          <td className="arena-mono-axis px-3 py-2.5 text-arena-fg-secondary">
+                            {isPaused ? "Paused" : "Mirroring"}
+                          </td>
+                          <td className="whitespace-nowrap py-2.5 pl-3 text-right">
+                            {confirming ? (
+                              <span className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleRemoveGroup(grp.id)}
+                                  className="cursor-pointer font-medium text-arena-private-fg hover:underline disabled:opacity-50"
+                                >
+                                  Remove
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => setConfirmRemoveGroupId(null)}
+                                  className="cursor-pointer text-arena-fg-muted hover:text-arena-fg"
+                                >
+                                  Cancel
+                                </button>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-3">
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void handleToggleGroupPause(
+                                      grp.id,
+                                      !isPaused
+                                    )
+                                  }
+                                  className="inline-flex cursor-pointer items-center gap-1 text-arena-fg-secondary hover:text-arena-fg disabled:opacity-50"
+                                >
+                                  {isPaused ? (
+                                    <Play className="h-3 w-3" aria-hidden="true" />
+                                  ) : (
+                                    <Pause className="h-3 w-3" aria-hidden="true" />
+                                  )}
+                                  <span>{isPaused ? "Resume" : "Pause"}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleRefreshGroup(grp)}
+                                  aria-label={`Refresh mirrored group ${grp.name}`}
+                                  className="inline-flex cursor-pointer items-center gap-1 text-arena-fg-secondary hover:text-arena-fg disabled:opacity-50"
+                                >
+                                  <RefreshCw
+                                    className={cn(
+                                      "h-3 w-3",
+                                      busy &&
+                                        "animate-spin motion-reduce:animate-none"
+                                    )}
+                                    aria-hidden="true"
+                                  />
+                                  <span>Refresh</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => setConfirmRemoveGroupId(grp.id)}
+                                  aria-label={`Remove mirrored group ${grp.name}`}
                                   className="inline-flex cursor-pointer items-center text-arena-fg-muted hover:text-arena-private-fg disabled:opacity-50"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
