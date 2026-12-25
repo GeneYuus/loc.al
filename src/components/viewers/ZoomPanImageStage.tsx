@@ -225,9 +225,14 @@ export function ZoomPanImageStage({
   const activeSrc =
     candidates.find((candidate) => !failedSrcs.includes(candidate)) ?? null;
 
+  const activeSrcLooksRaster = Boolean(
+    activeSrc &&
+      /\.(?:webp|jpe?g|png|gif|avif|bmp|ico)(?:$|\?|#)/i.test(activeSrc)
+  );
   const isSvgAsset =
-    (mimeType ?? "").split(";")[0]?.trim().toLowerCase() === "image/svg+xml" ||
-    isSvgImageUrl(activeSrc);
+    isSvgImageUrl(activeSrc) ||
+    (!activeSrcLooksRaster &&
+      (mimeType ?? "").split(";")[0]?.trim().toLowerCase() === "image/svg+xml");
 
   // Track decode-gated HD reveal per active candidate URL
   const [revealState, setRevealState] = useState<{
@@ -260,7 +265,7 @@ export function ZoomPanImageStage({
   useLayoutEffect(() => {
     if (!activeSrc) return;
     const img = imgRef.current;
-    if (img && img.complete && (img.naturalWidth > 0 || isSvgAsset)) {
+    if (img && img.complete && img.naturalWidth > 0) {
       markDecodedImage(activeSrc);
       setRevealState((prev) =>
         prev.url === activeSrc && prev.status === "instant" && !prev.previewMounted
@@ -268,7 +273,7 @@ export function ZoomPanImageStage({
           : { url: activeSrc, status: "instant", previewMounted: false }
       );
     }
-  }, [activeSrc, isSvgAsset]);
+  }, [activeSrc]);
 
   useEffect(() => {
     if (revealState.status !== "revealed" || !revealState.previewMounted) return;
@@ -805,7 +810,9 @@ export function ZoomPanImageStage({
             "relative flex items-center justify-center",
             isZoomed
               ? "h-full w-full"
-              : "max-w-full max-[520px]:max-h-[calc(50dvh-4.5rem)] min-[521px]:max-h-[calc(100dvh-13rem)]"
+              : isSvgAsset
+                ? "h-[calc(50dvh-4.5rem)] w-full max-w-full min-[521px]:h-[min(68dvh,680px)] min-[521px]:max-h-[calc(100dvh-13rem)]"
+                : "max-w-full max-[520px]:max-h-[calc(50dvh-4.5rem)] min-[521px]:max-h-[calc(100dvh-13rem)]"
           )}
         >
           {/* Cached preview / frosted blur layer shown on Frame 0 while HD decodes */}
@@ -857,8 +864,8 @@ export function ZoomPanImageStage({
             ref={imgRef}
             src={activeSrc}
             alt={alt}
-            width={!isZoomed && effectiveWidth ? effectiveWidth : undefined}
-            height={!isZoomed && effectiveHeight ? effectiveHeight : undefined}
+            width={!isZoomed && !isSvgAsset && effectiveWidth ? effectiveWidth : undefined}
+            height={!isZoomed && !isSvgAsset && effectiveHeight ? effectiveHeight : undefined}
             draggable={false}
             decoding="async"
             fetchPriority="high"
@@ -899,10 +906,12 @@ export function ZoomPanImageStage({
                 : undefined
             }
             className={cn(
-              "relative z-[1] max-[520px]:max-h-[calc(50dvh-4.5rem)] h-auto w-auto max-w-full object-contain min-[521px]:max-h-[calc(100dvh-13rem)]",
-              isSvgAsset && !hasKnownDimensions && "min-w-[280px]",
+              "relative z-[1] object-contain",
+              isSvgAsset
+                ? "h-full w-full max-h-full max-w-full"
+                : "max-[520px]:max-h-[calc(50dvh-4.5rem)] h-auto w-auto max-w-full min-[521px]:max-h-[calc(100dvh-13rem)]",
               previewDrivesFlow && "absolute inset-0 h-full w-full",
-              hdStatus === "instant"
+              isSvgAsset || hdStatus === "instant"
                 ? "opacity-100 transition-none"
                 : cn(
                     "transition-opacity duration-[240ms] ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none",

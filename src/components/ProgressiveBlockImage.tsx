@@ -64,12 +64,12 @@ function ProgressiveBlockImageInner({
   // Skip fade-in completely if the browser already has this image decoded in HTTP/memory cache
   useLayoutEffect(() => {
     const img = imgRef.current;
-    if (img && img.complete && (img.naturalWidth > 0 || isSvgSrc)) {
+    if (img && img.complete && img.naturalWidth > 0) {
       markDecodedImage(src);
       setStatus("instant");
       setBackdropMounted(false);
     }
-  }, [src, isSvgSrc]);
+  }, [src]);
 
   // Ensure the frosted blur layer unmounts cleanly even when prefers-reduced-motion disables transitions
   useEffect(() => {
@@ -173,7 +173,7 @@ function ProgressiveBlockImageInner({
         className={cn(
           "relative z-[1]",
           fitClass,
-          status === "instant"
+          isSvgSrc || status === "instant"
             ? "opacity-100 transition-none"
             : cn(
                 "transition-opacity duration-[240ms] ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none",

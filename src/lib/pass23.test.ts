@@ -494,7 +494,7 @@ describe("Pass 23 — Private-Channel Media Isolation & Sandbox Headers", () => 
     });
     assert.equal(
       svgHeaders["Content-Security-Policy"],
-      "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+      "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox"
     );
     assert.equal(
       svgHeaders["Cache-Control"],
