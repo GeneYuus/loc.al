@@ -513,9 +513,11 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
         [channel.arenaChannelId]: true,
       }));
       invalidateRouteCache(`/api/arena/groups/${encodeURIComponent(slug)}`);
+      invalidateRouteCache("/api/arena/groups");
       invalidateRouteCache("/api/arena/following");
       invalidateRouteCache("/api/channels");
       invalidateRouteCache("/api/users");
+      invalidateRouteCache("/api/search");
       setBanner(`Mirrored “${channel.title}” from Are.na.`);
     } catch {
       setError("Network error while mirroring channel.");
@@ -783,6 +785,12 @@ export function GroupDetailWorkspace({ slug }: GroupDetailWorkspaceProps) {
                                 <div className="mt-[10px] flex min-h-[36px] items-center justify-center px-1">
                                   <MirrorChannelButton
                                     isMirrored={isMirrored}
+                                    syncMode={
+                                      ch.localImport?.bridgeSyncMode ??
+                                      (mirroredChannelIds[ch.arenaChannelId]
+                                        ? "pull_mirror"
+                                        : null)
+                                    }
                                     busy={mirroringChannelSlug === ch.slug}
                                     size="compact"
                                     label="Mirror Locally"

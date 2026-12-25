@@ -11,9 +11,15 @@ import {
 import {
   ensureDemoStoreLoaded,
   getDemoProfile,
+  lookupDemoLocalImports,
   resetDemoStoreCacheForTests,
   upsertDemoChannelCollaborator,
 } from "./demo-store";
+import {
+  rankBridgeSyncMode,
+  shouldPreferChannelImportCandidate,
+} from "./local-import-lookup";
+import { formatMirroredStatusLabel } from "./mirrored-status";
 
 const ROOT = process.cwd();
 
@@ -218,9 +224,10 @@ test("Pass 78: MirrorChannelButton renders inline Mirrored badge and refreshes o
   const followingWs = readSrc("src/components/FollowingWorkspace.tsx");
   const hubWs = readSrc("src/components/ArenaHubWorkspace.tsx");
 
-  // Shared MirrorChannelButton renders small inline Mirrored badge and refresh helper
-  assert.match(mirrorBtn, /data-mirrored-badge="true"/);
-  assert.match(mirrorBtn, /<span>Mirrored<\/span>/);
+  // Shared MirrorChannelButton embeds monochrome MirroredStatusBadge and refresh helper
+  assert.match(mirrorBtn, /<MirroredStatusBadge/);
+  assert.match(mirrorBtn, /syncMode\?:/);
+  assert.doesNotMatch(mirrorBtn, /arena-open-|emerald-/);
   assert.match(mirrorBtn, /export async function refreshMirroredChannelFromArena/);
   assert.match(mirrorBtn, /\/api\/channels\/\$\{encodeURIComponent\(targetSlug\)\}\/refresh/);
 
@@ -250,4 +257,230 @@ test("Pass 78: MirrorChannelButton renders inline Mirrored badge and refreshes o
   // ProfileWorkspace displays subtle Collaborator label inline on collaborative channel cards
   assert.match(profileWs, /data-collaborator-label="true"/);
   assert.match(profileWs, /Collaborator/);
+});
+
+test("Pass 78: local-import-lookup selects bridgeSyncMode with viewer privacy and prioritizes bidirectional > pull_mirror > none", () => {
+  const lookupSrc = readSrc("src/lib/local-import-lookup.ts");
+  const typesSrc = readSrc("src/lib/types.ts");
+
+  assert.match(typesSrc, /bridgeSyncMode\?: BridgeSyncMode;/);
+  assert.match(lookupSrc, /bridgeSyncMode:\s*channels\.bridgeSyncMode/);
+  assert.match(lookupSrc, /visibleChannelSql\(params\.viewerUserId\)/);
+  assert.match(lookupSrc, /bridgeSyncMode:\s*row\.bridgeSyncMode/);
+
+  assert.equal(rankBridgeSyncMode("bidirectional"), 2);
+  assert.equal(rankBridgeSyncMode("pull_mirror"), 1);
+  assert.equal(rankBridgeSyncMode("none"), 0);
+  assert.equal(rankBridgeSyncMode(null), 0);
+
+  // Active sync mode beats higher block count on paused/none copy
+  assert.equal(
+    shouldPreferChannelImportCandidate(
+      {
+        imported: true,
+        localChannelId: "ch-old",
+        localChannelSlug: "old",
+        localOwnerUsername: "alice",
+        importedBlockCount: 250,
+        lastSyncedAt: null,
+        bridgeSyncMode: "none",
+      },
+      { bridgeSyncMode: "pull_mirror", importedBlockCount: 10 }
+    ),
+    true
+  );
+
+  // Bidirectional beats pull_mirror even with fewer blocks
+  assert.equal(
+    shouldPreferChannelImportCandidate(
+      {
+        imported: true,
+        localChannelId: "ch-pull",
+        localChannelSlug: "pull",
+        localOwnerUsername: "alice",
+        importedBlockCount: 100,
+        lastSyncedAt: null,
+        bridgeSyncMode: "pull_mirror",
+      },
+      { bridgeSyncMode: "bidirectional", importedBlockCount: 5 }
+    ),
+    true
+  );
+
+  // Pull mirror does not overwrite bidirectional
+  assert.equal(
+    shouldPreferChannelImportCandidate(
+      {
+        imported: true,
+        localChannelId: "ch-bi",
+        localChannelSlug: "bi",
+        localOwnerUsername: "alice",
+        importedBlockCount: 5,
+        lastSyncedAt: null,
+        bridgeSyncMode: "bidirectional",
+      },
+      { bridgeSyncMode: "pull_mirror", importedBlockCount: 999 }
+    ),
+    false
+  );
+
+  // Equal sync mode breaks ties by highest importedBlockCount
+  assert.equal(
+    shouldPreferChannelImportCandidate(
+      {
+        imported: true,
+        localChannelId: "ch-a",
+        localChannelSlug: "a",
+        localOwnerUsername: "alice",
+        importedBlockCount: 12,
+        lastSyncedAt: null,
+        bridgeSyncMode: "pull_mirror",
+      },
+      { bridgeSyncMode: "pull_mirror", importedBlockCount: 24 }
+    ),
+    true
+  );
+});
+
+test("Pass 78: Demo Mode lookupDemoLocalImports returns bridgeSyncMode and prefers active sync modes", async () => {
+  const originalDemoEnv = process.env.LOC_AL_DEMO_DIR;
+  const tmpDir = path.join(
+    process.cwd(),
+    ".loc-al-demo",
+    `pass78-syncmode-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+  );
+  process.env.LOC_AL_DEMO_DIR = tmpDir;
+  resetDemoStoreCacheForTests();
+
+  try {
+    const store = await ensureDemoStoreLoaded();
+    const nowIso = new Date().toISOString();
+    store.channels.push(
+      {
+        id: "demo-dup-none",
+        ownerId: store.user.id,
+        ownerUsername: store.user.username,
+        ownerFullName: store.user.fullName,
+        slug: "dup-none",
+        title: "Dup None",
+        descriptionMd: null,
+        visibility: "closed",
+        arenaChannelId: 8801,
+        arenaSlug: "dup-channel",
+        bridgeSyncMode: "none",
+        lastSyncedAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: "demo-dup-bi",
+        ownerId: store.user.id,
+        ownerUsername: store.user.username,
+        ownerFullName: store.user.fullName,
+        slug: "dup-bi",
+        title: "Dup Bidirectional",
+        descriptionMd: null,
+        visibility: "closed",
+        arenaChannelId: 8801,
+        arenaSlug: "dup-channel",
+        bridgeSyncMode: "bidirectional",
+        lastSyncedAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      }
+    );
+
+    const { channelsByArenaId } = await lookupDemoLocalImports({
+      arenaChannelIds: [8801],
+    });
+    const resolved = channelsByArenaId.get(8801);
+    assert.ok(resolved, "Expected demo local import lookup to resolve channel 8801");
+    assert.equal(resolved.localChannelId, "demo-dup-bi");
+    assert.equal(resolved.bridgeSyncMode, "bidirectional");
+  } finally {
+    resetDemoStoreCacheForTests();
+    if (originalDemoEnv === undefined) {
+      delete process.env.LOC_AL_DEMO_DIR;
+    } else {
+      process.env.LOC_AL_DEMO_DIR = originalDemoEnv;
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Pass 78: MirroredStatusBadge uses pure monochrome semantic tokens and formats sync modes cleanly", () => {
+  const badgeSrc = readSrc("src/components/MirroredStatusBadge.tsx");
+  assert.match(badgeSrc, /data-mirrored-badge="true"/);
+  assert.match(badgeSrc, /text-arena-fg-muted/);
+  assert.match(badgeSrc, /rounded-\[var\(--arena-radius-1\)\]/);
+  assert.doesNotMatch(badgeSrc, /emerald-|arena-open-|--arena-muted/);
+
+  assert.equal(formatMirroredStatusLabel("bidirectional"), "Mirrored · Bidirectional");
+  assert.equal(formatMirroredStatusLabel("bidirectional", true), "Mirrored");
+  assert.equal(formatMirroredStatusLabel("pull_mirror"), "Mirrored · Pull");
+  assert.equal(formatMirroredStatusLabel("pull_mirror", true), "Mirrored");
+  assert.equal(formatMirroredStatusLabel("none"), "Mirrored");
+  assert.equal(formatMirroredStatusLabel(null), "Mirrored");
+});
+
+test("Pass 78: All 6 workspaces surface sync-mode status and mirror handlers invalidate following, groups, users, and search caches", () => {
+  const groupWs = readSrc("src/components/GroupDetailWorkspace.tsx");
+  const profileWs = readSrc("src/components/ProfileWorkspace.tsx");
+  const followingWs = readSrc("src/components/FollowingWorkspace.tsx");
+  const hubWs = readSrc("src/components/ArenaHubWorkspace.tsx");
+  const channelHeader = readSrc("src/components/ChannelHeader.tsx");
+  const searchWs = readSrc("src/components/SearchWorkspace.tsx");
+  const mirrorBtn = readSrc("src/components/MirrorChannelButton.tsx");
+
+  // Direct MirroredStatusBadge surfaces
+  assert.match(profileWs, /<MirroredStatusBadge/);
+  assert.match(hubWs, /<MirroredStatusBadge/);
+  assert.match(channelHeader, /<MirroredStatusBadge/);
+  assert.match(searchWs, /<MirroredStatusBadge/);
+
+  // Embedded syncMode wiring in MirrorChannelButton across all 5 interactive workspaces
+  for (const [name, src] of [
+    ["GroupDetailWorkspace", groupWs],
+    ["ProfileWorkspace", profileWs],
+    ["FollowingWorkspace", followingWs],
+    ["ArenaHubWorkspace", hubWs],
+    ["ChannelHeader", channelHeader],
+  ] as const) {
+    assert.match(
+      src,
+      /syncMode=/,
+      `Expected ${name} to pass syncMode into MirrorChannelButton`
+    );
+  }
+
+  // Mirror & refresh handlers invalidate following, groups, users, and search route caches
+  for (const [name, src] of [
+    ["GroupDetailWorkspace", groupWs],
+    ["ProfileWorkspace", profileWs],
+    ["FollowingWorkspace", followingWs],
+    ["ArenaHubWorkspace", hubWs],
+    ["ChannelHeader", channelHeader],
+    ["MirrorChannelButton", mirrorBtn],
+  ] as const) {
+    assert.match(
+      src,
+      /invalidateRouteCache\(["']\/api\/arena\/following["']\)/,
+      `Expected ${name} to invalidate /api/arena/following`
+    );
+    assert.match(
+      src,
+      /invalidateRouteCache\(["']\/api\/arena\/groups["']\)/,
+      `Expected ${name} to invalidate /api/arena/groups`
+    );
+    assert.match(
+      src,
+      /invalidateRouteCache\(["']\/api\/users["']\)/,
+      `Expected ${name} to invalidate /api/users`
+    );
+    assert.match(
+      src,
+      /invalidateRouteCache\(["']\/api\/search["']\)/,
+      `Expected ${name} to invalidate /api/search`
+    );
+  }
 });

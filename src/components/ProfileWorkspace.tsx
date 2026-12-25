@@ -22,6 +22,7 @@ import {
   MirrorChannelButton,
   refreshMirroredChannelFromArena,
 } from "@/components/MirrorChannelButton";
+import { MirroredStatusBadge } from "@/components/MirroredStatusBadge";
 import { ProgressiveBlockImage } from "@/components/ProgressiveBlockImage";
 import {
   SmoothBanner,
@@ -76,6 +77,19 @@ export type ProfileTab =
   | "followers";
 type VisibilityFilter = "all" | ChannelVisibility;
 type OriginFilter = "all" | BlockOrigin;
+type ChannelOwnershipFilter = "all" | "owned" | "collaborative";
+
+function isProfileCollaboratorChannel(
+  channel: ChannelSummary,
+  profileUsername: string | null | undefined
+): boolean {
+  const owner = channel.ownerUsername?.trim().toLowerCase() ?? "";
+  const profile = profileUsername?.trim().toLowerCase() ?? "";
+  if (!owner || !profile || owner === profile) {
+    return false;
+  }
+  return Boolean(channel.isCollaborator) || owner !== profile;
+}
 
 function parseProfileTab(
   rawTab: string | null | undefined,
@@ -353,6 +367,14 @@ export function ProfileWorkspace({
   const [followingType, setFollowingType] = useState<FollowingFilter>(() =>
     parseFollowingType(searchParams.get("type"))
   );
+  const [ownershipFilter, setOwnershipFilter] =
+    useState<ChannelOwnershipFilter>("all");
+  const [prevOwnershipHandle, setPrevOwnershipHandle] =
+    useState(normalizedHandle);
+  if (prevOwnershipHandle !== normalizedHandle) {
+    setPrevOwnershipHandle(normalizedHandle);
+    setOwnershipFilter("all");
+  }
   const [liveSocialCounts, setLiveSocialCounts] = useState<{
     following: number;
     followers: number;
@@ -604,6 +626,7 @@ export function ProfileWorkspace({
         invalidateRouteCache("/api/sync");
         invalidateRouteCache("/api/arena/following");
         invalidateRouteCache("/api/arena/groups");
+        invalidateRouteCache("/api/search");
       } catch {
         setMirrorActionError("Network error while mirroring channel.");
       } finally {
@@ -890,10 +913,46 @@ export function ProfileWorkspace({
     if (data?.collectedBlocks?.length) seedBlockPreviews(data.collectedBlocks);
   }, [data?.blocks, data?.collectedBlocks]);
 
+  const profileUsernameForChannels = data?.user.username ?? normalizedHandle;
+  const {
+    collaborativeChannelCount,
+    ownedChannelCount,
+    filteredProfileChannels,
+  } = useMemo(() => {
+    const allChannels = data?.channels ?? [];
+    let collabCount = 0;
+    for (const ch of allChannels) {
+      if (isProfileCollaboratorChannel(ch, profileUsernameForChannels)) {
+        collabCount += 1;
+      }
+    }
+    const ownCount = allChannels.length - collabCount;
+    const effectiveFilter: ChannelOwnershipFilter =
+      collabCount > 0 ? ownershipFilter : "all";
+    const filtered =
+      effectiveFilter === "owned"
+        ? allChannels.filter(
+            (ch) => !isProfileCollaboratorChannel(ch, profileUsernameForChannels)
+          )
+        : effectiveFilter === "collaborative"
+          ? allChannels.filter((ch) =>
+              isProfileCollaboratorChannel(ch, profileUsernameForChannels)
+            )
+          : allChannels;
+    return {
+      collaborativeChannelCount: collabCount,
+      ownedChannelCount: ownCount,
+      filteredProfileChannels: filtered,
+    };
+  }, [data?.channels, ownershipFilter, profileUsernameForChannels]);
+
+  const effectiveOwnershipFilter: ChannelOwnershipFilter =
+    collaborativeChannelCount > 0 ? ownershipFilter : "all";
+
   const channelsBatch = useInfiniteScrollBatch(
-    data?.channels.length ?? 0,
+    filteredProfileChannels.length,
     18,
-    `${routeKey}|channels|${reloadTick}`,
+    `${routeKey}|channels|${effectiveOwnershipFilter}|${reloadTick}`,
     activeTab === "channels" && !loading
   );
   const blocksBatch = useInfiniteScrollBatch(
@@ -910,8 +969,8 @@ export function ProfileWorkspace({
   );
 
   const visibleChannels = useMemo(
-    () => (data?.channels ?? []).slice(0, channelsBatch.visibleCount),
-    [channelsBatch.visibleCount, data?.channels]
+    () => filteredProfileChannels.slice(0, channelsBatch.visibleCount),
+    [channelsBatch.visibleCount, filteredProfileChannels]
   );
   const visibleBlocks = useMemo(
     () => (data?.blocks ?? []).slice(0, blocksBatch.visibleCount),
@@ -1716,12 +1775,66 @@ export function ProfileWorkspace({
                       </p>
                     )}
                   </SmoothBanner>
-                {data.channels.length === 0 ? (
+                {collaborativeChannelCount > 0 && (
+                  <div
+                    role="tablist"
+                    aria-label="Filter profile channels by membership"
+                    data-channel-ownership-filter="true"
+                    className="mb-5 flex flex-wrap items-center gap-5 border-b border-arena-border pb-2 text-xs"
+                  >
+                    {(
+                      [
+                        {
+                          id: "all" as const,
+                          label: "All",
+                          count: data.channels.length,
+                        },
+                        {
+                          id: "owned" as const,
+                          label: "Owned",
+                          count: ownedChannelCount,
+                        },
+                        {
+                          id: "collaborative" as const,
+                          label: "Collaborative",
+                          count: collaborativeChannelCount,
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const active = effectiveOwnershipFilter === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => setOwnershipFilter(opt.id)}
+                          className={cn(
+                            "-mb-[9px] inline-flex cursor-pointer items-baseline gap-1.5 border-b-2 pb-2 transition-colors",
+                            active
+                              ? "border-arena-fg font-medium text-arena-fg"
+                              : "border-transparent text-arena-fg-muted hover:text-arena-fg"
+                          )}
+                        >
+                          <span>{opt.label}</span>
+                          <span className="arena-mono-axis text-[11px] text-arena-fg-subtle">
+                            {opt.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                {filteredProfileChannels.length === 0 ? (
                   <div className="rounded-[var(--arena-radius-1)] border border-arena-border bg-arena-surface px-6 py-12 text-center">
                     <p className="text-sm text-arena-fg-secondary">
-                      {isRemoteArenaProfile
-                        ? "No public channels on Are.na."
-                        : "No channels match these filters."}
+                      {effectiveOwnershipFilter === "owned"
+                        ? "No owned channels match these filters."
+                        : effectiveOwnershipFilter === "collaborative"
+                          ? "No collaborative channels match these filters."
+                          : isRemoteArenaProfile
+                            ? "No public channels on Are.na."
+                            : "No channels match these filters."}
                     </p>
                   </div>
                 ) : (
@@ -1741,12 +1854,9 @@ export function ProfileWorkspace({
                           data.mergedArenaRemote ||
                           mirroredChannelIds[channel.id]
                       );
-                      const isCollaboratorChannel = Boolean(
-                        channel.isCollaborator ||
-                          (data.user.username &&
-                            channel.ownerUsername &&
-                            channel.ownerUsername.toLowerCase() !==
-                              data.user.username.toLowerCase())
+                      const isCollaboratorChannel = isProfileCollaboratorChannel(
+                        channel,
+                        data.user.username
                       );
                       const mirroring = mirroringChannelId === channel.id;
                       const channelSlugForHref = isUnmirroredRemote
@@ -1827,6 +1937,15 @@ export function ProfileWorkspace({
                                 >
                                   {relativeUpdated}
                                 </p>
+                                {!isUnmirroredRemote &&
+                                  channel.arenaChannelId &&
+                                  channel.bridgeSyncMode !== "none" && (
+                                    <MirroredStatusBadge
+                                      compact
+                                      mode={channel.bridgeSyncMode}
+                                      className="mt-1"
+                                    />
+                                  )}
                               </div>
 
                               {/* Cols 2-4 (Right 3/4): 3-Block Horizontal Preview */}
@@ -1885,6 +2004,11 @@ export function ProfileWorkspace({
                             <div className="flex items-center justify-end gap-2 border-t border-arena-border/70 px-5 py-2">
                               <MirrorChannelButton
                                 isMirrored={isMirrored}
+                                syncMode={
+                                  mirroredChannelIds[channel.id]
+                                    ? "pull_mirror"
+                                    : channel.bridgeSyncMode
+                                }
                                 busy={mirroring}
                                 size="compact"
                                 label="Mirror channel"
@@ -1906,7 +2030,7 @@ export function ProfileWorkspace({
                   <InfiniteScrollSentinel
                     className="mt-6"
                     onIntersect={handleLoadMoreChannels}
-                    triggerKey={`${channelsBatch.visibleCount}:${data.channels.length}`}
+                    triggerKey={`${channelsBatch.visibleCount}:${filteredProfileChannels.length}:${effectiveOwnershipFilter}`}
                   />
                 )}
               </section>

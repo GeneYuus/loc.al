@@ -75,6 +75,9 @@ function scheduleAfterResponse(task: () => Promise<void>) {
 }
 
 function parseSort(raw: string | null): ProfileApiSortMode {
+  if (raw === "blocks") {
+    return "connections";
+  }
   if (
     raw === "alpha" ||
     raw === "connections" ||
@@ -220,13 +223,16 @@ async function resolveRemoteArenaUserFallback(params: {
           ownerFullName: ch.ownerName || remoteUser.name,
           isOwnChannel: false,
           isCollaborator: isRemoteCollab,
+          canAddBlocks: Boolean(actorUserId && ch.canAddBlocks),
           slug: localImp ? localImp.localChannelSlug : ch.slug,
           title: ch.title,
           descriptionMd: ch.descriptionMd,
           visibility: ch.visibility,
           arenaChannelId: ch.arenaChannelId,
           arenaSlug: ch.slug,
-          bridgeSyncMode: localImp ? "pull_mirror" : "none",
+          bridgeSyncMode: localImp
+            ? (localImp.bridgeSyncMode ?? "pull_mirror")
+            : "none",
           lastSyncedAt: localImp?.lastSyncedAt ?? null,
           createdAt: ch.createdAt || ch.updatedAt || nowIso,
           updatedAt: ch.updatedAt || nowIso,
@@ -515,9 +521,10 @@ export async function GET(
               ? [asc(blocks.createdAt), asc(blocks.id)]
               : [desc(blocks.updatedAt), desc(blocks.createdAt), asc(blocks.id)];
 
-    // 3. Collected Blocks conditions (deduplicated in SQL before ORDER BY + LIMIT/OFFSET)
+    // 3. Collected Blocks conditions (blocks in channels owned by or collaborated on
+    //    by user.id where blocks.authorId != user.id; deduplicated in SQL before ORDER BY + LIMIT/OFFSET)
     const collectedConditions: SQL[] = [
-      eq(channels.ownerId, user.id),
+      userChannelMembershipSql,
       visibleChannelSql(viewerId),
       ne(blocks.authorId, user.id),
       ne(blocks.type, "Channel"),

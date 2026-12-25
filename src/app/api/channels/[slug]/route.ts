@@ -298,6 +298,17 @@ async function resolveRemoteArenaChannelFallback(params: {
       connectionsList.length
     );
 
+    const hasAuthenticatedViewer = Boolean(
+      params.actorUserId || inspected.writeEnabled
+    );
+    const remoteCanAdd =
+      hasAuthenticatedViewer &&
+      (remoteCh.canAddBlocks === true ||
+        detectArenaRemoteCollaboratorCanAdd({
+          visibility: remoteCh.visibility,
+          can: remoteCh.can,
+        }));
+
     const detail: ChannelDetail = {
       id: channelId,
       source: "arena_remote",
@@ -307,6 +318,8 @@ async function resolveRemoteArenaChannelFallback(params: {
       ownerUsername: remoteCh.ownerSlug || cleanedOwner || "arena",
       ownerFullName: remoteCh.ownerName || remoteCh.ownerSlug || "Are.na",
       isOwnChannel: false,
+      isCollaborator: remoteCanAdd,
+      canAddBlocks: remoteCanAdd,
       slug: remoteCh.slug,
       title: remoteCh.title,
       descriptionMd: remoteCh.descriptionMd,

@@ -24,6 +24,7 @@ import {
   MirrorChannelButton,
   refreshMirroredChannelFromArena,
 } from "@/components/MirrorChannelButton";
+import { MirroredStatusBadge } from "@/components/MirroredStatusBadge";
 import { SmoothBanner } from "@/components/SmoothTransitions";
 import { formatStableDate } from "@/lib/count-utils";
 import { invalidateRouteCache, safeReadJson } from "@/lib/route-cache";
@@ -194,6 +195,7 @@ export function ChannelHeader({
       invalidateRouteCache("/api/sync");
       invalidateRouteCache("/api/arena/following");
       invalidateRouteCache("/api/arena/groups");
+      invalidateRouteCache("/api/search");
       emitVaultMutation({
         kind: "sync-completed",
         channelSlug: slugValue,
@@ -586,16 +588,40 @@ export function ChannelHeader({
             {isRemoteArenaChannel ? (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="font-medium text-arena-fg-secondary">
-                  Live from @{channel.ownerUsername} on Are.na
+                <span
+                  data-channel-collab-status={
+                    channel.isCollaborator || channel.canAddBlocks
+                      ? "remote-collaborator"
+                      : "remote"
+                  }
+                  className="font-medium text-arena-fg-secondary"
+                >
+                  {channel.isCollaborator || channel.canAddBlocks ? (
+                    <>Collaborator · Live from @{channel.ownerUsername} on Are.na</>
+                  ) : (
+                    <>Live from @{channel.ownerUsername} on Are.na</>
+                  )}
                 </span>
               </>
             ) : !isOwnChannel ? (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="font-medium text-arena-fg-secondary">
+                <span
+                  data-channel-collab-status={
+                    channel.canAddBlocks
+                      ? "mirrored-collaborator"
+                      : channel.isCollaborator
+                        ? "mirrored-collaborator-readonly"
+                        : "mirrored-readonly"
+                  }
+                  className="font-medium text-arena-fg-secondary"
+                >
                   {channel.canAddBlocks ? (
                     <>Collaborator · @{channel.ownerUsername} on Are.na</>
+                  ) : channel.isCollaborator ? (
+                    <>
+                      Collaborator (Read-only) · @{channel.ownerUsername} on Are.na
+                    </>
                   ) : (
                     <>Mirrored from @{channel.ownerUsername} on Are.na · Read-only</>
                   )}
@@ -603,12 +629,22 @@ export function ChannelHeader({
               </>
             ) : null}
             {isArenaLinked && (
-              <ArenaOriginMark
-                compact
-                title={arenaSyncTooltip}
-                ariaLabel={arenaSyncTooltip}
-                label="↗"
-              />
+              <>
+                {isOwnChannel &&
+                  !isRemoteArenaChannel &&
+                  channel.bridgeSyncMode !== "none" && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <MirroredStatusBadge mode={channel.bridgeSyncMode} />
+                    </>
+                  )}
+                <ArenaOriginMark
+                  compact
+                  title={arenaSyncTooltip}
+                  ariaLabel={arenaSyncTooltip}
+                  label="↗"
+                />
+              </>
             )}
           </div>
 
@@ -681,6 +717,9 @@ export function ChannelHeader({
             <>
               <MirrorChannelButton
                 isMirrored={remoteMirrored}
+                syncMode={
+                  remoteMirrored ? "pull_mirror" : channel.bridgeSyncMode
+                }
                 busy={mirroringRemote || (remoteMirrored && refreshingFromArena)}
                 label="Mirror channel"
                 onClick={() => void handleMirrorChannel()}
@@ -702,6 +741,7 @@ export function ChannelHeader({
               {isExternalMirroredLocal && (
                 <MirrorChannelButton
                   isMirrored
+                  syncMode={channel.bridgeSyncMode}
                   busy={refreshingFromArena}
                   label="Mirror channel"
                   onClick={() => {

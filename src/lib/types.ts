@@ -259,6 +259,7 @@ export interface LocalChannelImportStatus {
   localOwnerUsername: string;
   importedBlockCount: number;
   lastSyncedAt: string | null;
+  bridgeSyncMode?: BridgeSyncMode;
 }
 
 export interface BridgeRemoteBlockPreview {
@@ -306,6 +307,8 @@ export interface BridgeRemoteChannelPreview {
   arenaUrl: string;
   createdAt?: string | null;
   updatedAt: string;
+  can?: { add_to?: boolean | null } | null;
+  canAddBlocks?: boolean;
   localImport?: LocalChannelImportStatus | null;
 }
 

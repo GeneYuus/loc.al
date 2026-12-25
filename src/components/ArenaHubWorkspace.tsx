@@ -31,6 +31,7 @@ import {
   MirrorChannelButton,
   refreshMirroredChannelFromArena,
 } from "@/components/MirrorChannelButton";
+import { MirroredStatusBadge } from "@/components/MirroredStatusBadge";
 import { formatRelativeTime } from "@/components/settings/settings-types";
 import { resolveBlockPresentation } from "@/lib/block-media";
 import { isSafeHttpUrl } from "@/lib/media-url";
@@ -43,6 +44,7 @@ import type {
   BridgeJobStatus,
   BridgeRemoteBlockPreview,
   BridgeRemoteChannelPreview,
+  BridgeSyncMode,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -500,7 +502,7 @@ export function ArenaHubWorkspace() {
   >("pull_mirror");
   const [syncingChannel, setSyncingChannel] = useState(false);
   const [mirroredChannelIds, setMirroredChannelIds] = useState<
-    Record<number, boolean>
+    Record<number, BridgeSyncMode>
   >({});
   const [syncChannelError, setSyncChannelError] = useState<string | null>(null);
 
@@ -830,12 +832,13 @@ export function ArenaHubWorkspace() {
       }
       setMirroredChannelIds((prev) => ({
         ...prev,
-        [channel.arenaChannelId]: true,
+        [channel.arenaChannelId]: mirrorSyncMode,
       }));
       invalidateRouteCache("/api/channels");
       invalidateRouteCache("/api/users");
       invalidateRouteCache("/api/arena/following");
       invalidateRouteCache("/api/arena/groups");
+      invalidateRouteCache("/api/search");
       handleJobQueued(data.job);
     } catch {
       setSyncChannelError("Network error while mirroring channel.");
@@ -1399,24 +1402,32 @@ export function ArenaHubWorkspace() {
                   <span className="arena-mono-axis tabular-nums">
                     {inspectResult.channel.blockCount} blocks
                   </span>
-                  {inspectResult.channel.localImport?.imported && (
+                  {(inspectResult.channel.localImport?.imported ||
+                    mirroredChannelIds[inspectResult.channel.arenaChannelId]) && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <Link
-                        href={`/${encodeURIComponent(inspectResult.channel.localImport.localOwnerUsername)}/${encodeURIComponent(inspectResult.channel.localImport.localChannelSlug)}`}
-                        className="inline-flex items-center gap-1 text-arena-fg hover:underline"
-                        title="Open imported local channel"
-                      >
-                        <Check className="h-3 w-3" aria-hidden="true" />
-                        <span>Imported</span>
-                        {inspectResult.channel.localImport.importedBlockCount >
-                          0 && (
-                          <span className="arena-mono-axis tabular-nums text-arena-fg-muted">
-                            ({inspectResult.channel.localImport.importedBlockCount}
-                            /{inspectResult.channel.blockCount})
-                          </span>
-                        )}
-                      </Link>
+                      <MirroredStatusBadge
+                        mode={
+                          inspectResult.channel.localImport?.bridgeSyncMode ??
+                          mirroredChannelIds[
+                            inspectResult.channel.arenaChannelId
+                          ] ??
+                          null
+                        }
+                        href={
+                          inspectResult.channel.localImport?.imported
+                            ? `/${encodeURIComponent(inspectResult.channel.localImport.localOwnerUsername)}/${encodeURIComponent(inspectResult.channel.localImport.localChannelSlug)}`
+                            : undefined
+                        }
+                        countLabel={
+                          inspectResult.channel.localImport &&
+                          inspectResult.channel.localImport.importedBlockCount >
+                            0
+                            ? `(${inspectResult.channel.localImport.importedBlockCount}/${inspectResult.channel.blockCount})`
+                            : null
+                        }
+                        className="font-sans"
+                      />
                     </>
                   )}
                 </div>
@@ -1478,6 +1489,11 @@ export function ArenaHubWorkspace() {
                       ))}
                     <MirrorChannelButton
                       isMirrored={isMirrored}
+                      syncMode={
+                        ch.localImport?.bridgeSyncMode ??
+                        mirroredChannelIds[ch.arenaChannelId] ??
+                        null
+                      }
                       busy={syncingChannel}
                       size="compact"
                       label="Mirror channel"
@@ -1549,16 +1565,24 @@ export function ArenaHubWorkspace() {
                           {ch.ownerSlug ? `@${ch.ownerSlug}` : "Are.na"} ·{" "}
                           {ch.blockCount} blocks
                         </span>
-                        {ch.localImport?.imported && (
+                        {(ch.localImport?.imported ||
+                          mirroredChannelIds[ch.arenaChannelId]) && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <Link
-                              href={`/${encodeURIComponent(ch.localImport.localOwnerUsername)}/${encodeURIComponent(ch.localImport.localChannelSlug)}`}
-                              className="inline-flex items-center gap-0.5 font-sans text-arena-fg hover:underline"
-                            >
-                              <Check className="h-2.5 w-2.5" aria-hidden="true" />
-                              <span>Imported</span>
-                            </Link>
+                            <MirroredStatusBadge
+                              compact
+                              mode={
+                                ch.localImport?.bridgeSyncMode ??
+                                mirroredChannelIds[ch.arenaChannelId] ??
+                                null
+                              }
+                              href={
+                                ch.localImport?.imported
+                                  ? `/${encodeURIComponent(ch.localImport.localOwnerUsername)}/${encodeURIComponent(ch.localImport.localChannelSlug)}`
+                                  : undefined
+                              }
+                              className="font-sans text-[11px]"
+                            />
                           </>
                         )}
                       </p>
@@ -1579,6 +1603,11 @@ export function ArenaHubWorkspace() {
                         return (
                           <MirrorChannelButton
                             isMirrored={rowMirrored}
+                            syncMode={
+                              ch.localImport?.bridgeSyncMode ??
+                              mirroredChannelIds[ch.arenaChannelId] ??
+                              null
+                            }
                             busy={syncingChannel}
                             size="inline"
                             label="Mirror"

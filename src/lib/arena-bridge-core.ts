@@ -203,6 +203,21 @@ export function normalizeRemoteChannel(
   channel: ArenaChannel
 ): BridgeRemoteChannelPreview {
   const ownerSlug = getChannelOwnerSlug(channel);
+  const rawCapabilities = channel as unknown as {
+    status?: string | null;
+    open?: boolean | null;
+    can?: { add_to?: boolean | null } | null;
+    abilities?: { add_to?: boolean | null } | null;
+  };
+  const normalizedCan =
+    rawCapabilities.can ?? rawCapabilities.abilities ?? null;
+  const canAddBlocks = detectArenaRemoteCollaboratorCanAdd({
+    visibility: channel.visibility,
+    status: rawCapabilities.status,
+    open: rawCapabilities.open,
+    can: rawCapabilities.can,
+    abilities: rawCapabilities.abilities,
+  });
   return {
     arenaChannelId: channel.id,
     slug: channel.slug,
@@ -218,6 +233,8 @@ export function normalizeRemoteChannel(
     arenaUrl: buildArenaChannelUrl(channel.slug, ownerSlug),
     createdAt: channel.created_at ?? null,
     updatedAt: channel.updated_at,
+    can: normalizedCan,
+    canAddBlocks,
   };
 }
 

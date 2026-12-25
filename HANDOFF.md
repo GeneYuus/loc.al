@@ -1900,4 +1900,71 @@
 - **Production Build (`compile_applet` / `npm run build`)**: Clean compile (`0 errors`).
 - **Unresolved Items**: None.
 
+---
 
+## Pass 78 (Follow-Up) — Unified Mirrored Status Indicators & Sync-Mode Visibility
+
+### Summary of Changes
+1. **Sync-Mode Propagation in Local Import Lookups (PostgreSQL & Demo Mode)**:
+   - `src/lib/types.ts`: Added optional `bridgeSyncMode?: BridgeSyncMode` to `LocalChannelImportStatus`.
+   - `src/lib/local-import-lookup.ts`: Selected `bridgeSyncMode: channels.bridgeSyncMode` under `visibleChannelSql(params.viewerUserId)` and added `rankBridgeSyncMode` / `shouldPreferChannelImportCandidate` so duplicate mirrors deterministically prefer active sync modes (`bidirectional` > `pull_mirror` > `none`) before breaking ties by highest `importedBlockCount`.
+   - `src/lib/demo-store.ts`: Updated `lookupDemoLocalImports` to populate `bridgeSyncMode` with identical active sync-mode priority for Demo Mode parity.
+2. **Quiet Pure-Monochrome `MirroredStatusBadge` Embedded in `MirrorChannelButton` & Metadata Slots**:
+   - `src/lib/mirrored-status.ts` (NEW): Zero-dependency `formatMirroredStatusLabel` (`"Mirrored · Bidirectional"`, `"Mirrored · Pull"`, `"Mirrored"`) and `getMirroredStatusTitle` helpers.
+   - `src/components/MirroredStatusBadge.tsx` (NEW): Calm pure-monochrome Are.na-native status indicator (`text-arena-fg-muted`, `Check` icon, `rounded-[var(--arena-radius-1)]`, optional `<Link>` and count label).
+   - `src/components/MirrorChannelButton.tsx`: Added `syncMode` / `compactBadge` props, replaced the non-monochrome `arena-open-*` inline badge with the embedded monochrome `<MirroredStatusBadge>`, and added `invalidateRouteCache("/api/search")` to `refreshMirroredChannelFromArena`.
+3. **Consistent Sync-Mode Visibility & Search Cache Invalidation Across All 6 Surfaces**:
+   - `src/components/GroupDetailWorkspace.tsx`, `src/components/FollowingWorkspace.tsx`: Passed `syncMode` (from `localImport.bridgeSyncMode` or optimistic state) into `MirrorChannelButton` and added `/api/search` (and `/api/arena/groups`) cache invalidation on mirror.
+   - `src/components/ProfileWorkspace.tsx`: Rendered compact `<MirroredStatusBadge>` below the updated timestamp in Col 1 for mirrored channels, passed `syncMode` into `MirrorChannelButton`, and added `/api/search` cache invalidation.
+   - `src/components/ArenaHubWorkspace.tsx`: Replaced bare `Imported` links in header and channel list cards with `<MirroredStatusBadge>`, persisted optimistic `BridgeSyncMode` in `mirroredChannelIds`, passed `syncMode` to `MirrorChannelButton`, and added `/api/search` cache invalidation.
+   - `src/components/ChannelHeader.tsx`: Rendered `<MirroredStatusBadge>` in the metadata line for own mirrored channels, passed `syncMode` to both `MirrorChannelButton` placements, and added `/api/search` cache invalidation.
+   - `src/components/SearchWorkspace.tsx`: Rendered `<MirroredStatusBadge>` beneath mirrored channel tiles in Search results.
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/mirrored-status.ts`, `src/components/MirroredStatusBadge.tsx`
+- **Modified**:
+  - `src/lib/types.ts`, `src/lib/local-import-lookup.ts`, `src/lib/demo-store.ts`
+  - `src/components/MirrorChannelButton.tsx`, `src/components/GroupDetailWorkspace.tsx`, `src/components/ProfileWorkspace.tsx`, `src/components/FollowingWorkspace.tsx`, `src/components/ArenaHubWorkspace.tsx`, `src/components/ChannelHeader.tsx`, `src/components/SearchWorkspace.tsx`
+  - `src/lib/pass78.test.ts` (appended 4 new `node:test` cases; 8 total in file), `HANDOFF.md`
+
+### Exact Verification Outputs (Pass 78 Follow-Up)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **478 pass, 0 fail** across 76 files in `7.57s`.
+- **ESLint (`npm run lint` / `lint_applet`)**: Exit code `0` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: Clean compile (`0 errors`).
+- **Unresolved Items**: None.
+
+---
+
+## Pass 79 — Collaborative Channels on Profile, Owner Attribution & Header Clarity
+
+### Summary of Changes
+1. **Profile Collaborative Membership, Real Owner Attribution & Collected Blocks Scope**:
+   - `src/app/api/users/[username]/route.ts`: Verified combined owned + `channel_collaborators` membership (`userChannelMembershipSql`) gated by `visibleChannelSql(viewerId)` and `innerJoin(users, eq(channels.ownerId, users.id))` for real `ownerUsername` / `ownerFullName`; expanded `collectedConditions` to include blocks in both owned and collaborative channels under fail-closed visibility; added `sort=blocks` alias alongside `connections`, `updated`, `newest`, `oldest`, `alpha`; preserved `bridgeSyncMode` and `canAddBlocks` on remote user fallback.
+2. **Remote Channel Collaborator Capability Propagation**:
+   - `src/lib/types.ts`, `src/lib/arena-bridge-core.ts`: Extended `BridgeRemoteChannelPreview` with `can` and `canAddBlocks` and extracted Are.na `can.add_to` / `abilities.add_to` capabilities via `detectArenaRemoteCollaboratorCanAdd` inside `normalizeRemoteChannel`.
+   - `src/app/api/channels/[slug]/route.ts`: Populated `isCollaborator` and `canAddBlocks` on unmirrored remote fallback responses (`resolveRemoteArenaChannelFallback`) using `detectArenaRemoteCollaboratorCanAdd` when an authenticated viewer is present.
+3. **Profile Channels Ownership Filter & Channel Header / Workspace Clarity**:
+   - `src/components/ProfileWorkspace.tsx`: Preserved real `by {channel.ownerUsername} · Collaborator` attribution and canonical `/{ownerUsername}/{slug}` links; added a quiet monochrome underlined `All / Owned / Collaborative` filter inside the **Channels** tab rendered strictly when `collaborativeChannelCount > 0`.
+   - `src/components/ChannelHeader.tsx`: Surfaced collaborator status accurately across both live remote and locally mirrored channels (`Collaborator · Live from @owner on Are.na`, `Live from @owner on Are.na`, `Collaborator · @owner on Are.na`, `Collaborator (Read-only) · @owner on Are.na`, `Mirrored from @owner on Are.na · Read-only`).
+   - `src/components/ChannelWorkspace.tsx`: Verified `canContribute` (`isOwnChannel || canAddBlocks`) enables inline `AddBlockCard`, canvas file drag-and-drop uploads, and TopBar `+ Add block` default channel targeting on mirrored collaborative channels while keeping channel Edit/Delete/Reorder/Pin/Disconnect strictly gated to `isOwnChannel`.
+4. **Demo-Mode Parity & Regression Coverage**:
+   - `src/lib/demo-store.ts`: Updated `getDemoProfile` so `collectedBlocks` includes external blocks from both owned and collaborative channels and matched SQL deterministic tie-breakers on `newest` sort.
+   - `src/lib/pass79.test.ts` (NEW): Added 5 `node:test` regression cases covering Profile SQL membership/privacy, real owner join & remote collaborator flags, ProfileWorkspace attribution & conditional filter, ChannelHeader & ChannelWorkspace gating, and Demo Mode `getDemoProfile` parity.
+
+### Files Created / Modified
+- **Created**:
+  - `src/lib/pass79.test.ts` (5 `node:test` cases)
+- **Modified**:
+  - `src/lib/types.ts`, `src/lib/arena-bridge-core.ts`, `src/lib/demo-store.ts`
+  - `src/app/api/users/[username]/route.ts`, `src/app/api/channels/[slug]/route.ts`
+  - `src/components/ProfileWorkspace.tsx`, `src/components/ChannelHeader.tsx`, `src/components/ChannelWorkspace.tsx`
+  - `HANDOFF.md`
+
+### Exact Verification Outputs (Pass 79)
+- **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: Exit code `0` (zero errors).
+- **Unit & Integration Tests (`bun test --conditions=react-server src/lib/*.test.ts`)**: **483 pass, 0 fail** across 77 files in `7.49s`.
+- **ESLint (`npm run lint` / `lint_applet`)**: Exit code `0` (`0 errors, 0 warnings`).
+- **Production Build (`compile_applet` / `npm run build`)**: Clean compile (`0 errors`).
+- **Unresolved Items**: None.

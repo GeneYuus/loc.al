@@ -13,6 +13,7 @@ import {
   useInfiniteScrollBatch,
 } from "@/components/InfiniteScrollSentinel";
 import { useLightboxNav } from "@/components/LightboxNavProvider";
+import { MirroredStatusBadge } from "@/components/MirroredStatusBadge";
 import { useChromeSearchBinding } from "@/components/AppChrome";
 import {
   SmoothViewStage,
@@ -588,22 +589,39 @@ export function SearchWorkspace() {
                   </div>
 
                   <div className="arena-block-grid">
-                    {data.channels.map((ch) => (
-                      <div key={ch.id} className="arena-block-cell">
-                        <ArenaChannelTile
-                          title={ch.title}
-                          ownerLabel={ch.ownerUsername}
-                          blockCount={ch.blockCount}
-                          visibility={ch.visibility}
-                          subtitle={
-                            ch.arenaChannelId
-                              ? "Are.na"
-                              : ch.descriptionMd || undefined
-                          }
-                          href={`/${encodeURIComponent(ch.ownerUsername)}/${encodeURIComponent(ch.slug)}`}
-                        />
-                      </div>
-                    ))}
+                    {data.channels.map((ch) => {
+                      const channelHref = `/${encodeURIComponent(ch.ownerUsername)}/${encodeURIComponent(ch.slug)}`;
+                      const isMirrored = Boolean(
+                        ch.arenaChannelId && ch.bridgeSyncMode !== "none"
+                      );
+                      return (
+                        <div
+                          key={ch.id}
+                          className="arena-block-cell flex min-w-0 flex-col"
+                        >
+                          <ArenaChannelTile
+                            title={ch.title}
+                            ownerLabel={ch.ownerUsername}
+                            blockCount={ch.blockCount}
+                            visibility={ch.visibility}
+                            subtitle={
+                              ch.arenaChannelId
+                                ? "Are.na"
+                                : ch.descriptionMd || undefined
+                            }
+                            href={channelHref}
+                          />
+                          {isMirrored && (
+                            <div className="mt-2 flex items-center justify-center px-1">
+                              <MirroredStatusBadge
+                                mode={ch.bridgeSyncMode}
+                                href={channelHref}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </section>
               )}

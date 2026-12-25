@@ -2886,13 +2886,10 @@ export async function getDemoProfile(
       .filter((entry) => entry.userId === targetUser.id)
       .map((entry) => entry.channelId)
   );
-  const ownedChannelRecords = store.channels.filter(
-    (c) => c.ownerId === targetUser.id
-  );
   const profileChannelRecords = store.channels.filter(
     (c) => c.ownerId === targetUser.id || collaboratorChannelIds.has(c.id)
   );
-  const ownedChannelIds = new Set(ownedChannelRecords.map((c) => c.id));
+  const profileChannelIds = new Set(profileChannelRecords.map((c) => c.id));
 
   const channels = profileChannelRecords
     .map((c) => {
@@ -2940,7 +2937,7 @@ export async function getDemoProfile(
         return (
           b.createdAt.localeCompare(a.createdAt) ||
           b.updatedAt.localeCompare(a.updatedAt) ||
-          b.id.localeCompare(a.id)
+          a.id.localeCompare(b.id)
         );
       case "oldest":
         return (
@@ -2963,7 +2960,7 @@ export async function getDemoProfile(
   const collectedConnectedAt = new Map<string, string>();
   for (const conn of store.connections) {
     blockConnCounts.set(conn.blockId, (blockConnCounts.get(conn.blockId) ?? 0) + 1);
-    if (!ownedChannelIds.has(conn.channelId)) continue;
+    if (!profileChannelIds.has(conn.channelId)) continue;
     if (
       !collectedConnectedAt.has(conn.blockId) ||
       conn.connectedAt > (collectedConnectedAt.get(conn.blockId) ?? "")
@@ -4767,20 +4764,35 @@ export async function lookupDemoLocalImports(params: {
       );
     }
 
+    const syncRank = (mode?: BridgeSyncMode | null): number =>
+      mode === "bidirectional" ? 2 : mode === "pull_mirror" ? 1 : 0;
+
     for (const ch of store.channels) {
       if (
         typeof ch.arenaChannelId === "number" &&
         channelIdSet.has(ch.arenaChannelId)
       ) {
-        const owner = resolveDemoUserById(store, ch.ownerId);
-        channelsByArenaId.set(ch.arenaChannelId, {
-          imported: true,
-          localChannelId: ch.id,
-          localChannelSlug: ch.slug,
-          localOwnerUsername: ch.ownerUsername || owner.username,
-          importedBlockCount: blockCountByChannelId.get(ch.id) ?? 0,
-          lastSyncedAt: ch.lastSyncedAt ?? ch.updatedAt ?? null,
-        });
+        const existing = channelsByArenaId.get(ch.arenaChannelId);
+        const importedBlockCount = blockCountByChannelId.get(ch.id) ?? 0;
+        const nextRank = syncRank(ch.bridgeSyncMode);
+        const existingRank = syncRank(existing?.bridgeSyncMode);
+        if (
+          !existing ||
+          nextRank > existingRank ||
+          (nextRank === existingRank &&
+            importedBlockCount > existing.importedBlockCount)
+        ) {
+          const owner = resolveDemoUserById(store, ch.ownerId);
+          channelsByArenaId.set(ch.arenaChannelId, {
+            imported: true,
+            localChannelId: ch.id,
+            localChannelSlug: ch.slug,
+            localOwnerUsername: ch.ownerUsername || owner.username,
+            importedBlockCount,
+            lastSyncedAt: ch.lastSyncedAt ?? ch.updatedAt ?? null,
+            bridgeSyncMode: ch.bridgeSyncMode,
+          });
+        }
       }
     }
   }

@@ -334,7 +334,11 @@ export function ChannelWorkspace({ username, slug }: ChannelWorkspaceProps) {
     refreshingFromArena ||
     (Boolean(channel) && loadedRequestKey !== requestKey && !error);
 
-  useChromeChannelContext(channel?.id ?? null);
+  const canContributeChannel =
+    channel?.source !== "arena_remote" &&
+    (channel?.isOwnChannel !== false || channel?.canAddBlocks === true);
+
+  useChromeChannelContext(canContributeChannel ? (channel?.id ?? null) : null);
 
   const handleViewModeChange = useCallback(
     (nextMode: ChannelViewMode) => {

@@ -7,9 +7,29 @@ import { lookupDemoLocalImports } from "@/lib/demo-store";
 import type {
   BridgeRemoteBlockPreview,
   BridgeRemoteChannelPreview,
+  BridgeSyncMode,
   LocalBlockImportStatus,
   LocalChannelImportStatus,
 } from "@/lib/types";
+
+export function rankBridgeSyncMode(mode?: BridgeSyncMode | null): number {
+  if (mode === "bidirectional") return 2;
+  if (mode === "pull_mirror") return 1;
+  return 0;
+}
+
+export function shouldPreferChannelImportCandidate(
+  existing: LocalChannelImportStatus | undefined,
+  candidate: { bridgeSyncMode?: BridgeSyncMode | null; importedBlockCount: number }
+): boolean {
+  if (!existing) return true;
+  const candidateRank = rankBridgeSyncMode(candidate.bridgeSyncMode);
+  const existingRank = rankBridgeSyncMode(existing.bridgeSyncMode);
+  if (candidateRank !== existingRank) {
+    return candidateRank > existingRank;
+  }
+  return candidate.importedBlockCount > existing.importedBlockCount;
+}
 
 /**
  * Annotates remote Are.na channels and blocks with viewer-scoped `localImport`
@@ -60,6 +80,7 @@ export async function annotateRemoteLocalImports(params: {
           arenaChannelId: channels.arenaChannelId,
           slug: channels.slug,
           ownerUsername: users.username,
+          bridgeSyncMode: channels.bridgeSyncMode,
           lastSyncedAt: channels.lastSyncedAt,
           updatedAt: channels.updatedAt,
         })
@@ -90,10 +111,15 @@ export async function annotateRemoteLocalImports(params: {
 
         for (const row of matchedChannels) {
           if (typeof row.arenaChannelId !== "number") continue;
-          // Prefer a channel with more imported blocks if duplicate mirrors exist
+          // Prefer active sync modes (bidirectional > pull_mirror > none), then more imported blocks
           const existing = channelsByArenaId.get(row.arenaChannelId);
           const importedBlockCount = countByChannelId.get(row.id) ?? 0;
-          if (!existing || importedBlockCount > existing.importedBlockCount) {
+          if (
+            shouldPreferChannelImportCandidate(existing, {
+              bridgeSyncMode: row.bridgeSyncMode,
+              importedBlockCount,
+            })
+          ) {
             channelsByArenaId.set(row.arenaChannelId, {
               imported: true,
               localChannelId: row.id,
@@ -104,6 +130,7 @@ export async function annotateRemoteLocalImports(params: {
                 row.lastSyncedAt?.toISOString() ??
                 row.updatedAt?.toISOString() ??
                 null,
+              bridgeSyncMode: row.bridgeSyncMode,
             });
           }
         }

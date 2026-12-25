@@ -1,11 +1,15 @@
 "use client";
 
-import { Check, Download, RefreshCw } from "lucide-react";
+import { Download, RefreshCw } from "lucide-react";
+import { MirroredStatusBadge } from "@/components/MirroredStatusBadge";
 import { invalidateRouteCache, safeReadJson } from "@/lib/route-cache";
+import type { BridgeSyncMode } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export interface MirrorChannelButtonProps {
   isMirrored: boolean;
+  syncMode?: BridgeSyncMode | null;
+  compactBadge?: boolean;
   busy?: boolean;
   onClick: () => void;
   label?: string;
@@ -18,11 +22,14 @@ export interface MirrorChannelButtonProps {
  * Following, and Bridge/Hub surfaces.
  *
  * - Unmirrored: shows `[Download] Mirror channel` -> queues/mirrors from Are.na.
- * - Already mirrored: keeps the Mirror button visible with a small inline
- *   checkmark `Mirrored` badge -> clicking refreshes the mirror from Are.na.
+ * - Already mirrored: keeps the Mirror button visible with an embedded
+ *   monochrome `<MirroredStatusBadge>` showing the active sync mode ->
+ *   clicking refreshes the mirror from Are.na.
  */
 export function MirrorChannelButton({
   isMirrored,
+  syncMode,
+  compactBadge = false,
   busy = false,
   onClick,
   label = "Mirror channel",
@@ -84,13 +91,11 @@ export function MirrorChannelButton({
       )}
       <span>{buttonText}</span>
       {isMirrored && (
-        <span
-          data-mirrored-badge="true"
-          className="inline-flex items-center gap-0.5 rounded-[var(--arena-radius-1)] border border-arena-open-border bg-arena-open-bg px-1.5 py-0.5 text-[10px] font-medium leading-none text-arena-open-fg"
-        >
-          <Check className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-          <span>Mirrored</span>
-        </span>
+        <MirroredStatusBadge
+          mode={syncMode}
+          compact={compactBadge}
+          className="border border-arena-border bg-arena-surface px-1.5 py-0.5 text-[10px] font-medium leading-none text-arena-fg-muted"
+        />
       )}
     </button>
   );
@@ -154,6 +159,7 @@ export async function refreshMirroredChannelFromArena(params: {
       invalidateRouteCache("/api/users");
       invalidateRouteCache("/api/arena/following");
       invalidateRouteCache("/api/arena/groups");
+      invalidateRouteCache("/api/search");
       return {
         ok: true,
         status: res.status,
@@ -184,6 +190,7 @@ export async function refreshMirroredChannelFromArena(params: {
         invalidateRouteCache("/api/users");
         invalidateRouteCache("/api/arena/following");
         invalidateRouteCache("/api/arena/groups");
+        invalidateRouteCache("/api/search");
         return {
           ok: true,
           status: syncRes.status,
