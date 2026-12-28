@@ -564,17 +564,7 @@ export function SettingsWorkspace() {
                   <DiscoveryCacheSettingsPanel embedded />
                 )}
                 {activeSyncTab === "storage-cap" && (
-                  <details
-                    open
-                    className="rounded-lg border border-arena-surface bg-arena-surface/30 p-4"
-                  >
-                    <summary className="cursor-pointer select-none text-sm font-medium text-arena-text">
-                      Local Storage Cap &amp; Auto-Eviction
-                    </summary>
-                    <div className="mt-4 border-t border-arena-surface pt-4">
-                      <StorageCapSection />
-                    </div>
-                  </details>
+                  <StorageCapSection />
                 )}
               </div>
             </SmoothViewStage>
