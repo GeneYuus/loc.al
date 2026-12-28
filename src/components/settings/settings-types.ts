@@ -9,7 +9,8 @@ export type SettingsSectionId =
 export type SettingsSyncSubTabId =
   | "autopilot"
   | "auto-prune"
-  | "discovery-cache";
+  | "discovery-cache"
+  | "storage-cap";
 
 export type SettingsNavIconName =
   | "User"
@@ -68,6 +69,7 @@ export const SETTINGS_SYNC_SUB_TABS: readonly {
   { id: "autopilot", label: "Autopilot" },
   { id: "auto-prune", label: "Auto-Prune" },
   { id: "discovery-cache", label: "Discovery Cache" },
+  { id: "storage-cap", label: "Local Storage Cap" },
 ] as const;
 
 export const SETTINGS_SECTION_IDS: readonly SettingsSectionId[] =

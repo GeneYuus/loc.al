@@ -699,6 +699,12 @@ export function SettingsWorkspace() {
             </div>
           </div>
         </div>
+      <section
+        id="storage-cap"
+        className="arena-settings-section border-t border-arena-surface pt-8"
+      >
+        <StorageCapSection />
+      </section>
       </main>
     </div>
   );
