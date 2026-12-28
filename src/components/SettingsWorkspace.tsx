@@ -101,6 +101,9 @@ function mapLegacySettingsToken(
   if (value === "discovery-cache") {
     return { section: "sync", syncTab: "discovery-cache" };
   }
+  if (value === "storage-cap") {
+    return { section: "sync", syncTab: "storage-cap" };
+  }
   if (value === "archive" || value === "system") {
     return { section: "archive" };
   }
@@ -560,6 +563,19 @@ export function SettingsWorkspace() {
                 {activeSyncTab === "discovery-cache" && (
                   <DiscoveryCacheSettingsPanel embedded />
                 )}
+                {activeSyncTab === "storage-cap" && (
+                  <details
+                    open
+                    className="rounded-lg border border-arena-surface bg-arena-surface/30 p-4"
+                  >
+                    <summary className="cursor-pointer select-none text-sm font-medium text-arena-text">
+                      Local Storage Cap &amp; Auto-Eviction
+                    </summary>
+                    <div className="mt-4 border-t border-arena-surface pt-4">
+                      <StorageCapSection />
+                    </div>
+                  </details>
+                )}
               </div>
             </SmoothViewStage>
           </div>
@@ -699,12 +715,7 @@ export function SettingsWorkspace() {
             </div>
           </div>
         </div>
-      <section
-        id="storage-cap"
-        className="arena-settings-section border-t border-arena-surface pt-8"
-      >
-        <StorageCapSection />
-      </section>
+
       </main>
     </div>
   );
