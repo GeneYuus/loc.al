@@ -196,6 +196,18 @@ export const userPreferences = pgTable("user_preferences", {
   discoveryCacheMaxGb: doublePrecision("discovery_cache_max_gb")
     .notNull()
     .default(10),
+  mediaStorageCapGb: doublePrecision("media_storage_cap_gb")
+    .notNull()
+    .default(10),
+  autoEvictNonOwnedMedia: boolean("auto_evict_non_owned_media")
+    .notNull()
+    .default(true),
+  nonOwnedEvictionMode: text("non_owned_eviction_mode")
+    .notNull()
+    .default("delete_blocks"),
+  lastStorageEvictionAt: timestamp("last_storage_eviction_at", {
+    withTimezone: true,
+  }),
   minifluxEnabled: boolean("miniflux_enabled").notNull().default(false),
   minifluxUrl: text("miniflux_url"),
   minifluxApiKeyEnc: text("miniflux_api_key_enc"),

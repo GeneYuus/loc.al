@@ -13,6 +13,10 @@ import {
 import { getSharedArenaHttpCacheStore } from "@/lib/arena-http-cache";
 import { isAutopilotRunDue } from "@/lib/autopilot";
 import { runDiscoveryCacheGc } from "@/lib/cache-budget";
+import { enforceMediaStorageCap } from "@/lib/media-storage-cap";
+
+let lastStorageCapSweepMs = 0;
+const STORAGE_CAP_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
 import { syncAllEnabledMinifluxUsers } from "@/lib/discovery-miniflux";
 import {
   ARENA_INTERACTIVE_QUEUE_NAME,
@@ -146,7 +150,7 @@ async function processArenaBridgeJob(job: Job) {
 
     case "sync-channel": {
       const data = job.data as SyncChannelJobData;
-      return syncArenaChannel({
+      const syncResult = await syncArenaChannel({
         channelInput: data.channelInput,
         targetLocalChannelId: data.targetLocalChannelId ?? null,
         syncMode: data.syncMode,
@@ -156,6 +160,10 @@ async function processArenaBridgeJob(job: Job) {
           await job.updateProgress(progress);
         },
       });
+      await enforceMediaStorageCap().catch((err) => {
+        console.warn("[worker:arena-bridge] Post-sync-channel storage cap check failed:", err instanceof Error ? err.message : String(err));
+      });
+      return syncResult;
     }
 
     case "sync-group": {
@@ -210,6 +218,10 @@ async function processArenaBridgeJob(job: Job) {
         );
       }
 
+      await enforceMediaStorageCap().catch((err) => {
+        console.warn("[worker:arena-bridge] Post-pull storage cap check failed:", err instanceof Error ? err.message : String(err));
+      });
+
       return pullResult;
     }
 
@@ -263,6 +275,10 @@ async function processArenaBridgeJob(job: Job) {
           err instanceof Error ? err.message : String(err)
         );
       }
+
+      await enforceMediaStorageCap().catch((err) => {
+        console.warn("[worker:arena-bridge] Post-bidirectional storage cap check failed:", err instanceof Error ? err.message : String(err));
+      });
 
       return result;
     }
@@ -343,6 +359,13 @@ async function processArenaBridgeJob(job: Job) {
         }
       }
 
+      if (nowMs - lastStorageCapSweepMs >= STORAGE_CAP_SWEEP_INTERVAL_MS) {
+        lastStorageCapSweepMs = nowMs;
+        await enforceMediaStorageCap().catch((err) => {
+          console.warn("[worker:arena-bridge] Periodic storage cap sweep failed:", err instanceof Error ? err.message : String(err));
+        });
+      }
+
       return {
         checkedUsers: candidates.length,
         queuedSyncs,
@@ -352,7 +375,11 @@ async function processArenaBridgeJob(job: Job) {
     }
 
     case "discovery-cache-gc": {
-      return runDiscoveryCacheGc();
+      const discoveryRes = await runDiscoveryCacheGc();
+      await enforceMediaStorageCap().catch((err) => {
+        console.warn("[worker:arena-bridge] Scheduled storage cap check failed:", err instanceof Error ? err.message : String(err));
+      });
+      return discoveryRes;
     }
 
     case "discovery-miniflux-sync": {

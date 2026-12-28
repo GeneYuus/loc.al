@@ -20,6 +20,7 @@ import { ArenaConnectionSection } from "@/components/settings/ArenaConnectionSec
 import { AutoPruneQuotaSection } from "@/components/settings/AutoPruneQuotaSection";
 import { AutopilotChannelsSection } from "@/components/settings/AutopilotChannelsSection";
 import { GeneralProfileSection } from "@/components/settings/GeneralProfileSection";
+import { StorageCapSection } from "@/components/settings/StorageCapSection";
 import { SystemArchiveSection } from "@/components/settings/SystemArchiveSection";
 import {
   isSettingsSectionId,

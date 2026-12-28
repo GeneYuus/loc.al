@@ -80,6 +80,7 @@ import {
   storeMediaBuffer,
   verifyMediaFileSha256,
 } from "@/lib/storage";
+import { shouldSkipNonOwnedMediaMirror } from "@/lib/media-storage-cap";
 import {
   CANONICAL_POSITION_ORDER_VERSION,
   isActiveSyncRunFresh,
@@ -1823,6 +1824,10 @@ export async function runUserPullSync(params: {
         authorCache
       );
       const isExternalChannel = channelOwnerId !== params.userId;
+      if (isExternalChannel && (await shouldSkipNonOwnedMediaMirror())) {
+        channelsSkippedUnchanged += 1;
+        continue;
+      }
 
       const [existingChannel] = await db
         .select()

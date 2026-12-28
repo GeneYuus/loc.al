@@ -491,6 +491,11 @@ const STARTUP_DDL_STATEMENTS: readonly string[] = [
     PRIMARY KEY (mirrored_group_id, channel_id)
   );`,
   `CREATE INDEX IF NOT EXISTS mirrored_group_channels_channel_id_idx ON mirrored_group_channels(channel_id);`,
+
+  `ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS media_storage_cap_gb double precision NOT NULL DEFAULT 10;`,
+  `ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS auto_evict_non_owned_media boolean NOT NULL DEFAULT true;`,
+  `ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS non_owned_eviction_mode text NOT NULL DEFAULT 'delete_blocks';`,
+  `ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS last_storage_eviction_at timestamptz;`,
 ];
 
 /**
